@@ -107,6 +107,7 @@ A module uses only modules in the rows above it.
 
 | Module | Content |
 |---|---|
+| `errors` | the list of errors a check returns |
 | `event` | events, types, tags, values, entity ids, timestamps |
 | `topology` | entities, links, groups, reachability |
 | `rules` | the parts of a rule, checked when built |

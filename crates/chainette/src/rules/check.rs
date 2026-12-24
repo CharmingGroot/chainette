@@ -1,0 +1,281 @@
+use std::collections::BTreeSet;
+
+use super::{Field, Limit, Outcome, Pattern, Quantity, Relation, Rule, RuleError, RuleProblem};
+use crate::{TimeSpan, Topology};
+
+pub(super) fn rule(rule: &Rule) -> Vec<RuleError> {
+    let mut found = Vec::new();
+    if has_empty_name(rule) {
+        found.push(RuleProblem::EmptyName);
+    }
+    patterns(rule, &mut found);
+    relations(rule, &mut found);
+    times(rule, &mut found);
+    outcome(rule, &mut found);
+    silent(rule, &mut found);
+    errors(rule, found)
+}
+
+pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
+    let mut found = Vec::new();
+    for relation in &rule.relations {
+        match relation {
+            Relation::Same { field, .. } => {
+                if *field == Field::Group && !topology.has_groups() {
+                    found.push(RuleProblem::NoGroups);
+                }
+            }
+            Relation::Linked { kind, .. } | Relation::CutOff { kind, .. }
+                if !topology.has_link_kind(kind) =>
+            {
+                found.push(RuleProblem::UnknownLinkKind(kind.clone()));
+            }
+            Relation::Linked { .. } => {}
+            Relation::CutOff { kind, .. } => {
+                if !topology.has_paths(kind) {
+                    found.push(RuleProblem::NoPaths(kind.clone()));
+                }
+            }
+        }
+    }
+    let counts_groups = rule.patterns.iter().any(|pattern| {
+        matches!(&pattern.quantity, Quantity::Many(count) if count.distinct == Some(Field::Group))
+    });
+    if counts_groups && !topology.has_groups() {
+        found.push(RuleProblem::NoGroups);
+    }
+    errors(rule, found)
+}
+
+fn errors(rule: &Rule, found: Vec<RuleProblem>) -> Vec<RuleError> {
+    let mut errors: Vec<RuleError> = Vec::new();
+    for problem in found {
+        if errors.iter().all(|error| *error.problem() != problem) {
+            errors.push(RuleError::new(rule, problem));
+        }
+    }
+    errors
+}
+
+fn has_empty_name(rule: &Rule) -> bool {
+    let mut names: Vec<&str> = vec![&rule.id];
+    let mut fields: Vec<&Field> = Vec::new();
+    for pattern in &rule.patterns {
+        names.push(&pattern.name);
+        names.extend(
+            pattern
+                .kinds
+                .iter()
+                .chain(&pattern.tags)
+                .map(String::as_str),
+        );
+        names.extend(pattern.limits.iter().map(|limit| limit.value.as_str()));
+        if let Quantity::Many(count) = &pattern.quantity {
+            fields.extend(&count.distinct);
+        }
+    }
+    for relation in &rule.relations {
+        match relation {
+            Relation::Same { field, .. } => fields.push(field),
+            Relation::Linked { kind, .. } | Relation::CutOff { kind, .. } => names.push(kind),
+        }
+    }
+    if let Outcome::Emit { kind, keep, .. } = &rule.outcome {
+        names.push(kind);
+        names.extend(keep.iter().map(String::as_str));
+    }
+    names.extend(fields.into_iter().filter_map(|field| match field {
+        Field::Value(name) => Some(name.as_str()),
+        _ => None,
+    }));
+    names.iter().any(|name| name.trim().is_empty())
+}
+
+fn patterns(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    let occurs = |pattern: &Pattern| pattern.quantity != Quantity::None;
+    if !rule.patterns.iter().any(occurs) {
+        found.push(RuleProblem::NoEvent);
+    }
+    let alone = rule.patterns.len() == 1;
+    let mut names = BTreeSet::new();
+    for pattern in &rule.patterns {
+        let name = || pattern.name.clone();
+        if !names.insert(pattern.name.as_str()) {
+            found.push(RuleProblem::DuplicateEvent(name()));
+        }
+        if pattern.kinds.is_empty() && pattern.tags.is_empty() {
+            found.push(RuleProblem::NoKindOrTag(name()));
+        }
+        for limit in &pattern.limits {
+            if !is_possible(limit) {
+                found.push(RuleProblem::ImpossibleLimit {
+                    event: name(),
+                    value: limit.value.clone(),
+                });
+            }
+        }
+        if let Quantity::Many(count) = &pattern.quantity {
+            if count.at_least == 0 {
+                found.push(RuleProblem::ZeroCount(name()));
+            }
+            match count.within {
+                Some(span) if span <= TimeSpan::ZERO => {
+                    found.push(RuleProblem::EmptySpan(name()));
+                }
+                None if alone => found.push(RuleProblem::NoSpan(name())),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn is_possible(limit: &Limit) -> bool {
+    let finite = |bound: Option<(f64, bool)>| bound.is_none_or(|(bound, _)| bound.is_finite());
+    if !finite(limit.above) || !finite(limit.below) {
+        return false;
+    }
+    match (limit.above, limit.below) {
+        (None, None) => false,
+        (Some((above, above_itself)), Some((below, below_itself))) => {
+            above < below || (above == below && above_itself && below_itself)
+        }
+        _ => true,
+    }
+}
+
+fn relations(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    for relation in &rule.relations {
+        match relation {
+            Relation::Same { of, .. } => {
+                if of.is_empty() {
+                    found.push(RuleProblem::EmptyRelation);
+                }
+                compared(rule, of, found);
+            }
+            Relation::Linked {
+                kind,
+                from,
+                to,
+                hops,
+            } => {
+                if *hops == 0 {
+                    found.push(RuleProblem::ZeroHops(kind.clone()));
+                }
+                compared(rule, &[from.clone(), to.clone()], found);
+            }
+            Relation::CutOff { from, to, .. } => {
+                compared(rule, &[from.clone(), to.clone()], found);
+            }
+        }
+    }
+}
+
+/// Several or absent events are each compared with a single one, so two of
+/// them without a single one between them have no meaning.
+fn compared(rule: &Rule, names: &[String], found: &mut Vec<RuleProblem>) {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if rule.pattern(name).is_none() {
+            found.push(RuleProblem::UnknownEvent(name.clone()));
+        } else if !seen.insert(name) {
+            found.push(RuleProblem::SameEvent(name.clone()));
+        }
+    }
+    let known: Vec<&Pattern> = seen.iter().filter_map(|name| rule.pattern(name)).collect();
+    if known.len() > 1 && !known.iter().any(|pattern| is_single(pattern)) {
+        found.push(RuleProblem::NoSingleEvent(known[0].name.clone()));
+    }
+}
+
+fn is_single(pattern: &Pattern) -> bool {
+    pattern.quantity == Quantity::One
+}
+
+fn times(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    for limit in &rule.times {
+        compared(rule, &[limit.from.clone(), limit.to.clone()], found);
+        if limit.min > limit.max {
+            found.push(RuleProblem::ReversedTime {
+                from: limit.from.clone(),
+                to: limit.to.clone(),
+            });
+        }
+    }
+
+    let start = rule
+        .patterns
+        .iter()
+        .find(|pattern| is_single(pattern))
+        .or(rule.patterns.first());
+    let occurs = |name: &str| {
+        rule.pattern(name)
+            .is_some_and(|pattern| pattern.quantity != Quantity::None)
+    };
+    let mut reached: BTreeSet<&str> = start.iter().map(|p| p.name.as_str()).collect();
+    loop {
+        let before = reached.len();
+        for limit in &rule.times {
+            for (near, far) in [(&limit.from, &limit.to), (&limit.to, &limit.from)] {
+                if reached.contains(near.as_str()) && occurs(near) {
+                    reached.insert(far);
+                }
+            }
+        }
+        if reached.len() == before {
+            break;
+        }
+    }
+    for pattern in &rule.patterns {
+        if !reached.contains(pattern.name.as_str()) {
+            found.push(RuleProblem::NoTimeLimit(pattern.name.clone()));
+        }
+    }
+}
+
+fn outcome(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    let (Outcome::Cause(name) | Outcome::Emit { entity: name, .. }) = &rule.outcome;
+    let Some(pattern) = rule.pattern(name) else {
+        found.push(RuleProblem::UnknownEvent(name.clone()));
+        return;
+    };
+    match rule.outcome {
+        Outcome::Cause(_) => {
+            if !is_single(pattern) {
+                found.push(RuleProblem::CauseNotSingle(name.clone()));
+            }
+            let has_effect = rule
+                .patterns
+                .iter()
+                .any(|other| other.name != *name && other.quantity != Quantity::None);
+            if !has_effect {
+                found.push(RuleProblem::NoEffect(name.clone()));
+            }
+        }
+        Outcome::Emit { .. } => {
+            if pattern.quantity == Quantity::None {
+                found.push(RuleProblem::AbsentEntity(name.clone()));
+            }
+        }
+    }
+}
+
+fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    for pattern in rule.patterns.iter().filter(|pattern| pattern.silent) {
+        let name = &pattern.name;
+        if !matches!(&rule.outcome, Outcome::Cause(cause) if cause == name) {
+            found.push(RuleProblem::SilentNotCause(name.clone()));
+        }
+        if pattern.kinds.len() != 1 || !pattern.tags.is_empty() || !pattern.limits.is_empty() {
+            found.push(RuleProblem::SilentKind(name.clone()));
+        }
+        let has_link = rule.relations.iter().any(|relation| match relation {
+            Relation::Same { .. } => false,
+            Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
+                from == name || to == name
+            }
+        });
+        if !has_link {
+            found.push(RuleProblem::SilentWithoutLink(name.clone()));
+        }
+    }
+}
