@@ -26,12 +26,38 @@ output. chainette does not use language models or trained models.
 
 ## Status
 
-In development. The library applies rules and returns incidents, causes and
-findings, as shown in the [examples](examples). The command line is not implemented
-yet. Version 0.0.1 was published to register the crate name.
+In development. The library and the command line apply rules and return incidents,
+causes and findings, as shown in the [examples](examples). Version 0.0.1 was
+published to register the crate name and does not contain these functions.
 
 - [docs/RULES.md](docs/RULES.md): reference for rule and topology files
+- [docs/CLI.md](docs/CLI.md): reference for the command line and the event files
 - [docs/PLAN.md](docs/PLAN.md): scope and steps to version 0.1
+
+## Command line
+
+```sh
+cargo install --git https://github.com/CharmingGroot/chainette chainette-cli
+```
+
+The following command applies the rules of an example to its events:
+
+```sh
+cd examples/network
+chainette run --rules rules.yaml --topology topology.yaml events.jsonl
+```
+
+The first incident of the result:
+
+```text
+incident 1: u1, u2
+  cause: f1 (equipment_fault at switch-b, 2026-01-05T14:00:00Z), explains u1, u2
+  other cause: equipment_fault@switch-c#1 (equipment_fault at switch-c, no event), explains u1, u2
+  ...
+```
+
+`chainette explain` prints the first condition that failed for given events, and
+`chainette test` compares the result with an expected result.
 
 ## Out of scope
 

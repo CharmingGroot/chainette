@@ -1,7 +1,15 @@
 # Examples
 
-The examples contain synthetic data from four domains. The tests apply the rules
-of each directory to its events and compare the result with `expected.yaml`.
+The examples contain synthetic data from four domains. The following command
+applies the rules of a directory to its events and compares the result with
+`expected.yaml`:
+
+```sh
+cd network
+chainette test --rules rules.yaml --topology topology.yaml events.jsonl expected.yaml
+```
+
+[docs/CLI.md](../docs/CLI.md) describes the command and the file formats.
 
 | Directory | Features |
 |---|---|
@@ -14,5 +22,5 @@ of each directory to its events and compare the result with `expected.yaml`.
 |---|---|
 | `rules.yaml` | rules, described in [docs/RULES.md](../docs/RULES.md) |
 | `topology.yaml` | entities, links and groups, if required by the rules |
-| `events.jsonl` | one event per line |
+| `events.jsonl` | events in JSON Lines format |
 | `expected.yaml` | time up to which the events are complete, incidents, created events and unexplained events |

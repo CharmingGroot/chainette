@@ -1,0 +1,457 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use chainette::{Correlator, Event, RuleSet, Topology};
+use serde_json::Value;
+
+fn run_with_input(arguments: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chainette"))
+        .args(arguments)
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+fn run(arguments: &[&str]) -> Output {
+    run_with_input(arguments, "")
+}
+
+/// Returns the exit status, the standard output and the standard error.
+fn result(output: &Output) -> (i32, String, String) {
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let code = output.status.code().unwrap();
+    (code, text(&output.stdout), text(&output.stderr))
+}
+
+/// Writes a file for the test `name` and returns its path.
+fn file(name: &str, text: &str) -> String {
+    let path: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::write(&path, text).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+fn options(example: &str) -> Vec<String> {
+    let mut options = vec!["--rules".to_owned(), format!("{example}/rules.yaml")];
+    if example != "orders" {
+        options.push(format!("--topology={example}/topology.yaml"));
+    }
+    options
+}
+
+fn with_options<'a>(command: &'a str, options: &'a [String], files: &[&'a str]) -> Vec<&'a str> {
+    let mut arguments = vec![command];
+    arguments.extend(options.iter().map(String::as_str));
+    arguments.extend(files);
+    arguments
+}
+
+#[test]
+fn examples_give_their_expected_results() {
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    let entries = fs::read_dir(examples)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let mut names: Vec<String> = entries
+        .filter(|path| path.is_dir())
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["factory", "network", "orders", "servers"]);
+    for name in names {
+        let options = options(&name);
+        let (events, expected) = (
+            format!("{name}/events.jsonl"),
+            format!("{name}/expected.yaml"),
+        );
+        let output = run(&with_options("test", &options, &[&events, &expected]));
+        let passed = format!("{expected}: passed\n");
+        assert_eq!(result(&output), (0, passed, String::new()));
+
+        let output = run(&with_options("check", &options, &[]));
+        let (code, text, _) = result(&output);
+        assert!(
+            code == 0 && text.starts_with(&format!("{name}/rules.yaml: ")),
+            "{text}"
+        );
+
+        let text = fs::read_to_string(Path::new(examples).join(&expected)).unwrap();
+        for key in ["incidents:", "created:", "unexplained:"] {
+            assert!(text.contains(key), "{expected}: {key}");
+        }
+    }
+}
+
+#[test]
+fn the_json_output_contains_the_report_of_the_library() {
+    let rules = "
+context: [note]
+ignore: [{ same: user, above: 1 }]
+rules:
+  - id: slow
+    version: 4
+    events: [{ as: c, kind: peak }, { as: e, kind: slow, count: { gte: 1 } }]
+    relate: [{ linked: uses, from: e, to: c }]
+    time: [{ from: c, to: e, max: 5m }]
+    cause: c
+  - id: twice
+    events: [{ as: p, kind: paid, count: { gte: 2 }, span: 1h }]
+    relate: [{ same: user, of: [p] }]
+    emit: { kind: double, entity: p, keep: [sum, user] }
+";
+    let topology = "links: [[web, uses, db]]";
+    let events = r#"
+{"id": "1", "at": "2026-01-05T10:00:00.250Z", "kind": "peak", "entity": "db", "tags": ["a"], "source": "x"}
+
+{"id": "2", "at": "2026-01-05T19:01:00+09:00", "kind": "slow", "entity": "web"}
+{"id": "3", "at": "2026-01-05T10:02:00Z", "kind": "paid", "entity": "s", "values": {"user": "u", "sum": 2.5}}
+{"id": "4", "at": "2026-01-05T10:03:00Z", "kind": "other", "entity": "s"}
+"#;
+    let rules_file = file("json-rules.yaml", rules);
+    let topology_file = file("json-topology.yaml", topology);
+    let arguments = [
+        "run",
+        "--json",
+        "--rules",
+        &rules_file,
+        "--topology",
+        &topology_file,
+    ];
+    let (code, text, error) = result(&run_with_input(&arguments, events));
+    assert_eq!((code, error.as_str()), (0, ""));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!({
+        "as_of": "2026-01-05T10:03:00Z",
+        "incidents": [{
+            "causes": [{
+                "id": "1", "kind": "peak", "entity": "db", "at": "2026-01-05T10:00:00.250Z",
+                "events": ["2"],
+            }],
+            "tied": 1,
+            "events": ["2"],
+            "links": [{ "cause": "1", "effect": "2", "rule": "slow", "version": 4 }],
+        }],
+        "created": [],
+        "unexplained": ["3", "4"],
+        "ignored": [],
+    });
+    assert_eq!(found, expected);
+
+    let more = r#"{"id": "5", "at": "2026-01-05T10:04:00Z", "kind": "paid", "entity": "s", "values": {"user": "u"}}"#;
+    let events = format!("{events}{more}");
+    let (_, text, _) = result(&run_with_input(&arguments, &events));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        found["ignored"],
+        serde_json::json!([{ "field": "value `user`", "value": "u", "events": 2 }])
+    );
+
+    let rules = rules.replace("above: 1", "above: 2");
+    let rules_file = file("json-rules-2.yaml", &rules);
+    let arguments = [
+        "run",
+        "--json",
+        "--rules",
+        &rules_file,
+        "--topology",
+        &topology_file,
+    ];
+    let (_, text, _) = result(&run_with_input(&arguments, &events));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let created = serde_json::json!([{
+        "rule": "twice",
+        "version": 1,
+        "event": {
+            "id": "twice#1", "kind": "double", "entity": "s", "at": "2026-01-05T10:04:00Z",
+            "values": { "sum": 2.5, "user": "u" },
+        },
+        "from": { "p": ["3", "5"] },
+        "used": false,
+    }]);
+    assert_eq!(found["created"], created);
+}
+
+#[test]
+fn every_example_gives_the_report_of_the_library() {
+    for name in ["factory", "network", "orders", "servers"] {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples")).join(name);
+        let read = |file: &str| fs::read_to_string(root.join(file));
+        let rules = RuleSet::from_yaml(&read("rules.yaml").unwrap()).unwrap();
+        let topology = read("topology.yaml").map_or_else(
+            |_| Topology::default(),
+            |text| Topology::from_yaml(&text).unwrap(),
+        );
+        let text = read("events.jsonl").unwrap();
+        let events: Vec<Event> = text.lines().map(event).collect();
+        let as_of = events.iter().map(Event::at).max().unwrap();
+        let correlator = Correlator::new(rules, topology).unwrap();
+        let report = correlator.run(events, as_of).unwrap();
+
+        let options = options(name);
+        let path = format!("{name}/events.jsonl");
+        let arguments = with_options("run", &options, &["--json", &path]);
+        let found: Value = serde_json::from_slice(&run(&arguments).stdout).unwrap();
+        let texts = |value: &Value, key: &str| -> Vec<String> {
+            let list = value.as_array().unwrap().iter();
+            list.map(|one| one[key].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(found["as_of"], as_of.to_string());
+        assert_eq!(
+            found["unexplained"],
+            serde_json::json!(report.unexplained())
+        );
+        let incidents = found["incidents"].as_array().unwrap();
+        assert_eq!(incidents.len(), report.incidents().len());
+        for (found, incident) in incidents.iter().zip(report.incidents()) {
+            let causes: Vec<&str> = incident.causes().iter().map(|cause| cause.id()).collect();
+            assert_eq!(texts(&found["causes"], "id"), causes);
+            assert_eq!(found["tied"], incident.selected().len());
+            assert_eq!(found["events"], serde_json::json!(incident.events()));
+            let effects: Vec<&str> = incident.links().iter().map(|link| link.effect()).collect();
+            assert_eq!(texts(&found["links"], "effect"), effects);
+        }
+        let created = found["created"].as_array().unwrap();
+        assert_eq!(created.len(), report.created().len());
+        for (found, finding) in created.iter().zip(report.created()) {
+            assert_eq!(found["event"]["id"], finding.event().id());
+            assert_eq!(found["from"], serde_json::json!(finding.events()));
+            assert_eq!(found["used"], finding.is_used());
+        }
+    }
+}
+
+fn event(line: &str) -> Event {
+    let entry: Value = serde_json::from_str(line).unwrap();
+    let text = |key: &str| entry[key].as_str().unwrap();
+    let at = text("at").parse().unwrap();
+    let mut event = Event::new(text("id"), text("kind"), text("entity"), at);
+    for (name, value) in entry["values"].as_object().into_iter().flatten() {
+        event = match value.as_str() {
+            Some(text) => event.with_value(name, text),
+            None => {
+                let number = chainette::Number::new(value.as_f64().unwrap()).unwrap();
+                event.with_value(name, number)
+            }
+        };
+    }
+    for tag in entry["tags"].as_array().into_iter().flatten() {
+        event = event.with_tag(tag.as_str().unwrap());
+    }
+    match entry["source"].as_str() {
+        Some(source) => event.with_source(source),
+        None => event,
+    }
+}
+
+#[test]
+fn a_test_lists_the_differences() {
+    let options = options("servers");
+    let test = |name: &str, expected: &str| {
+        let path = file(name, expected);
+        let arguments = with_options("test", &options, &["servers/events.jsonl", &path]);
+        let (code, text, error) = result(&run(&arguments));
+        assert_eq!(error, "");
+        (code, text.replace(&path, "FILE"))
+    };
+    let passed = (0, "FILE: passed\n".to_owned());
+    assert_eq!(test("expected-empty.yaml", "{}"), passed);
+    let same_time = "created: [{ event: { at: '2026-01-05T18:00:00+09:00' } }, {}]";
+    assert_eq!(test("expected-offset.yaml", same_time), passed);
+    let different = "
+as_of: 2026-01-05T13:00:00Z
+incident: []
+incidents: [{ causes: [{ id: other }], tied: 1.0, events: [s1] }, { tied: 1 }]
+unexplained: [k1, s3, s4, x7, x6]
+";
+    let lines = "FILE: failed
+  incident: the result has no key `incident`
+  incidents[0].causes[0].id: expected \"other\", found \"disk-peak-without-batch#1\"
+  incidents[0].events[1]: expected nothing, found \"s2\"
+  incidents[1]: expected {\"tied\":1}, found nothing
+";
+    assert_eq!(
+        test("expected-different.yaml", different),
+        (3, lines.to_owned())
+    );
+}
+
+#[test]
+fn an_explanation_names_the_first_failed_condition() {
+    let options = options("network");
+    let explain = |files: &[&str]| {
+        let mut all = vec!["network/events.jsonl"];
+        all.extend(files);
+        let (code, text, error) = result(&run(&with_options("explain", &options, &all)));
+        assert_eq!((code, error.as_str()), (0, ""));
+        text
+    };
+    let failed = "rule fault-cuts-off does not match
+  satisfied      `fault` selects events with kind `equipment_fault`: f1
+  satisfied      `lost` selects events with kind `unreachable`: u3
+  satisfied      `lost` occurs between -1m and 10m after `fault`: 2m
+  failed         a failure of `fault` cuts off `lost` over links `connected`: `switch-b` does not cut off `switch-d`
+  note: `--silent <entity>` evaluates a cause without an event
+";
+    assert_eq!(explain(&["f1", "u3"]), failed);
+    let silent = explain(&["--silent", "switch-c", "u2"]);
+    assert!(
+        silent.starts_with("rule fault-cuts-off matches\n"),
+        "{silent}"
+    );
+    assert!(!silent.contains("note:"));
+    assert_eq!(explain(&["f1", "p1"]), "no rule selects all given events\n");
+    let named = explain(&["--rule=line-down", "f1"]);
+    let unselected = "  failed         the entries of the rule select all given events: no entry selects f1 (kind `equipment_fault`)\n";
+    assert!(named.contains(unselected), "{named}");
+    assert!(named.contains("  not evaluated  "));
+}
+
+#[test]
+fn errors_name_the_file_and_the_line() {
+    let rules = file(
+        "bad-rules.yaml",
+        "rules:\n  - { id: a, events: [], cause: x }\n",
+    );
+    let events = file(
+        "bad-events.jsonl",
+        "{\"id\": \"1\", \"at\": \"today\", \"kind\": \"k\", \"entity\": \"e\"}\n\
+         {\"id\": \"2\"\n\
+         {\"id\": \"3\", \"at\": \"2026-01-05T10:00:00Z\", \"kind\": \"k\", \"entity\": \"e\", \"values\": {\"v\": true}}\n\
+         {\"id\": \"4\", \"at\": \"2026-01-05T10:00:00Z\", \"kind\": \"k\", \"entity\": \"e\", \"tag\": \"t\"}\n",
+    );
+    let (code, text, error) = result(&run(&["check", "--rules", &rules]));
+    assert_eq!((code, text.as_str()), (1, ""));
+    assert!(error.starts_with(&format!("{rules}:2: ")), "{error}");
+
+    let (code, _, error) = result(&run(&["run", "--rules", "orders/rules.yaml", &events]));
+    assert_eq!(code, 1);
+    let error = error.replace(&events, "FILE");
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines.len(), 4, "{error}");
+    assert!(
+        lines[0].starts_with("FILE:1: `at` is `today`: expected a time"),
+        "{error}"
+    );
+    assert!(lines[1].starts_with("FILE:2: column 10: EOF"), "{error}");
+    assert_eq!(lines[2], "FILE:3: the value `v` is not a text or a number");
+    assert!(lines[3].contains("unknown field `tag`"), "{error}");
+
+    let missing = [
+        "check",
+        "--rules",
+        "network/rules.yaml",
+        "--topology",
+        "none.yaml",
+    ];
+    let (code, _, error) = result(&run(&missing));
+    assert!(code == 1 && error.starts_with("none.yaml: "), "{error}");
+    let without_links = [
+        "run",
+        "--rules",
+        "network/rules.yaml",
+        "network/events.jsonl",
+    ];
+    let (code, _, error) = result(&run(&without_links));
+    assert!(
+        code == 1 && error.starts_with("network/rules.yaml: "),
+        "{error}"
+    );
+    let unknown = [
+        "explain",
+        "--rules",
+        "orders/rules.yaml",
+        "orders/events.jsonl",
+        "none",
+    ];
+    let (code, _, error) = result(&run(&unknown));
+    assert_eq!((code, error.as_str()), (1, "event `none` does not exist\n"));
+}
+
+#[test]
+fn an_invalid_command_line_is_rejected() {
+    for (arguments, message) in [
+        (&[][..], "a command is missing"),
+        (&["apply"], "unknown command `apply`"),
+        (&["run", "events.jsonl"], "`--rules` is missing"),
+        (&["run", "--rules"], "`--rules` requires a value"),
+        (
+            &["run", "--rules=a", "--rules=b"],
+            "`--rules` is given twice",
+        ),
+        (
+            &["check", "--rules=a", "--json"],
+            "`check` does not accept the option `--json`",
+        ),
+        (
+            &["run", "--rules=a", "--as-of=now"],
+            "`--as-of now`: expected a time",
+        ),
+        (
+            &["run", "--rules=a", "b", "c"],
+            "`run` accepts at most one event file",
+        ),
+        (
+            &["test", "--rules=a", "b"],
+            "`test` accepts an event file and",
+        ),
+        (&["explain", "--rules=a"], "`explain` accepts an event file"),
+        (
+            &["run", "--rules=-"],
+            "only one file can be read from the standard input",
+        ),
+        (
+            &["test", "--rules=a", "-", "-"],
+            "only one file can be read",
+        ),
+    ] {
+        let (code, text, error) = result(&run(arguments));
+        assert_eq!((code, text.as_str()), (2, ""), "{arguments:?}");
+        assert!(error.starts_with(&format!("error: {message}")), "{error}");
+    }
+    for arguments in [&["--help"][..], &["run", "--help"], &["help"]] {
+        let (code, text, _) = result(&run(arguments));
+        assert!(code == 0 && text.starts_with("Usage: chainette check"));
+    }
+    let (code, text, _) = result(&run(&["--version"]));
+    assert_eq!(
+        (code, text),
+        (0, format!("chainette {}\n", env!("CARGO_PKG_VERSION")))
+    );
+}
+
+#[test]
+fn tags_and_sources_are_read() {
+    let rules = "
+rules:
+  - id: twice
+    events: [{ as: p, tag: alarm, count: { gte: 2 }, span: 1h }]
+    relate: [{ same: entity, of: [p] }]
+    emit: { kind: double, entity: p }
+";
+    let rules = file("tag-rules.yaml", rules);
+    let event = |id: &str, more: &str| {
+        format!(
+            "{{\"id\": \"{id}\", \"at\": \"2026-01-05T10:00:00Z\", \"kind\": \"k\", \"entity\": \"e\", {more}}}\n"
+        )
+    };
+    let run = |events: &str| {
+        let output = run_with_input(&["run", "--rules", &rules, "-"], events);
+        result(&output).1
+    };
+    let first = event("1", r#""tags": ["alarm"], "source": "a""#);
+    let same = event("2", r#""tags": ["alarm"], "source": "a""#);
+    let other = event("3", r#""tags": ["alarm", "x"], "source": "b""#);
+    assert!(!run(&format!("{first}{same}")).contains("finding"));
+    let found = "finding: twice#1 (double at e, 2026-01-05T10:00:00Z), from 1, 2, 3\n";
+    assert_eq!(run(&format!("{first}{same}{other}")), found);
+    assert_eq!(run(""), "no results\n");
+}

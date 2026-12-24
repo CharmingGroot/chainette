@@ -15,12 +15,12 @@ exclude = ["tests/"]
 yaml = ["dep:serde", "dep:serde-saphyr"]
 
 [dependencies]
-serde = { version = "1.0.230", features = ["derive"], optional = true }
-serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"], optional = true }
+serde = { workspace = true, optional = true }
+serde-saphyr = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true
 
 [dev-dependencies]
-serde = { version = "1.0.230", features = ["derive"] }
-serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
+serde.workspace = true
+serde-saphyr.workspace = true

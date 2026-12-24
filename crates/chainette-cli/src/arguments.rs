@@ -1,0 +1,184 @@
+use std::ffi::OsString;
+
+use chainette::Timestamp;
+
+pub const USAGE: &str = "\
+Usage: chainette check --rules <file> [--topology <file>]
+       chainette run --rules <file> [options] [events]
+       chainette test --rules <file> [options] <events> <expected>
+       chainette explain --rules <file> [options] <events> [id]...
+
+Commands:
+  check    Validate the rules and the topology
+  run      Apply the rules to the events and print the result
+  test     Compare the result with an expected result
+  explain  Print the conditions of the rules for the events with the given ids,
+           up to the first failed condition
+
+Files:
+  events    One JSON object per line. `-` reads the standard input, which is the
+            default for `run`
+  expected  YAML or JSON with the keys of the output of `run --json`. Only the
+            given keys are compared
+
+Options:
+  --rules <file>      Rule file
+  --topology <file>   Topology file with links and groups
+  --as-of <time>      Time up to which the events are complete, such as
+                      2026-01-05T10:00:00Z. The default is `as_of` of the
+                      expected result, or the time of the latest event
+  --json              Print the result of `run` as JSON
+  --rule <id>         Explain only this rule. The default is every rule that
+                      selects all given events
+  --silent <entity>   Explain whether this entity is a cause without an event
+  --help              Print this text
+  --version           Print the version
+
+Exit status:
+  0  completed
+  1  error in a file or in the input
+  2  invalid command line
+  3  `test` found a difference
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Version,
+    Check,
+    Run,
+    Test,
+    Explain,
+}
+
+#[derive(Debug)]
+pub struct Arguments {
+    pub command: Command,
+    pub rules: String,
+    pub topology: Option<String>,
+    pub as_of: Option<Timestamp>,
+    pub json: bool,
+    pub rule: Option<String>,
+    pub silent: Option<String>,
+    pub files: Vec<String>,
+}
+
+impl Arguments {
+    pub fn read(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
+        let mut texts = Vec::new();
+        for argument in arguments {
+            let text = argument.into_string();
+            texts.push(text.map_err(|text| format!("`{}` is not UTF-8", text.display()))?);
+        }
+        let mut read = Self {
+            command: Command::Help,
+            rules: String::new(),
+            topology: None,
+            as_of: None,
+            json: false,
+            rule: None,
+            silent: None,
+            files: Vec::new(),
+        };
+        let mut texts = texts.into_iter();
+        let first = texts.next().ok_or("a command is missing")?;
+        read.command = match first.as_str() {
+            "check" => Command::Check,
+            "run" => Command::Run,
+            "test" => Command::Test,
+            "explain" => Command::Explain,
+            "help" | "--help" | "-h" => return Ok(read),
+            "--version" | "-V" => {
+                read.command = Command::Version;
+                return Ok(read);
+            }
+            _ => return Err(format!("unknown command `{first}`")),
+        };
+        let mut rules = None;
+        let mut options_end = false;
+        while let Some(text) = texts.next() {
+            if options_end || text == "-" || !text.starts_with('-') {
+                read.files.push(text);
+                continue;
+            }
+            if text == "--" {
+                options_end = true;
+                continue;
+            }
+            let (name, joined) = match text.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (text.as_str(), None),
+            };
+            if matches!(name, "--help" | "-h") {
+                read.command = Command::Help;
+                return Ok(read);
+            }
+            if !read.command.accepts(name) {
+                return Err(format!("`{first}` does not accept the option `{name}`"));
+            }
+            if name == "--json" {
+                if joined.is_some() {
+                    return Err("`--json` does not accept a value".to_owned());
+                }
+                read.json = true;
+                continue;
+            }
+            let value = joined.or_else(|| texts.next());
+            let value = value.ok_or_else(|| format!("`{name}` requires a value"))?;
+            let is_repeated = match name {
+                "--rules" => rules.replace(value).is_some(),
+                "--topology" => read.topology.replace(value).is_some(),
+                "--rule" => read.rule.replace(value).is_some(),
+                "--silent" => read.silent.replace(value).is_some(),
+                _ => {
+                    let time = value.parse();
+                    let time = time.map_err(|error| format!("`--as-of {value}`: {error}"))?;
+                    read.as_of.replace(time).is_some()
+                }
+            };
+            if is_repeated {
+                return Err(format!("`{name}` is given twice"));
+            }
+        }
+        read.rules = rules.ok_or("`--rules` is missing")?;
+        read.check_files(&first)?;
+        Ok(read)
+    }
+
+    fn check_files(&self, command: &str) -> Result<(), String> {
+        let (least, most, files) = match self.command {
+            Command::Run => (0, 1, "at most one event file"),
+            Command::Test => (2, 2, "an event file and a file with the expected result"),
+            Command::Explain => (1, usize::MAX, "an event file"),
+            _ => (0, 0, "no files other than the options"),
+        };
+        if !(least..=most).contains(&self.files.len()) {
+            return Err(format!("`{command}` accepts {files}"));
+        }
+        let named = [Some(&self.rules), self.topology.as_ref()];
+        let events = self.files.iter().take(2);
+        let events = events.filter(|_| self.command != Command::Explain);
+        let first = self
+            .files
+            .first()
+            .filter(|_| self.command == Command::Explain);
+        let inputs = named.into_iter().flatten().chain(events).chain(first);
+        let default = usize::from(self.command == Command::Run && self.files.is_empty());
+        if inputs.filter(|path| *path == "-").count() + default > 1 {
+            return Err("only one file can be read from the standard input".to_owned());
+        }
+        Ok(())
+    }
+}
+
+impl Command {
+    fn accepts(self, option: &str) -> bool {
+        match option {
+            "--rules" | "--topology" => true,
+            "--as-of" => self != Self::Check,
+            "--json" => self == Self::Run,
+            "--rule" | "--silent" => self == Self::Explain,
+            _ => false,
+        }
+    }
+}

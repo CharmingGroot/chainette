@@ -1,0 +1,23 @@
+[package]
+name = "chainette-cli"
+version.workspace = true
+description = "Command-line tool that applies correlation rules to events and explains the results"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["correlation", "incident", "root-cause", "topology", "cli"]
+categories = ["command-line-utilities"]
+exclude = ["tests/"]
+
+[[bin]]
+name = "chainette"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+chainette = { workspace = true, features = ["yaml"] }
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json = "1.0.157"

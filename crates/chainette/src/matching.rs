@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 use crate::{
     Count, Event, Field, Limit, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan, Timestamp,
@@ -43,9 +44,77 @@ pub(crate) fn matches(
     let events: Vec<&Event> = events.iter().collect();
     let search = Search::new(rule, &events, events.len(), ignored, topology, as_of);
     if search.is_possible() {
-        search.bind(0, &mut vec![None; rule.patterns.len()], &mut found);
+        let _ = search.bind(0, &mut vec![None; rule.patterns.len()], &mut |one| {
+            found.insert(one);
+            ControlFlow::Continue(())
+        });
     }
     found
+}
+
+/// The events and the settings for [`first_match`].
+pub(crate) struct Given<'a> {
+    /// The events, followed by the assumed causes of a silent pattern.
+    pub(crate) events: &'a [&'a Event],
+    /// The number of events before the assumed causes.
+    pub(crate) real: usize,
+    pub(crate) ignored: &'a Ignored,
+    pub(crate) topology: &'a Topology,
+    pub(crate) as_of: Timestamp,
+}
+
+/// Returns a match that contains each event of `wanted`, which lists the index of
+/// the event and the name of its pattern.
+pub(crate) fn first_match(
+    rule: &Rule,
+    given: &Given<'_>,
+    wanted: &[(usize, &str)],
+) -> Option<Match> {
+    let Given {
+        events,
+        real,
+        ignored,
+        topology,
+        as_of,
+    } = *given;
+    let mut search = Search::new(rule, events, real, ignored, topology, as_of);
+    for &(event, name) in wanted {
+        let pattern = search.position(name)?;
+        if search.is_single(pattern) {
+            search.candidates[pattern].retain(|candidate| candidate.index == event);
+        }
+    }
+    if !search.is_possible() {
+        return None;
+    }
+    let mut first = None;
+    let mut take = |one: Match| {
+        let is_wanted = wanted.iter().all(|&(event, name)| {
+            let pattern = search.position(name);
+            pattern.is_some_and(|pattern| one.events[pattern].contains(&event))
+        });
+        if is_wanted {
+            first = Some(one);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    };
+    let silent = rule.patterns.iter().position(|pattern| pattern.silent);
+    match silent.filter(|_| real < events.len()) {
+        None => {
+            let _ = search.bind(0, &mut vec![None; rule.patterns.len()], &mut take);
+        }
+        Some(silent) => {
+            for cause in &search.candidates[silent] {
+                let mut bound = vec![None; rule.patterns.len()];
+                bound[silent] = Some(cause);
+                if search.bind(0, &mut bound, &mut take).is_break() {
+                    break;
+                }
+            }
+        }
+    }
+    first
 }
 
 /// A cause without an event, with the events that it explains.
@@ -112,7 +181,10 @@ pub(crate) fn silent_matches(
         let mut bound = vec![None; rule.patterns.len()];
         bound[silent] = Some(cause);
         let mut found = BTreeSet::new();
-        search.bind(0, &mut bound, &mut found);
+        let _ = search.bind(0, &mut bound, &mut |one| {
+            found.insert(one);
+            ControlFlow::Continue(())
+        });
         for Match { events: mut of, .. } in found {
             of[silent].clear();
             let (first, last) = possible_times(rule, silent, events, &of);
@@ -228,7 +300,11 @@ fn related_entities<'a>(
 
 /// Returns the earliest and the latest time of the pattern `name` for an event of
 /// the other pattern at `other`.
-fn limit_of_cause(limit: &TimeLimit, name: &str, other: Timestamp) -> (Timestamp, Timestamp) {
+pub(crate) fn limit_of_cause(
+    limit: &TimeLimit,
+    name: &str,
+    other: Timestamp,
+) -> (Timestamp, Timestamp) {
     let (min, max) = (limit.min.as_millis(), limit.max.as_millis());
     let other = other.as_millis();
     let (first, last) = if limit.from == name {
@@ -308,6 +384,8 @@ struct Search<'a> {
     /// a cause without an event is excluded, because its event is given.
     singles: Vec<usize>,
 }
+
+type OnMatch<'f> = dyn FnMut(Match) -> ControlFlow<()> + 'f;
 
 type Bound<'s> = Vec<Option<&'s Candidate>>;
 
@@ -483,10 +561,14 @@ impl<'a> Search<'a> {
     }
 
     /// Assigns an event to each pattern with a single event.
-    fn bind<'s>(&'s self, depth: usize, bound: &mut Bound<'s>, found: &mut BTreeSet<Match>) {
+    fn bind<'s>(
+        &'s self,
+        depth: usize,
+        bound: &mut Bound<'s>,
+        found: &mut OnMatch<'_>,
+    ) -> ControlFlow<()> {
         let Some(&pattern) = self.singles.get(depth) else {
-            self.complete(bound, found);
-            return;
+            return self.complete(bound, found);
         };
         for candidate in self.in_time(pattern, bound) {
             if self.is_other_record(candidate, bound)
@@ -494,14 +576,15 @@ impl<'a> Search<'a> {
                 && self.agrees(pattern, candidate, bound)
             {
                 bound[pattern] = Some(candidate);
-                self.bind(depth + 1, bound, found);
+                self.bind(depth + 1, bound, found)?;
                 bound[pattern] = None;
             }
         }
+        ControlFlow::Continue(())
     }
 
     /// Evaluates the counted and the absent events for the assigned events.
-    fn complete<'s>(&'s self, bound: &Bound<'s>, found: &mut BTreeSet<Match>) {
+    fn complete<'s>(&'s self, bound: &Bound<'s>, found: &mut OnMatch<'_>) -> ControlFlow<()> {
         let patterns = || self.rule.patterns.iter().enumerate();
         let choices: Vec<Vec<Option<usize>>> = (0..self.rule.relations.len())
             .map(|relation| {
@@ -533,10 +616,11 @@ impl<'a> Search<'a> {
                     .map(|&event| self.events[event].at());
                 let at = times.chain(absent.iter().copied()).max();
                 if let Some(at) = at {
-                    found.insert(Match { at, events });
+                    found(Match { at, events })?;
                 }
             }
         }
+        ControlFlow::Continue(())
     }
 
     /// Returns the groups of events that reach the count. If the rule has a
@@ -720,7 +804,7 @@ impl<'a> Search<'a> {
     }
 }
 
-fn fits(pattern: &Pattern, event: &Event) -> bool {
+pub(crate) fn fits(pattern: &Pattern, event: &Event) -> bool {
     (pattern.kinds.is_empty() || pattern.kinds.contains(event.kind()))
         && (pattern.tags.is_empty() || !pattern.tags.is_disjoint(event.tags()))
         && pattern.limits.iter().all(|limit| is_within(limit, event))

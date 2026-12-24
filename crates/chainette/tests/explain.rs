@@ -1,0 +1,321 @@
+#![cfg(feature = "yaml")]
+
+use chainette::{
+    ConditionState, Correlator, Event, ExplainError, Explanation, RuleSet, Timestamp, Topology,
+};
+
+const RULES: &str = "
+ignore: [{ same: user, values: [guest] }]
+rules:
+  - id: unpaid
+    events: [{ as: o, kind: order }, { as: p, kind: paid, count: 0 }]
+    relate: [{ same: user, of: [o, p] }]
+    time: [{ from: o, to: p, max: 10m }]
+    emit: { kind: unpaid, entity: o }
+  - id: burst
+    events: [{ as: o, kind: order, count: { gte: 4, distinct: entity }, span: 5m }]
+    relate: [{ same: user, of: [o] }]
+    emit: { kind: burst, entity: o }
+  - id: cuts-off
+    events:
+      - { as: c, kind: down, silent: allowed }
+      - { as: e, kind: lost, tags: [x, y], count: { gte: 1 } }
+    relate: [{ cut_off: on, from: c, to: e }]
+    time: [{ from: c, to: e, max: 5m }]
+    cause: c
+  - id: loaded
+    events: [{ as: h, kind: hot, value: { load: { gte: 1, lt: 5 } } }]
+    emit: { kind: loaded, entity: h }
+  - id: chain
+    events: [{ as: f, kind: step }, { as: g, kind: step }, { as: h, kind: end }]
+    time: [{ from: f, to: g, max: 5m }, { from: g, to: h, max: 5m }]
+    emit: { kind: chain, entity: h }
+  - id: uses
+    events: [{ as: a, kind: slow }, { as: b, kind: busy }]
+    relate: [{ linked: uses, from: a, to: b, hops: 2 }]
+    time: [{ from: b, to: a, max: 5m }]
+    cause: b
+";
+
+const TOPOLOGY: &str = "
+undirected: [on]
+origins: [o]
+links: [[o, on, a], [a, on, b], [o, on, c], [w, uses, x], [x, uses, y], [y, uses, z]]
+";
+
+/// `id minute kind entity [user=text | load=number | tag=text | source=text]`.
+fn event(line: &str) -> Event {
+    let mut words = line.split(' ');
+    let mut next = || words.next().unwrap();
+    let (id, minute, kind, entity) = (next(), next(), next(), next());
+    let at = Timestamp::from_millis(minute.parse::<i64>().unwrap() * 60_000);
+    words.fold(Event::new(id, kind, entity, at), |event, word| {
+        let (name, text) = word.split_once('=').unwrap();
+        match name {
+            "tag" => event.with_tag(text),
+            "source" => event.with_source(text),
+            "load" => {
+                event.with_value(name, chainette::Number::new(text.parse().unwrap()).unwrap())
+            }
+            _ => event.with_value(name, text),
+        }
+    })
+}
+
+fn explain(events: &[&str], ask: impl Fn(&chainette::Explainer<'_>) -> Explanation) -> Explanation {
+    let rules = RuleSet::from_yaml(RULES).unwrap();
+    let topology = Topology::from_yaml(TOPOLOGY).unwrap();
+    let correlator = Correlator::new(rules, topology).unwrap();
+    let events = events.iter().map(|line| event(line));
+    let as_of = Timestamp::from_millis(30 * 60_000);
+    ask(&correlator.explainer(events, as_of).unwrap())
+}
+
+/// The events, the rule, the given ids, the failed condition and the reason.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str], &'a str, &'a str);
+
+/// The events, the entity, the given ids, and the failed condition with the reason.
+type SilentCase<'a> = (
+    &'a [&'a str],
+    &'a str,
+    &'a [&'a str],
+    Option<(&'a str, &'a str)>,
+);
+
+#[test]
+fn the_failed_condition_contains_the_reason() {
+    let cases: [Case<'_>; 16] = [
+        (
+            &["o1 0 order s user=u", "p1 4 paid t user=u"],
+            "unpaid",
+            &["o1"],
+            "no event matches `p` with its relations and time limits",
+            "p1",
+        ),
+        (
+            &["o1 25 order s user=u"],
+            "unpaid",
+            &["o1"],
+            "no event matches `p` with its relations and time limits",
+            "the time limit ends at 1970-01-01T00:35:00Z, after the end of the events at \
+             1970-01-01T00:30:00Z",
+        ),
+        (
+            &["o1 0 order s"],
+            "unpaid",
+            &["o1"],
+            "`o`, `p` have the same value `user`",
+            "o1: none",
+        ),
+        (
+            &["o1 0 order s user=guest"],
+            "unpaid",
+            &["o1"],
+            "`o`, `p` have the same value `user`",
+            "o1: `guest` (excluded by `ignore`)",
+        ),
+        (
+            &["o1 0 order s user=u", "o2 0 order s user=v"],
+            "burst",
+            &["o1", "o2"],
+            "the events of `o` have the same value `user`",
+            "o1: `u`, o2: `v`",
+        ),
+        (
+            &[
+                "o1 0 order s user=u",
+                "o2 1 order t user=u",
+                "o3 2 order t user=u",
+                "o4 3 order v user=u",
+                "o5 9 order w user=u",
+            ],
+            "burst",
+            &["o1"],
+            "`o` has at least 4 distinct values (entity) within 5m",
+            "at most 3",
+        ),
+        (
+            &["c1 0 down a", "e1 1 lost b tag=y", "e2 9 lost b tag=y"],
+            "cuts-off",
+            &["c1", "e1", "e2"],
+            "`e` occurs between 0s and 5m after `c`",
+            "1m to 9m",
+        ),
+        (
+            &["s1 3 step a", "s2 0 step a", "z1 9 end a"],
+            "chain",
+            &["s1", "s2", "z1"],
+            "`h` occurs between 0s and 5m after `g`",
+            "6m",
+        ),
+        (
+            &["c1 0 down a", "e1 6 lost b tag=y"],
+            "cuts-off",
+            &["c1", "e1"],
+            "`e` occurs between 0s and 5m after `c`",
+            "6m",
+        ),
+        (
+            &["c1 0 down a", "e1 6 lost b tag=y"],
+            "cuts-off",
+            &["e1"],
+            "`e` occurs between 0s and 5m after `c`",
+            "no other events satisfy this and the previous conditions",
+        ),
+        (
+            &["h1 0 hot a load=5", "h2 0 hot a"],
+            "loaded",
+            &[],
+            "`h` selects events with kind `hot`, `load` >= 1, `load` < 5",
+            "no event",
+        ),
+        (
+            &["c1 0 down a", "e1 6 lost b"],
+            "cuts-off",
+            &["c1", "e1"],
+            "the entries of the rule select all given events",
+            "no entry selects e1 (kind `lost`)",
+        ),
+        (
+            &["a1 1 slow w", "a2 1 slow w", "b1 0 busy y"],
+            "uses",
+            &["a1", "a2"],
+            "the entries of the rule select all given events",
+            "several events are given for an entry with a single event",
+        ),
+        (
+            &["a1 1 slow w", "b1 0 busy z"],
+            "uses",
+            &["a1", "b1"],
+            "a path of at most 2 links `uses` leads from `a` to `b`",
+            "`w` has no path to `z`",
+        ),
+        (
+            &["a1 1 slow w source=1", "b1 0 busy y source=1"],
+            "uses",
+            &["a1", "b1"],
+            "each entry matches a different event with a different source",
+            "the events have the same source",
+        ),
+        (
+            &[],
+            "uses",
+            &[],
+            "`a` selects events with kind `slow`",
+            "no event",
+        ),
+    ];
+    for (events, rule, ids, requirement, found) in cases {
+        let explanation = explain(events, |of| of.explain(rule, ids).unwrap());
+        let failed = explanation.failed().unwrap();
+        assert_eq!(
+            (failed.requirement(), failed.found()),
+            (requirement, Some(found))
+        );
+        assert!(!explanation.is_match() && explanation.events().is_empty());
+        let selects = !requirement.starts_with("the entries of the rule");
+        assert_eq!(explanation.selects_events(), selects);
+        let conditions = explanation.conditions().iter().map(|one| one.state());
+        let after = conditions.skip_while(|state| *state != ConditionState::Failed);
+        assert!(
+            after
+                .skip(1)
+                .all(|state| state == ConditionState::NotEvaluated)
+        );
+    }
+}
+
+#[test]
+fn a_cause_without_an_event_is_explained() {
+    let real = ["c1 0 down a", "e1 2 lost b tag=x", "e2 20 lost b tag=x"];
+    let cases: [SilentCase<'_>; 6] = [
+        (&real, "b", &["e1"], None),
+        (&real, "a", &["e2"], None),
+        (
+            &real,
+            "a",
+            &["e1"],
+            Some((
+                "one cause without an event explains all given events",
+                "c1 explains the events",
+            )),
+        ),
+        (
+            &real,
+            "o",
+            &["e1"],
+            Some((
+                "`c` is the entity `o` without an event",
+                "an origin cannot be a cause without an event",
+            )),
+        ),
+        (
+            &real,
+            "c",
+            &["e1"],
+            Some((
+                "a failure of `c` cuts off `e` over links `on`",
+                "`c` does not cut off `b`",
+            )),
+        ),
+        (
+            &real,
+            "b",
+            &["e1", "e2"],
+            Some((
+                "`e` occurs between 0s and 5m after `c`",
+                "no time of the cause satisfies the time limits for all events",
+            )),
+        ),
+    ];
+    for (events, entity, ids, expected) in cases {
+        let explanation = explain(events, |of| {
+            of.explain_silent("cuts-off", entity, ids).unwrap()
+        });
+        let failed = explanation.failed();
+        let failed = failed.map(|failed| (failed.requirement(), failed.found().unwrap()));
+        assert_eq!(failed, expected);
+    }
+}
+
+#[test]
+fn a_match_lists_its_events() {
+    let events = ["a1 1 slow w", "b1 0 busy y", "b2 0 busy x"];
+    let explanation = explain(&events, |of| of.explain("uses", &["b1"]).unwrap());
+    assert!(explanation.is_match());
+    assert_eq!((explanation.rule(), explanation.version()), ("uses", 1));
+    assert_eq!(explanation.events()["a"], ["a1"]);
+    assert_eq!(explanation.events()["b"], ["b1"]);
+    let found: Vec<_> = explanation
+        .conditions()
+        .iter()
+        .map(|one| one.found())
+        .collect();
+    assert_eq!(
+        found,
+        [Some("a1"), Some("b1"), Some("1m"), Some("`w` to `y`")]
+    );
+
+    // The time limit requires `s2` for `f` and `s1` for `g`.
+    let steps = ["s1 3 step a", "s2 0 step a", "z1 4 end a"];
+    let chain = explain(&steps, |of| of.explain("chain", &["s1", "s2"]).unwrap());
+    assert_eq!(
+        (&chain.events()["f"][0], &chain.events()["g"][0]),
+        (&"s2".into(), &"s1".into())
+    );
+
+    explain(&events, |of| {
+        let error = |found: Result<Explanation, ExplainError>| found.unwrap_err();
+        assert_eq!(
+            error(of.explain("x", &[])),
+            ExplainError::UnknownRule("x".into())
+        );
+        assert_eq!(
+            error(of.explain("uses", &["x"])),
+            ExplainError::UnknownEvent("x".into())
+        );
+        let not_silent = ExplainError::NotSilent("uses".into());
+        assert_eq!(error(of.explain_silent("uses", "x", &[])), not_silent);
+        explanation.clone()
+    });
+}

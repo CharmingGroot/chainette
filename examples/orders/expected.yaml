@@ -1,5 +1,6 @@
 # The time limit of order A5 ends after `as_of`.
 as_of: 2026-01-08T12:00:00Z
+incidents: []
 created:
   - rule: paid-not-shipped
     event: { kind: shipment_overdue, entity: shop-a, at: 2026-01-07T11:00:00Z, values: { order_id: A2 } }
@@ -18,3 +19,4 @@ created:
   - rule: repeated-refunds
     event: { kind: refund_series, entity: shop-a, at: 2026-01-06T20:00:00Z, values: { customer: c-7 } }
     from: { r: [r1, r2, r3] }
+unexplained: []

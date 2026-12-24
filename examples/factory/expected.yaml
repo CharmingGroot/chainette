@@ -4,10 +4,10 @@ incidents:
       - { id: l1, events: [t2, t3, d1, d2] }
     events: [t2, t3, d1, d2]
     links:
-      - [l1, t2, supply-loss-overheats]
-      - [l1, t3, supply-loss-overheats]
-      - [t2, d1, heat-makes-defects]
-      - [t2, d2, heat-makes-defects]
+      - { cause: l1, effect: t2, rule: supply-loss-overheats }
+      - { cause: l1, effect: t3, rule: supply-loss-overheats }
+      - { cause: t2, effect: d1, rule: heat-makes-defects }
+      - { cause: t2, effect: d2, rule: heat-makes-defects }
 created:
   - rule: line-overheats
     event: { kind: line_hot, entity: press-2, at: 2026-01-05T08:05:00Z }

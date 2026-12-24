@@ -414,6 +414,11 @@ impl Rule {
         self.version
     }
 
+    /// Returns `true` if the cause of the rule can be an entity without an event.
+    pub fn accepts_silent_cause(&self) -> bool {
+        self.patterns.iter().any(|pattern| pattern.silent)
+    }
+
     pub(crate) fn pattern(&self, name: &str) -> Option<&Pattern> {
         self.patterns.iter().find(|pattern| pattern.name == name)
     }
