@@ -48,6 +48,8 @@ Before opening a pull request:
     cargo test --workspace --all-features
     cargo build -p chainette --target wasm32-unknown-unknown
 
+Describe each change that affects users under "Unreleased" in `CHANGELOG.md`.
+
 ## License
 
 Contributions are licensed under the Apache License 2.0, the license of this
