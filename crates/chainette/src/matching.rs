@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Count, Event, Field, Limit, Pattern, Quantity, Relation, Rule, TimeSpan, Timestamp, Topology,
-    Value,
+    Count, Event, Field, Limit, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan, Timestamp,
+    Topology, Value,
 };
 
 /// Values excluded from [`Relation::Same`], by field.
@@ -40,19 +40,242 @@ pub(crate) fn matches(
     as_of: Timestamp,
 ) -> BTreeSet<Match> {
     let mut found = BTreeSet::new();
-    let search = Search::new(rule, events, ignored, topology, as_of);
+    let events: Vec<&Event> = events.iter().collect();
+    let search = Search::new(rule, &events, events.len(), ignored, topology, as_of);
     if search.is_possible() {
         search.bind(0, &mut vec![None; rule.patterns.len()], &mut found);
     }
     found
 }
 
+/// A cause without an event, with the events that it explains.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SilentMatch {
+    pub(crate) kind: String,
+    pub(crate) entity: String,
+    /// The latest and the earliest time that satisfy the time limits.
+    pub(crate) last: Timestamp,
+    pub(crate) first: Timestamp,
+    pub(crate) events: BTreeSet<usize>,
+}
+
+/// Returns the matches of a rule for entities without an event. Events that the
+/// rule relates to an event of the same entity in `found` are excluded.
+///
+/// The time of a cause without an event is unknown. The search assumes the latest
+/// time at which the cause can explain the first event, which includes the largest
+/// number of later events.
+pub(crate) fn silent_matches(
+    rule: &Rule,
+    events: &[Event],
+    found: &BTreeSet<Match>,
+    ignored: &Ignored,
+    topology: &Topology,
+    as_of: Timestamp,
+) -> Vec<SilentMatch> {
+    let Some(silent) = rule.patterns.iter().position(|pattern| pattern.silent) else {
+        return Vec::new();
+    };
+    let Some(kind) = rule.patterns[silent].kinds.first() else {
+        return Vec::new();
+    };
+    let mut covered: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for of in found.iter().map(|found| &found.events) {
+        for &cause in &of[silent] {
+            let of_entity = covered.entry(events[cause].entity()).or_default();
+            of_entity.extend(of.iter().flatten().filter(|&&event| event != cause));
+        }
+    }
+
+    let assumed = assumed(rule, silent, events, topology);
+    if assumed.is_empty() {
+        return Vec::new();
+    }
+    let causes: Vec<Event> = assumed
+        .keys()
+        .map(|&(at, entity)| Event::new("", kind, entity, at))
+        .collect();
+    let explained_by: Vec<&Vec<usize>> = assumed.values().collect();
+    let all: Vec<&Event> = events.iter().chain(&causes).collect();
+    let search = Search::new(rule, &all, events.len(), ignored, topology, as_of);
+    let mut silent_matches = Vec::new();
+    if !search.is_possible() {
+        return silent_matches;
+    }
+    for cause in &search.candidates[silent] {
+        let entity = all[cause.index].entity();
+        let covered = covered.entry(entity).or_default();
+        let starts = explained_by[cause.index - events.len()];
+        if starts.iter().all(|event| covered.contains(event)) {
+            continue;
+        }
+        let mut bound = vec![None; rule.patterns.len()];
+        bound[silent] = Some(cause);
+        let mut found = BTreeSet::new();
+        search.bind(0, &mut bound, &mut found);
+        for Match { events: mut of, .. } in found {
+            of[silent].clear();
+            let (first, last) = possible_times(rule, silent, events, &of);
+            let events: BTreeSet<usize> = of.into_iter().flatten().collect();
+            covered.extend(&events);
+            silent_matches.push(SilentMatch {
+                kind: kind.clone(),
+                entity: entity.to_owned(),
+                last,
+                first,
+                events,
+            });
+        }
+    }
+    silent_matches
+}
+
+/// Returns the times and entities to evaluate for a cause without an event, with
+/// the events that determine each time.
+fn assumed<'a>(
+    rule: &Rule,
+    silent: usize,
+    events: &'a [Event],
+    topology: &'a Topology,
+) -> BTreeMap<(Timestamp, &'a str), Vec<usize>> {
+    let name = &rule.patterns[silent].name;
+    let fitting = |pattern: &Pattern| -> Vec<usize> {
+        let fits = |&event: &usize| fits(pattern, &events[event]);
+        (0..events.len()).filter(fits).collect()
+    };
+    let other_end = |from: &str, to: &str| {
+        let other = if from == name { to } else { from };
+        let is_named = from == name || to == name;
+        rule.pattern(other)
+            .filter(|other| is_named && other.quantity != Quantity::None)
+    };
+
+    let mut related = None;
+    for relation in &rule.relations {
+        let (Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. }) = relation
+        else {
+            continue;
+        };
+        if let Some(other) = other_end(from, to) {
+            let entities = fitting(other).into_iter().map(|i| events[i].entity());
+            let of = related_entities(relation, from == name, &entities.collect(), topology);
+            related = Some((&other.name, of));
+            break;
+        }
+    }
+    let mut assumed: BTreeMap<(Timestamp, &str), Vec<usize>> = BTreeMap::new();
+    let Some((related_name, related)) = related else {
+        return assumed;
+    };
+    for limit in &rule.times {
+        let Some(other) = other_end(&limit.from, &limit.to) else {
+            continue;
+        };
+        let mut of_entity: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for event in fitting(other) {
+            let events = of_entity.entry(events[event].entity()).or_default();
+            events.push(event);
+        }
+        for (&entity, others) in &related {
+            let starts: Vec<usize> = if other.name == *related_name {
+                let starts = others.iter().filter_map(|other| of_entity.get(other));
+                starts.flatten().copied().collect()
+            } else {
+                of_entity.values().flatten().copied().collect()
+            };
+            for start in starts {
+                let (_, last) = limit_of_cause(limit, name, events[start].at());
+                assumed.entry((last, entity)).or_default().push(start);
+            }
+        }
+    }
+    assumed
+}
+
+/// Returns the entities that can be a cause, with the entities that each of them
+/// is related to. Origins are excluded.
+fn related_entities<'a>(
+    relation: &Relation,
+    is_from: bool,
+    others: &BTreeSet<&'a str>,
+    topology: &'a Topology,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let reached = |entity: &str| match relation {
+        Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
+        Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
+        Relation::Same { .. } => Vec::new(),
+    };
+    let mut related: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    if is_from {
+        let entities = match relation {
+            Relation::Linked { kind, hops, .. } => topology.linked_to(others, kind, *hops),
+            Relation::CutOff { kind, .. } => topology.on_paths_to(others, kind),
+            Relation::Same { .. } => BTreeSet::new(),
+        };
+        for entity in entities {
+            related.insert(entity, reached(entity).into_iter().collect());
+        }
+    } else {
+        for &other in others {
+            for entity in reached(other) {
+                related.entry(entity).or_default().insert(other);
+            }
+        }
+    }
+    related.retain(|entity, _| !topology.is_origin(entity));
+    related
+}
+
+/// Returns the earliest and the latest time of the pattern `name` for an event of
+/// the other pattern at `other`.
+fn limit_of_cause(limit: &TimeLimit, name: &str, other: Timestamp) -> (Timestamp, Timestamp) {
+    let (min, max) = (limit.min.as_millis(), limit.max.as_millis());
+    let other = other.as_millis();
+    let (first, last) = if limit.from == name {
+        (other.saturating_sub(max), other.saturating_sub(min))
+    } else {
+        (other.saturating_add(min), other.saturating_add(max))
+    };
+    (Timestamp::from_millis(first), Timestamp::from_millis(last))
+}
+
+/// Returns the earliest and the latest time at which a cause without an event
+/// satisfies the time limits to the matched events.
+fn possible_times(
+    rule: &Rule,
+    silent: usize,
+    events: &[Event],
+    of: &[Vec<usize>],
+) -> (Timestamp, Timestamp) {
+    let name = &rule.patterns[silent].name;
+    let mut first = Timestamp::from_millis(i64::MIN);
+    let mut last = Timestamp::from_millis(i64::MAX);
+    for limit in &rule.times {
+        let other = if limit.from == *name {
+            &limit.to
+        } else if limit.to == *name {
+            &limit.from
+        } else {
+            continue;
+        };
+        let matched = rule.patterns.iter().zip(of);
+        for (_, of) in matched.filter(|(pattern, _)| pattern.name == *other) {
+            for &event in of {
+                let (from, to) = limit_of_cause(limit, name, events[event].at());
+                first = first.max(from);
+                last = last.min(to);
+            }
+        }
+    }
+    (first, last)
+}
+
 /// An event that matches the selection of a pattern. Values are represented by
 /// numbers for faster comparison.
-struct Candidate<'a> {
+struct Candidate {
     index: usize,
     at: Timestamp,
-    entity: &'a str,
+    entity: usize,
     record: usize,
     /// The values for each relation of the rule.
     shared: Vec<Vec<usize>>,
@@ -75,35 +298,41 @@ impl<T: Ord> Numbers<T> {
 
 struct Search<'a> {
     rule: &'a Rule,
-    events: &'a [Event],
+    events: &'a [&'a Event],
     as_of: Timestamp,
     /// The candidates of each pattern, sorted by time.
-    candidates: Vec<Vec<Candidate<'a>>>,
+    candidates: Vec<Vec<Candidate>>,
     /// The reachable entities for each link relation and entity.
-    reached: Vec<BTreeMap<&'a str, Vec<&'a str>>>,
-    /// The patterns with a single event, in the order of evaluation.
+    reached: Vec<BTreeMap<usize, BTreeSet<usize>>>,
+    /// The patterns with a single event, in the order of evaluation. A pattern for
+    /// a cause without an event is excluded, because its event is given.
     singles: Vec<usize>,
 }
 
-type Bound<'s, 'a> = Vec<Option<&'s Candidate<'a>>>;
+type Bound<'s> = Vec<Option<&'s Candidate>>;
 
 impl<'a> Search<'a> {
+    /// The events after the first `real` events are assumed causes. If there are
+    /// any, only they are candidates for the silent pattern.
     fn new(
         rule: &'a Rule,
-        events: &'a [Event],
+        events: &'a [&'a Event],
+        real: usize,
         ignored: &Ignored,
         topology: &'a Topology,
         as_of: Timestamp,
     ) -> Self {
         let mut records = Numbers::new();
+        let mut entities = Numbers::new();
         let mut shared: Vec<Numbers<Value>> =
             rule.relations.iter().map(|_| Numbers::new()).collect();
         let mut candidates = Vec::with_capacity(rule.patterns.len());
         for pattern in &rule.patterns {
+            let is_assumed = pattern.silent && real < events.len();
             let mut counted = Numbers::new();
             let mut of_pattern = Vec::new();
-            for (index, event) in events.iter().enumerate() {
-                if !fits(pattern, event) {
+            for (index, &event) in events.iter().enumerate() {
+                if (index >= real) != is_assumed || !fits(pattern, event) {
                     continue;
                 }
                 let related: Option<Vec<Vec<usize>>> = rule
@@ -143,7 +372,7 @@ impl<'a> Search<'a> {
                     of_pattern.push(Candidate {
                         index,
                         at: event.at(),
-                        entity: event.entity(),
+                        entity: entities.of(event.entity()),
                         record,
                         shared,
                         counted,
@@ -165,9 +394,14 @@ impl<'a> Search<'a> {
         search.reached = rule
             .relations
             .iter()
-            .map(|relation| search.reach(relation, topology))
+            .map(|relation| search.reach(relation, topology, &mut entities))
             .collect();
         search.singles = search.order();
+        if real < events.len() {
+            search
+                .singles
+                .retain(|&pattern| !rule.patterns[pattern].silent);
+        }
         search
     }
 
@@ -175,7 +409,8 @@ impl<'a> Search<'a> {
         &self,
         relation: &Relation,
         topology: &'a Topology,
-    ) -> BTreeMap<&'a str, Vec<&'a str>> {
+        numbers: &mut Numbers<&'a str>,
+    ) -> BTreeMap<usize, BTreeSet<usize>> {
         let (Relation::Linked { from, .. } | Relation::CutOff { from, .. }) = relation else {
             return BTreeMap::new();
         };
@@ -183,7 +418,7 @@ impl<'a> Search<'a> {
             .position(from)
             .into_iter()
             .flat_map(|pattern| &self.candidates[pattern])
-            .map(|candidate| candidate.entity)
+            .map(|candidate| self.events[candidate.index].entity())
             .collect();
         entities
             .into_iter()
@@ -193,7 +428,9 @@ impl<'a> Search<'a> {
                     Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
                     Relation::Same { .. } => Vec::new(),
                 };
-                (entity, reached)
+                let reached = reached.into_iter().map(|entity| numbers.of(entity));
+                let reached = reached.collect();
+                (numbers.of(entity), reached)
             })
             .collect()
     }
@@ -231,6 +468,10 @@ impl<'a> Search<'a> {
         self.rule.patterns[pattern].quantity == Quantity::One
     }
 
+    fn has_single(&self) -> bool {
+        (0..self.rule.patterns.len()).any(|pattern| self.is_single(pattern))
+    }
+
     fn is_possible(&self) -> bool {
         self.rule
             .patterns
@@ -242,7 +483,7 @@ impl<'a> Search<'a> {
     }
 
     /// Assigns an event to each pattern with a single event.
-    fn bind<'s>(&'s self, depth: usize, bound: &mut Bound<'s, 'a>, found: &mut BTreeSet<Match>) {
+    fn bind<'s>(&'s self, depth: usize, bound: &mut Bound<'s>, found: &mut BTreeSet<Match>) {
         let Some(&pattern) = self.singles.get(depth) else {
             self.complete(bound, found);
             return;
@@ -260,7 +501,7 @@ impl<'a> Search<'a> {
     }
 
     /// Evaluates the counted and the absent events for the assigned events.
-    fn complete<'s>(&'s self, bound: &Bound<'s, 'a>, found: &mut BTreeSet<Match>) {
+    fn complete<'s>(&'s self, bound: &Bound<'s>, found: &mut BTreeSet<Match>) {
         let patterns = || self.rule.patterns.iter().enumerate();
         let choices: Vec<Vec<Option<usize>>> = (0..self.rule.relations.len())
             .map(|relation| {
@@ -304,7 +545,7 @@ impl<'a> Search<'a> {
         &self,
         pattern: usize,
         count: &Count,
-        bound: &Bound<'_, 'a>,
+        bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> Vec<Vec<usize>> {
         let alone: Vec<usize> = (0..self.rule.relations.len())
@@ -312,7 +553,7 @@ impl<'a> Search<'a> {
                 self.compares(relation, pattern) && self.agreed(relation, bound).is_none()
             })
             .collect();
-        let mut groups: BTreeMap<Vec<usize>, Vec<&Candidate<'a>>> = BTreeMap::new();
+        let mut groups: BTreeMap<Vec<usize>, Vec<&Candidate>> = BTreeMap::new();
         for candidate in self.in_time(pattern, bound) {
             if !self.belongs(pattern, candidate, bound, chosen) {
                 continue;
@@ -328,7 +569,7 @@ impl<'a> Search<'a> {
         let mut reached = Vec::new();
         for group in groups.values() {
             let runs = runs(count, group);
-            if self.singles.is_empty() {
+            if !self.has_single() {
                 reached.extend(runs);
             } else if !runs.is_empty() {
                 reached.push(runs.concat());
@@ -342,7 +583,7 @@ impl<'a> Search<'a> {
     fn absent_until(
         &self,
         pattern: usize,
-        bound: &Bound<'_, 'a>,
+        bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> Option<Timestamp> {
         let is_present = self
@@ -361,8 +602,8 @@ impl<'a> Search<'a> {
     fn belongs(
         &self,
         pattern: usize,
-        candidate: &Candidate<'a>,
-        bound: &Bound<'_, 'a>,
+        candidate: &Candidate,
+        bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> bool {
         self.is_other_record(candidate, bound)
@@ -382,7 +623,7 @@ impl<'a> Search<'a> {
 
     /// Returns the common values of the assigned events, or `None` if the
     /// relation does not refer to an assigned event.
-    fn agreed(&self, relation: usize, bound: &Bound<'_, 'a>) -> Option<Vec<usize>> {
+    fn agreed(&self, relation: usize, bound: &Bound<'_>) -> Option<Vec<usize>> {
         let mut named = bound
             .iter()
             .enumerate()
@@ -395,7 +636,7 @@ impl<'a> Search<'a> {
         Some(agreed)
     }
 
-    fn agrees(&self, pattern: usize, candidate: &Candidate<'a>, bound: &Bound<'_, 'a>) -> bool {
+    fn agrees(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
         (0..self.rule.relations.len())
             .filter(|&relation| self.compares(relation, pattern))
             .all(|relation| {
@@ -407,14 +648,14 @@ impl<'a> Search<'a> {
             })
     }
 
-    fn is_other_record(&self, candidate: &Candidate<'a>, bound: &Bound<'_, 'a>) -> bool {
+    fn is_other_record(&self, candidate: &Candidate, bound: &Bound<'_>) -> bool {
         bound
             .iter()
             .flatten()
             .all(|other| other.record != candidate.record)
     }
 
-    fn is_linked(&self, pattern: usize, candidate: &Candidate<'a>, bound: &Bound<'_, 'a>) -> bool {
+    fn is_linked(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
         self.rule
             .relations
             .iter()
@@ -436,15 +677,15 @@ impl<'a> Search<'a> {
                 let is_named = [from, to].contains(&&self.rule.patterns[pattern].name);
                 match (end(from), end(to)) {
                     (Some(from), Some(to)) if is_named => reached
-                        .get(from.entity)
-                        .is_some_and(|reached| reached.binary_search(&to.entity).is_ok()),
+                        .get(&from.entity)
+                        .is_some_and(|reached| reached.contains(&to.entity)),
                     _ => true,
                 }
             })
     }
 
     /// Returns the earliest and the latest time for an event of the pattern.
-    fn window(&self, pattern: usize, bound: &Bound<'_, 'a>) -> (Timestamp, Timestamp) {
+    fn window(&self, pattern: usize, bound: &Bound<'_>) -> (Timestamp, Timestamp) {
         let mut first = i64::MIN;
         let mut last = i64::MAX;
         let name = &self.rule.patterns[pattern].name;
@@ -470,7 +711,7 @@ impl<'a> Search<'a> {
         (Timestamp::from_millis(first), Timestamp::from_millis(last))
     }
 
-    fn in_time(&self, pattern: usize, bound: &Bound<'_, 'a>) -> &[Candidate<'a>] {
+    fn in_time(&self, pattern: usize, bound: &Bound<'_>) -> &[Candidate] {
         let (first, last) = self.window(pattern, bound);
         let candidates = &self.candidates[pattern];
         let start = candidates.partition_point(|candidate| candidate.at < first);
@@ -504,7 +745,7 @@ fn is_wanted_tag(pattern: &Pattern, tag: &Value) -> bool {
 
 /// Returns the events of all time spans that reach the count. Overlapping spans
 /// are combined.
-fn runs(count: &Count, group: &[&Candidate<'_>]) -> Vec<Vec<usize>> {
+fn runs(count: &Count, group: &[&Candidate]) -> Vec<Vec<usize>> {
     let span = count.within.unwrap_or(TimeSpan::from_millis(i64::MAX));
     let at_least = usize::try_from(count.at_least).unwrap_or(usize::MAX);
     let mut runs: Vec<(usize, usize)> = Vec::new();

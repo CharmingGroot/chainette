@@ -1,3 +1,5 @@
+context: [batch_start]
+
 rules:
   - id: disk-peak-without-batch
     events:
@@ -17,7 +19,7 @@ rules:
       - { linked: uses, from: slow, to: load }
     time:
       - { from: load, to: slow, max: 10m }
-    emit: { kind: database_slows_users, entity: load }
+    cause: load
 
   - id: repeated-restarts
     events:

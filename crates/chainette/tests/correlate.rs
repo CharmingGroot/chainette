@@ -1,6 +1,8 @@
 #![cfg(feature = "yaml")]
 
-use chainette::{Correlator, Event, EventError, Number, Report, RuleSet, Timestamp, Topology};
+use chainette::{
+    Cause, Correlator, Event, EventError, Incident, Number, Report, RuleSet, Timestamp, Topology,
+};
 
 fn minute(minute: i64) -> Timestamp {
     Timestamp::from_millis(minute * 60_000)
@@ -493,4 +495,375 @@ rules:
     )
     .unwrap();
     assert!(Correlator::new(rules, Topology::default()).is_err());
+}
+
+/// Returns each incident as `selected (others): events`, followed by the
+/// unexplained events.
+fn incidents(report: &Report) -> Vec<String> {
+    let ids = |causes: &[Cause]| -> Vec<String> {
+        causes.iter().map(|cause| cause.id().to_owned()).collect()
+    };
+    let incident = |incident: &Incident| {
+        let selected = incident.selected();
+        let others = &incident.causes()[selected.len()..];
+        let mut line = ids(selected).join(" = ");
+        if !others.is_empty() {
+            line += &format!(" ({})", ids(others).join(" "));
+        }
+        format!("{line}: {}", incident.events().join(" "))
+    };
+    let mut lines: Vec<String> = report.incidents().iter().map(incident).collect();
+    lines.push(report.unexplained().join(" "));
+    lines
+}
+
+const CAUSES: &str = "
+context: [notice]
+rules:
+  - id: x
+    events: [{ as: c, kind: x }, { as: e, kinds: [e, y, z], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+  - id: y
+    events: [{ as: c, kind: y }, { as: e, kinds: [e, x], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 5m }]
+    cause: c
+  - id: pair
+    events: [{ as: z, kind: z, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: entity, of: [z] }]
+    emit: { kind: pair, entity: z }
+  - id: after-pair
+    events: [{ as: c, kind: pair }, { as: e, kind: w, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+  - id: before-pair
+    events: [{ as: c, kind: v }, { as: e, kind: pair }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+";
+
+#[test]
+fn the_cause_with_the_most_events_is_selected() {
+    let cases: [(&[&str], &[&str]); 10] = [
+        (
+            &["x1 0 x a", "e1 1 e a", "e2 2 e a", "y1 8 y b", "e3 9 e a"],
+            &["x1: e1 e2 e3", "y1"],
+        ),
+        (
+            &["x1 0 x a", "x2 3 x a", "e1 1 e a", "e2 9 e a", "e3 12 e a"],
+            &["x1 = x2: e1 e2 e3", ""],
+        ),
+        (
+            &[
+                "x1 0 x a",
+                "x2 5 x a",
+                "e1 1 e a",
+                "e2 2 e a",
+                "e3 9 e a",
+                "e4 15 e a",
+            ],
+            &["x1 (x2): e1 e2 e3", "x2: e4", ""],
+        ),
+        (
+            &["x1 0 x a", "x2 5 x a", "e1 1 e a", "e2 9 e a"],
+            &["x1 (x2): e1 e2", ""],
+        ),
+        (
+            &["x1 0 x a", "x2 0 x b", "e1 1 e a", "e2 1 e b"],
+            &["x1: e1", "x2: e2", ""],
+        ),
+        // The effect of an effect belongs to the first cause.
+        (
+            &[
+                "x1 0 x a",
+                "y1 9 y a",
+                "e1 13 e a",
+                "n1 0 notice a",
+                "o1 0 other a",
+            ],
+            &["x1: y1 e1", "o1"],
+        ),
+        // Two events that explain each other are tied.
+        (&["x1 0 x a", "y1 0 y a"], &["x1 = y1: x1 y1", ""]),
+        // All events of `pair` are explained, so its effect is explained.
+        (
+            &["x1 0 x a", "z1 1 z a", "z2 9 z a", "w1 15 w a"],
+            &["x1: z1 z2 w1", ""],
+        ),
+        // One event of `pair` is not explained, so `pair` remains a cause.
+        (
+            &["x1 0 x a", "z1 9 z a", "z2 12 z a", "w1 15 w a"],
+            &["x1: z1", "pair#1: w1", ""],
+        ),
+        // An explained `pair` explains its events.
+        (
+            &["v1 5 v a", "z1 1 z a", "z2 9 z a", "w1 15 w a"],
+            &["v1: z1 z2 w1", ""],
+        ),
+    ];
+    for (events, expected) in cases {
+        assert_eq!(incidents(&run_in("{}", CAUSES, events, 60)), expected);
+    }
+}
+
+#[test]
+fn a_cause_does_not_explain_itself_over_a_created_event() {
+    let rules = "
+rules:
+  - id: spreads
+    events: [{ as: c, kind: first }, { as: e, kind: next }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+  - id: both
+    events: [{ as: c, kind: first }, { as: e, kind: next }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    emit: { kind: both, entity: c }
+  - id: after-both
+    events: [{ as: c, kind: both }, { as: e, kind: last }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+";
+    let events = ["f1 0 first a", "n1 1 next a", "e1 2 last a"];
+    assert_eq!(
+        incidents(&run_in("{}", rules, &events, 60)),
+        ["f1: n1 e1", ""]
+    );
+}
+
+#[test]
+fn every_link_belongs_to_an_incident() {
+    let events = [
+        "x1 0 x a",
+        "e1 1 e a",
+        "e2 2 e a",
+        "v1 5 v a",
+        "z1 9 z a",
+        "x2 12 x a",
+        "z2 13 z a",
+        "e3 14 e a",
+        "e4 15 e a",
+    ];
+    let report = run_in("{}", CAUSES, &events, 60);
+    let expected = ["x1 (v1): e1 e2 z1", "x2 (v1): z2 e3 e4", ""];
+    assert_eq!(incidents(&report), expected);
+    let links = report.incidents()[1].links();
+    assert!(
+        links
+            .iter()
+            .any(|link| (link.cause(), link.effect()) == ("v1", "pair#1"))
+    );
+}
+
+const NETWORK: &str = "
+undirected: [on]
+origins: [o]
+links: [[o, on, a], [o, on, b], [b, on, c], [c, on, d], [a, on, e], [b, on, e], [app, uses, d]]
+";
+
+/// A rule with a `silent` cause, the given relation and the given time limit.
+fn silent(relate: &str, time: &str) -> String {
+    format!(
+        "
+rules:
+  - id: silent
+    events:
+      - {{ as: c, kind: down, silent: allowed }}
+      - {{ as: e, kind: lost, count: {{ gte: 1 }} }}
+    relate: [{{ {relate} }}]
+    time: [{{ {time} }}]
+    cause: c
+"
+    )
+}
+
+#[test]
+fn an_entity_without_an_event_can_be_a_cause() {
+    let cut_off = silent(
+        "cut_off: on, from: c, to: e",
+        "from: c, to: e, min: -1m, max: 10m",
+    );
+    let uses = silent("linked: uses, from: e, to: c", "from: c, to: e, max: 10m");
+    let later = silent(
+        "linked: uses, from: e, to: c",
+        "from: c, to: e, min: 5m, max: 10m",
+    );
+    let before = silent(
+        "linked: uses, from: e, to: c",
+        "from: e, to: c, min: -10m, max: 0m",
+    );
+    let hops = silent(
+        "linked: on, from: c, to: e, hops: 2",
+        "from: c, to: e, max: 10m",
+    );
+    let cases: [(&str, &[&str], &[&str]); 13] = [
+        (
+            &cut_off,
+            &["l1 0 lost c", "l2 1 lost d"],
+            &["down@b#1 = down@c#1 (down@d#1): l1 l2", ""],
+        ),
+        // The topology does not contain `x`.
+        (&cut_off, &["c1 0 down x", "l1 1 lost x"], &["c1 l1"]),
+        // `e` has a second path, so only its own failure explains the event.
+        (&cut_off, &["l1 0 lost e"], &["down@e#1: l1", ""]),
+        // The range of possible times is 11 minutes.
+        (
+            &uses,
+            &["l1 0 lost app", "l2 10 lost app"],
+            &["down@d#1: l1 l2", ""],
+        ),
+        (
+            &uses,
+            &["l1 0 lost app", "l2 11 lost app"],
+            &["down@d#1: l1", "down@d#2: l2", ""],
+        ),
+        (
+            &later,
+            &["l1 0 lost app", "l2 5 lost app"],
+            &["down@d#1: l1 l2", ""],
+        ),
+        (
+            &later,
+            &["l1 0 lost app", "l2 6 lost app"],
+            &["down@d#1: l1", "down@d#2: l2", ""],
+        ),
+        (
+            &before,
+            &["l1 0 lost app", "l2 10 lost app"],
+            &["down@d#1: l1 l2", ""],
+        ),
+        // The third event starts a separate cause, which does not explain the second.
+        (
+            &uses,
+            &["l1 0 lost app", "l2 10 lost app", "l3 20 lost app"],
+            &["down@d#1: l1 l2", "down@d#2: l3", ""],
+        ),
+        // The event of `d` explains the first event, not the second.
+        (
+            &uses,
+            &["c1 0 down d", "l1 5 lost app", "l2 30 lost app"],
+            &["c1: l1", "down@d#1: l2", ""],
+        ),
+        // A cause with an event ranks higher than a cause without an event.
+        (
+            &cut_off,
+            &["c1 0 down c", "l1 1 lost d"],
+            &["c1 (down@b#1 down@d#1): l1", ""],
+        ),
+        // The origin is not a cause. `e` is linked to `o` over two links.
+        (&hops, &["l1 0 lost d"], &["down@b#1 = down@c#1: l1", ""]),
+        (
+            &uses,
+            &["down@d#1 0 other d", "l1 5 lost app"],
+            &["down@d#2: l1", "down@d#1"],
+        ),
+    ];
+    for (rules, events, expected) in cases {
+        let report = run_in(NETWORK, rules, events, 60);
+        assert_eq!(incidents(&report), expected, "{rules}");
+    }
+    let report = run_in(NETWORK, &uses, &["l1 5 lost app"], 60);
+    let cause = &report.incidents()[0].causes()[0];
+    assert!(cause.is_silent());
+    assert_eq!(
+        (cause.kind(), cause.entity(), cause.at()),
+        ("down", "d", None)
+    );
+}
+
+#[test]
+fn a_cause_without_an_event_satisfies_all_conditions() {
+    let rules = "
+rules:
+  - id: several
+    events:
+      - { as: c, kind: down, silent: allowed }
+      - { as: e, kind: lost, count: { gte: 2 } }
+      - { as: s, kind: slow }
+      - { as: planned, kind: work, count: 0 }
+    relate:
+      - { cut_off: on, from: c, to: e }
+      - { linked: on, from: c, to: s }
+      - { same: entity, of: [c, planned] }
+    time:
+      - { from: c, to: e, max: 10m }
+      - { from: c, to: s, max: 5m }
+      - { from: planned, to: c, max: 1h }
+    cause: c
+";
+    let events = ["l1 100 lost c", "l2 101 lost d", "s1 99 slow e"];
+    let expected = ["down@b#1: s1 l1 l2", ""];
+    assert_eq!(incidents(&run_in(NETWORK, rules, &events, 200)), expected);
+    for (added, unexplained) in [("w1 80 work b", "w1 s1 l1 l2"), ("w1 80 work c", "w1")] {
+        let report = run_in(NETWORK, rules, &[&events[..], &[added]].concat(), 200);
+        assert_eq!(report.unexplained().join(" "), unexplained);
+    }
+    let one_missing = ["l1 100 lost c", "s1 99 slow e"];
+    assert_eq!(
+        incidents(&run_in(NETWORK, rules, &one_missing, 200)),
+        ["s1 l1"]
+    );
+}
+
+#[test]
+fn rules_share_a_cause_without_an_event() {
+    let first = silent("cut_off: on, from: c, to: e", "from: c, to: e, max: 10m");
+    let second = "
+  - id: neighbor
+    events:
+      - { as: c, kind: down, silent: allowed }
+      - { as: e, kind: slow, count: { gte: 1 } }
+    relate: [{ linked: on, from: c, to: e }]
+    time: [{ from: c, to: e, max: 5m }]
+    cause: c
+";
+    let rules = first + second;
+    // Both events have the common cause times 0 to 1.
+    let report = run_in(NETWORK, &rules, &["l1 10 lost c", "s1 1 slow e"], 60);
+    let expected = ["down@b#1 (down@a#1 down@c#1): s1 l1", ""];
+    assert_eq!(incidents(&report), expected);
+    let links: Vec<_> = report.incidents()[0].links().iter().collect();
+    assert_eq!((links[1].cause(), links[1].effect()), ("down@b#1", "s1"));
+    assert_eq!((links[1].rule(), links[1].version()), ("neighbor", 1));
+
+    let report = run_in(NETWORK, &rules, &["l1 12 lost c", "s1 1 slow e"], 60);
+    let expected = ["down@a#1 = down@b#1: s1", "down@b#2 = down@c#1: l1", ""];
+    assert_eq!(incidents(&report), expected);
+}
+
+#[test]
+fn all_events_that_reach_the_count_determine_the_time_of_a_silent_cause() {
+    let rules = "
+rules:
+  - id: bursts
+    events:
+      - { as: c, kind: down, silent: allowed }
+      - { as: e, kind: lost, count: { gte: 2 }, span: 2m }
+    relate: [{ linked: uses, from: e, to: c }]
+    time: [{ from: c, to: e, max: 20m }]
+    cause: c
+  - id: neighbor
+    events:
+      - { as: c, kind: down, silent: allowed }
+      - { as: e, kind: slow, count: { gte: 1 } }
+    relate: [{ linked: uses, from: e, to: c }]
+    time: [{ from: c, to: e, max: 5m }]
+    cause: c
+";
+    // The failure occurs at 0 at the latest, but `s1` requires 5 to 10.
+    let events = [
+        "l1 0 lost app",
+        "l2 1 lost app",
+        "s1 10 slow app",
+        "l3 15 lost app",
+        "l4 16 lost app",
+    ];
+    let expected = ["down@d#1: l1 l2 l3 l4", "down@d#2: s1", ""];
+    assert_eq!(incidents(&run_in(NETWORK, rules, &events, 60)), expected);
 }

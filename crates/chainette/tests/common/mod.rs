@@ -41,7 +41,32 @@ impl ValueEntry {
 #[serde(deny_unknown_fields)]
 pub struct Expected {
     pub as_of: String,
-    pub created: Vec<ExpectedFinding>,
+    #[serde(default)]
+    incidents: Vec<ExpectedIncident>,
+    created: Vec<ExpectedFinding>,
+    #[serde(default)]
+    unexplained: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedIncident {
+    causes: Vec<ExpectedCause>,
+    #[serde(default = "one")]
+    tied: usize,
+    events: Vec<String>,
+    links: Vec<(String, String, String)>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedCause {
+    id: String,
+    events: Vec<String>,
+}
+
+const fn one() -> usize {
+    1
 }
 
 #[derive(Deserialize)]
@@ -64,7 +89,7 @@ struct ExpectedEvent {
     values: BTreeMap<String, ValueEntry>,
 }
 
-/// One line for each created event, so that a difference is easy to read.
+/// Returns one line for each cause, link and created event.
 pub fn expected_lines(expected: Expected) -> Vec<String> {
     let line = |finding: ExpectedFinding| {
         let event = finding.event;
@@ -80,7 +105,22 @@ pub fn expected_lines(expected: Expected) -> Vec<String> {
             finding.used,
         )
     };
-    expected.created.into_iter().map(line).collect()
+    let mut lines = Vec::new();
+    for incident in expected.incidents {
+        lines.push(format!(
+            "incident {:?}, tied: {}",
+            incident.events, incident.tied
+        ));
+        for cause in incident.causes {
+            lines.push(format!("  cause {} of {:?}", cause.id, cause.events));
+        }
+        for (cause, effect, rule) in incident.links {
+            lines.push(format!("  {cause} -> {effect} by {rule}"));
+        }
+    }
+    lines.extend(expected.created.into_iter().map(line));
+    lines.push(format!("unexplained {:?}", expected.unexplained));
+    lines
 }
 
 pub fn lines(report: &Report) -> Vec<String> {
@@ -93,7 +133,21 @@ pub fn lines(report: &Report) -> Vec<String> {
             finding.is_used(),
         )
     };
-    report.created().iter().map(line).collect()
+    let mut lines = Vec::new();
+    for incident in report.incidents() {
+        let tied = incident.selected().len();
+        lines.push(format!("incident {:?}, tied: {tied}", incident.events()));
+        for cause in incident.causes() {
+            lines.push(format!("  cause {} of {:?}", cause.id(), cause.events()));
+        }
+        for link in incident.links() {
+            let (cause, effect, rule) = (link.cause(), link.effect(), link.rule());
+            lines.push(format!("  {cause} -> {effect} by {rule}"));
+        }
+    }
+    lines.extend(report.created().iter().map(line));
+    lines.push(format!("unexplained {:?}", report.unexplained()));
+    lines
 }
 
 fn describe(

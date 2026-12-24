@@ -26,9 +26,9 @@ output. chainette does not use language models or trained models.
 
 ## Status
 
-In development. Rules that create events are supported, as shown in the
-[examples](examples). Causes and incidents are not implemented yet. Version 0.0.1
-was published to register the crate name.
+In development. The library applies rules and returns incidents, causes and
+findings, as shown in the [examples](examples). The command line is not implemented
+yet. Version 0.0.1 was published to register the crate name.
 
 - [docs/RULES.md](docs/RULES.md): reference for rule and topology files
 - [docs/PLAN.md](docs/PLAN.md): scope and steps to version 0.1

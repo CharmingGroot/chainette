@@ -4,9 +4,6 @@ A topology file defines entities, their links and their groups. A rule file
 defines how events are correlated. Both files are YAML. Unknown keys, undefined
 names and duplicate keys are reported as errors.
 
-> In development. Rules with `emit` are applied. Rules with `cause` are read and
-> validated, but not applied yet.
-
 ## Events
 
 Events are classified before they are passed to chainette. An event has the
@@ -154,7 +151,8 @@ rules:
 A failed entity may be unable to send an event. With `silent: allowed`, the rule
 also evaluates entities without the event. The key is accepted only for the
 cause of a rule. The entry requires exactly one `kind` and a `linked` or
-`cut_off` relation, which determines the entities to evaluate.
+`cut_off` relation to an entry other than `count: 0`. The relation determines the
+entities to evaluate. Origins are excluded.
 
 ```yaml
 rules:
@@ -168,6 +166,14 @@ rules:
       - { from: device, to: lost, min: -1m, max: 10m }
     cause: device
 ```
+
+- The time of the failure is unknown. The rule matches if at least one time
+  satisfies all time limits. In the example, the `unreachable` events of one
+  failure occur within 11 minutes.
+- Later events of the same entity result in a separate cause.
+- Several rules with the same kind refer to the same cause if a common time
+  satisfies the time limits of all rules.
+- If the entity sent the event, the event is used for all events that it explains.
 
 ## relate
 
@@ -231,7 +237,8 @@ rules:
 ## cause and emit
 
 `cause: a` defines `a` as the cause of all other events of the rule. The entry
-must not have a `count`.
+must not have a `count`. The section [Result](#result) describes the selection
+between several causes.
 
 `emit` creates an event that other rules can use:
 
@@ -317,6 +324,42 @@ rules:
 
 `same` treats an excluded value as missing. `distinct` is not affected. The
 result lists the values excluded by `above`. No limit applies by default.
+
+## Result
+
+The result of a run contains:
+
+| Part | Content |
+|---|---|
+| incidents | events with a common cause |
+| findings | events created with `emit` that no other rule uses |
+| unexplained events | input events that are not part of an incident or a created event, except for `context` kinds |
+| ignored values | values excluded by `above` |
+
+An incident contains the explained events, the possible causes and the links
+between them. Each link includes the id and the version of the rule.
+
+Causes and effects are combined across rules. If a pressure loss causes
+overheating, and the overheating causes defects, the pressure loss is the cause of
+all these events. A created event is explained if all events that it was created
+from are explained.
+
+If several causes explain the same event, they are ranked as follows:
+
+1. The cause that explains the most input events is selected.
+2. If the numbers are equal, a cause with an event ranks higher than a cause
+   without an event.
+3. If the causes are still equal, the incident is reported as a tie with all of
+   these causes.
+
+Each explained event belongs to one incident. The incident also lists the other
+causes that explain at least one of its events. If such a cause explains further
+events, these events form a separate incident.
+
+A failure without an event often results in a tie. If only one device is
+unreachable, a failure of the device and a failure of each device on its only path
+explain the event equally well. Additional rules, such as a rule for events of
+neighboring devices, resolve the tie.
 
 ## Errors
 

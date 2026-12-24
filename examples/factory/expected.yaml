@@ -1,11 +1,15 @@
 as_of: 2026-01-05T12:00:00Z
+incidents:
+  - causes:
+      - { id: l1, events: [t2, t3, d1, d2] }
+    events: [t2, t3, d1, d2]
+    links:
+      - [l1, t2, supply-loss-overheats]
+      - [l1, t3, supply-loss-overheats]
+      - [t2, d1, heat-makes-defects]
+      - [t2, d2, heat-makes-defects]
 created:
-  - rule: heat-makes-defects
-    event: { kind: heat_defects, entity: press-1, at: 2026-01-05T08:20:00Z }
-    from: { hot: [t2], defects: [d1, d2], change: [] }
   - rule: line-overheats
     event: { kind: line_hot, entity: press-2, at: 2026-01-05T08:05:00Z }
     from: { hot: [t2, t3] }
-  - rule: supply-loss-overheats
-    event: { kind: cooling_lost, entity: pump-1, at: 2026-01-05T08:05:00Z }
-    from: { low: [l1], hot: [t2, t3] }
+unexplained: [d3, d4]

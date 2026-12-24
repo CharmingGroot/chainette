@@ -322,6 +322,14 @@ fn each_invalid_rule_has_a_specific_problem() {
             pair(a().or_silent(), b()).relate(Relation::same(Field::Entity, ["a", "b"])),
             vec![SilentWithoutLink(name("a"))],
         ),
+        (
+            "silent event with a link to an absent event",
+            pair(a().or_silent(), b())
+                .event(Pattern::none("c").kind("c"))
+                .relate(Relation::linked("uses", "a", "c"))
+                .time(TimeLimit::new("a", "c", TimeSpan::from_mins(1))),
+            vec![SilentWithoutLink(name("a"))],
+        ),
     ];
     for (case, rule, expected) in cases {
         assert_eq!(problems(rule), expected, "{case}");

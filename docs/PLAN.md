@@ -51,7 +51,8 @@ support are implemented as Rust functions and registered by the application.
    effects.
 5. The events reachable from a cause form an incident.
 6. If several causes explain the same event, the cause that explains more events
-   is selected. Causes with equal counts are reported as a tie.
+   is selected. With equal counts, a cause with an event is preferred to a cause
+   without an event. The remaining causes are reported as a tie.
 7. The report contains incidents, findings, pending rules and unexplained
    events, with the corresponding rules and paths.
 

@@ -16,10 +16,20 @@ rules:
   # `min` compensates for clock differences of up to one minute.
   - id: fault-cuts-off
     events:
-      - { as: fault, kind: equipment_fault }
+      - { as: fault, kind: equipment_fault, silent: allowed }
       - { as: lost, kind: unreachable, count: { gte: 1 } }
     relate:
       - { cut_off: connected, from: fault, to: lost }
     time:
       - { from: fault, to: lost, min: -1m, max: 10m }
-    emit: { kind: devices_cut_off, entity: fault }
+    cause: fault
+
+  - id: fault-seen-by-neighbor
+    events:
+      - { as: fault, kind: equipment_fault, silent: allowed }
+      - { as: lost, kind: neighbor_lost, count: { gte: 1 } }
+    relate:
+      - { linked: connected, from: fault, to: lost }
+    time:
+      - { from: fault, to: lost, min: -1m, max: 10m }
+    cause: fault
