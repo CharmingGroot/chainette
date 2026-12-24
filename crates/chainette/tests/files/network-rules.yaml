@@ -1,5 +1,5 @@
 rules:
-  # The same symptom seen several times
+  # Repeated symptoms
   - id: repeated-alarm
     events: [{ as: x, tag: alarm, count: { gte: 2 }, span: 10m }]
     relate: [{ same: entity, of: [x] }, { same: kind, of: [x] }]
@@ -26,7 +26,7 @@ rules:
     time: [{ from: n, to: m, max: 20m }]
     emit: { kind: neighbors_lost, entity: n }
 
-  # A failed device or process
+  # Failure of a device or process
   - id: equipment-fault-drops-ports
     events: [{ as: f, kind: equipment_fault }, { as: p, kind: port_down, count: { gte: 1 } }]
     relate: [{ linked: faces, from: f, to: p }]
@@ -48,7 +48,7 @@ rules:
     time: [{ from: f, to: u, min: -1m, max: 10m }]
     cause: f
 
-  # A failed line
+  # Failure of a line
   - id: port-down-cuts-off
     events: [{ as: p, kind: port_down }, { as: u, kind: unreachable, count: { gte: 1 } }]
     relate: [{ cut_off: connected, from: p, to: u }]
@@ -65,7 +65,7 @@ rules:
     time: [{ from: p, to: n, min: -1m, max: 20m }]
     cause: p
 
-  # An unreachable device
+  # Unreachable device
   - id: unreachable-stops-service
     events: [{ as: u, kind: unreachable }, { as: s, kind: service_down, count: { gte: 1 } }]
     relate: [{ linked: uses, from: s, to: u }]

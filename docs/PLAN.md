@@ -1,22 +1,22 @@
 # Plan
 
-chainette offers parts from which rules are built, not a fixed list of rule
-types. The engine knows no domain: event types, tags, links, groups and value
-names all come from the caller.
+chainette provides components for correlation rules instead of a fixed list of
+rule types. Event kinds, tags, links, groups and value names are defined by the
+user. The library contains no names from a specific domain.
 
-## Parts of a rule
+## Rule components
 
-| Part | Decides | Keys |
+| Component | Purpose | Keys |
 |---|---|---|
-| Events | which events take part | `kind`, `kinds`, `tag`, `tags` |
-| Relation | how they belong together | `same` (entity, kind of group or value), `linked`, `cut_off` |
-| Time | when and in which order | `from`, `to`, `min`, `max` |
-| Comparison | how many or how much | `count`, `sum`, `value`, `span` |
-| Result | what the rule gives | `emit` or `cause` |
+| Events | selection of events | `kind`, `kinds`, `tag`, `tags` |
+| Relation | relation between events | `same` (entity, group kind or value), `linked`, `cut_off` |
+| Time | order and time limits | `from`, `to`, `min`, `max` |
+| Comparison | number of events and numeric limits | `count`, `sum`, `value`, `span` |
+| Result | created event or causal link | `emit` or `cause` |
 
-`count: 0` states that an event is absent. `silent: allowed` admits a cause that
-sent no event. `value` compares a number with a limit or with the median of the
-same group.
+`count: 0` requires the absence of an event. `silent: allowed` accepts a cause
+without an event. `value` compares a number with a limit or with the median of a
+group.
 
 ```yaml
 - id: coolant-loss-overheats
@@ -36,109 +36,108 @@ same group.
   emit: { kind: shipment_overdue, entity: p }
 ```
 
-There is no expression language. A condition the parts cannot state is a Rust
-function registered by the caller.
+The rule format has no expression language. Conditions that the components do not
+support are implemented as Rust functions and registered by the application.
 
-## How it works
+## Processing
 
-1. The caller defines entities, their links and groups, and the rules. An
-   unknown key, an unknown name or a cycle between rules is an error.
-2. Events arrive with a type, an entity, a time and values.
-3. For each rule, the engine selects events and checks relation, time and
-   comparison. A rule that waits for an absent event stays pending until its
-   time has passed.
-4. `emit` creates an event that other rules can use. `cause` links a cause to
-   its effects.
-5. Links are followed from each cause, and the events they reach form an
-   incident.
-6. When several causes explain the same event, the one that explains more events
-   is chosen. Equal causes are reported as a tie.
-7. The report holds incidents, findings, pending rules and unexplained events,
-   each with the rules and paths behind it.
+1. The application provides entities, links, groups and rules. Unknown keys,
+   undefined names and circular rules are reported as errors.
+2. The application provides events with a kind, an entity, a time and values.
+3. Each rule selects events and evaluates relations, time limits and
+   comparisons. A rule with an absent event remains pending until the time limit
+   has passed.
+4. `emit` creates an event for other rules. `cause` links a cause to its
+   effects.
+5. The events reachable from a cause form an incident.
+6. If several causes explain the same event, the cause that explains more events
+   is selected. Causes with equal counts are reported as a tie.
+7. The report contains incidents, findings, pending rules and unexplained
+   events, with the corresponding rules and paths.
 
-Rules alone create links. The count in step 6 only chooses between causes that
-rules have already linked. A late event is added and the report is computed
-again; the order of arrival does not matter.
+Only rules create links. The count in step 6 selects between existing causes.
+After a late event, the report is computed again from all events. The order of
+arrival has no effect on the result.
 
-## Writing rules without reading the code
+## Rule development
 
-A new situation is covered by a rule file, not by a change to the engine. The
-person who writes it needs four things, all part of 0.1:
+New situations are covered by rule files without changes to the library. Version
+0.1 provides the following support for rule authors:
 
-| Need | Provided by |
+| Requirement | Provided by |
 |---|---|
-| Reference | `docs/RULES.md`, where every key has an example that runs |
-| Check | errors for unknown keys and names, with the line |
-| Test | a file of events and the expected result, run against the rules |
-| Explanation | why events were linked, and which condition failed when they were not |
+| Reference | `docs/RULES.md` with tested examples |
+| Validation | errors with line numbers for unknown keys and undefined names |
+| Tests | comparison of events and expected results with the output of the rules |
+| Explanation | satisfied and failed conditions for given events |
 
-0.1 is accepted when someone who has read only `docs/RULES.md` writes rules for
-a domain not covered by the examples and gets the expected result. This is first
-tried in step 3, while the format is easy to change.
+Acceptance criterion for 0.1: a person who has read only `docs/RULES.md` writes
+rules for a domain that is not part of the examples, and the rules produce the
+expected results. The first trial takes place in step 3.
 
 ## Command line
 
-The library needs Rust. `chainette-cli` gives the same results from files, so any
-program can use it:
+`chainette-cli` applies rule files without Rust code and returns the same results
+as the library:
 
 ```text
 chainette run --rules rules.yaml --topology topology.yaml events.jsonl
 ```
 
-`check`, `test` and `explain` are the other commands. The command line cannot
-register functions. A condition the parts cannot state is computed beforehand
-and passed in as an event type.
+The other commands are `check`, `test` and `explain`. Functions cannot be
+registered on the command line. Conditions that the components do not support
+are computed in advance and represented by a separate event kind.
 
 ## Repository
 
 | Path | Content | Added in |
 |---|---|---|
-| `crates/chainette` | the library | now |
-| `crates/chainette-cli` | the `chainette` command | step 5 |
-| `docs/RULES.md` | rule and topology file reference | step 2 |
-| `examples/` | synthetic rules and events from four domains, with expected results | step 3 |
-| `crates/chainette-eval` | datasets, metrics and baselines; not published | step 8 |
+| `crates/chainette` | library | step 1 |
+| `crates/chainette-cli` | `chainette` command | step 5 |
+| `docs/RULES.md` | reference for rule and topology files | step 2 |
+| `examples/` | synthetic rules, events and expected results from four domains | step 3 |
+| `crates/chainette-eval` | datasets, metrics and baselines (not published) | step 8 |
 
-Directories and modules are added in the step that needs them.
+Directories and modules are added in the step that requires them.
 
 ## Modules
 
-A module uses only modules in the rows above it.
+A module depends only on modules in the rows above.
+`scripts/module_direction.py` verifies the dependencies in CI.
 
 | Module | Content |
 |---|---|
-| `errors` | the list of errors a check returns |
-| `event` | events, types, tags, values, entity ids, timestamps |
+| `errors` | list of errors returned by a check |
+| `event` | events, kinds, tags, values, entity ids, timestamps |
 | `topology` | entities, links, groups, reachability |
-| `rules` | the parts of a rule, checked when built |
+| `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
 | `report` | incidents, findings, pending rules, unexplained events |
-| `matching` | events that satisfy a rule |
-| `causes` | following links and choosing between causes |
+| `matching` | selection of events that satisfy a rule |
+| `causes` | traversal of links and selection between causes |
 | `impact` | lost, reroutable and dependent entities |
-| `correlate` | the order of rules and the report |
-| `explain` | conditions that held or failed for given events |
+| `correlate` | application of the rules and creation of the report |
+| `explain` | satisfied and failed conditions for given events |
 | `compare` | differences between two reports |
 
 ## Steps to 0.1
 
-1. Events, topology, rules and their checks
-2. Rule and topology files, `docs/RULES.md`, tested against a complete set of
-   network rules
-3. Selection, relation, time, `count` and `emit`, with values that never relate
-   events and a limit on how many events one value relates, so that a shared
-   account or address does not join unrelated events; first trial with a writer
-   who has read only the reference
-4. `cause`, the choice between causes, and silent causes
+1. Events, topology, rules and validation
+2. Rule and topology files, `docs/RULES.md`, test with a complete set of network
+   rules
+3. Selection, relations, time limits, `count`, `emit` and `ignore`, and
+   a first trial with an author who has read only the reference
+4. `cause`, selection between causes, causes without events
 5. Command line with `run`, `check`, `test` and `explain`
 6. `sum`, comparison with a group, pending rules, registered functions
 7. Impact and limits
-8. Evaluation on synthetic networks and on data not used to write the rules, and
-   comparison of two rule versions
+8. Evaluation on synthetic networks and on independent data, comparison of two
+   rule versions
 
-## Not in 0.1
+## Out of scope for 0.1
 
-- comparing the values of two events
-- comparing an entity with its own past, which needs stored history
-- processing events one at a time
-- keeping the identity of an incident between runs
+- comparison of values or durations between events
+- simultaneous failure of several entities in `cut_off`
+- comparison of an entity with its own history, which requires stored data
+- incremental processing of single events
+- persistent incident identifiers across runs

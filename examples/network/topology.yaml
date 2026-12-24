@@ -1,0 +1,16 @@
+undirected: [connected]
+origins: [gateway]
+links:
+  - [gateway, connected, switch-a]
+  - [gateway, connected, switch-b]
+  - [switch-b, connected, switch-c]
+  - [switch-c, connected, ap-1]
+  # switch-d has a second path over switch-a.
+  - [switch-a, connected, switch-d]
+  - [switch-b, connected, switch-d]
+groups:
+  line:
+    line-7: [switch-b/p1, switch-c/p1]
+  site:
+    east: [switch-c, ap-1]
+    west: [switch-d]

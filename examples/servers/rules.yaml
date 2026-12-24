@@ -1,0 +1,27 @@
+rules:
+  - id: disk-peak-without-batch
+    events:
+      - { as: peak, kind: disk_peak }
+      - { as: batch, kind: batch_start, count: 0 }
+    relate:
+      - { same: entity, of: [batch, peak] }
+    time:
+      - { from: batch, to: peak, max: 30m }
+    emit: { kind: unplanned_disk_load, entity: peak }
+
+  - id: users-slowed-by-disk-load
+    events:
+      - { as: load, kind: unplanned_disk_load }
+      - { as: slow, kind: slow_response, count: { gte: 2, distinct: entity } }
+    relate:
+      - { linked: uses, from: slow, to: load }
+    time:
+      - { from: load, to: slow, max: 10m }
+    emit: { kind: database_slows_users, entity: load }
+
+  - id: repeated-restarts
+    events:
+      - { as: r, kind: restart, count: { gte: 3 }, span: 15m }
+    relate:
+      - { same: entity, of: [r] }
+    emit: { kind: restart_loop, entity: r }

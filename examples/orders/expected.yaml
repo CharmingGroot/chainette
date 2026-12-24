@@ -1,0 +1,20 @@
+# The time limit of order A5 ends after `as_of`.
+as_of: 2026-01-08T12:00:00Z
+created:
+  - rule: paid-not-shipped
+    event: { kind: shipment_overdue, entity: shop-a, at: 2026-01-07T11:00:00Z, values: { order_id: A2 } }
+    from: { paid: [p2], shipped: [] }
+    used: true
+  - rule: paid-not-shipped
+    event: { kind: shipment_overdue, entity: shop-a, at: 2026-01-07T15:00:00Z, values: { order_id: A3 } }
+    from: { paid: [p3], shipped: [] }
+    used: true
+  - rule: many-overdue
+    event: { kind: shipping_delayed, entity: shop-a, at: 2026-01-07T15:00:00Z }
+    from: { o: ["paid-not-shipped#1", "paid-not-shipped#2"] }
+  - rule: paid-twice
+    event: { kind: double_charge, entity: shop-b, at: 2026-01-05T12:00:30Z, values: { order_id: A4 } }
+    from: { p: [p4, p5] }
+  - rule: repeated-refunds
+    event: { kind: refund_series, entity: shop-a, at: 2026-01-06T20:00:00Z, values: { customer: c-7 } }
+    from: { r: [r1, r2, r3] }

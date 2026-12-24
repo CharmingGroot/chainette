@@ -1,0 +1,557 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    Count, Event, Field, Limit, Pattern, Quantity, Relation, Rule, TimeSpan, Timestamp, Topology,
+    Value,
+};
+
+/// Values excluded from [`Relation::Same`], by field.
+pub(crate) type Ignored = BTreeMap<Field, BTreeSet<Value>>;
+
+/// A set of events that satisfies a rule.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Match {
+    /// The time at which all conditions were satisfied.
+    pub(crate) at: Timestamp,
+    /// The indices of the events for each pattern, sorted by time.
+    pub(crate) events: Vec<Vec<usize>>,
+}
+
+/// Returns the values of a field. Tags and groups can have several values.
+pub(crate) fn values(event: &Event, field: &Field, topology: &Topology) -> BTreeSet<Value> {
+    match field {
+        Field::Entity => BTreeSet::from([event.entity().into()]),
+        Field::Kind => BTreeSet::from([event.kind().into()]),
+        Field::Tag => event.tags().iter().map(|tag| tag.as_str().into()).collect(),
+        Field::Group(kind) => topology
+            .groups_of(event.entity(), kind)
+            .map(Value::from)
+            .collect(),
+        Field::Value(name) => event.value(name).into_iter().cloned().collect(),
+    }
+}
+
+/// Returns all matches of the rule. The order depends only on the order of `events`.
+pub(crate) fn matches(
+    rule: &Rule,
+    events: &[Event],
+    ignored: &Ignored,
+    topology: &Topology,
+    as_of: Timestamp,
+) -> BTreeSet<Match> {
+    let mut found = BTreeSet::new();
+    let search = Search::new(rule, events, ignored, topology, as_of);
+    if search.is_possible() {
+        search.bind(0, &mut vec![None; rule.patterns.len()], &mut found);
+    }
+    found
+}
+
+/// An event that matches the selection of a pattern. Values are represented by
+/// numbers for faster comparison.
+struct Candidate<'a> {
+    index: usize,
+    at: Timestamp,
+    entity: &'a str,
+    record: usize,
+    /// The values for each relation of the rule.
+    shared: Vec<Vec<usize>>,
+    /// The values that the event adds to a count.
+    counted: Vec<usize>,
+}
+
+struct Numbers<T>(BTreeMap<T, usize>);
+
+impl<T: Ord> Numbers<T> {
+    const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn of(&mut self, value: T) -> usize {
+        let next = self.0.len();
+        *self.0.entry(value).or_insert(next)
+    }
+}
+
+struct Search<'a> {
+    rule: &'a Rule,
+    events: &'a [Event],
+    as_of: Timestamp,
+    /// The candidates of each pattern, sorted by time.
+    candidates: Vec<Vec<Candidate<'a>>>,
+    /// The reachable entities for each link relation and entity.
+    reached: Vec<BTreeMap<&'a str, Vec<&'a str>>>,
+    /// The patterns with a single event, in the order of evaluation.
+    singles: Vec<usize>,
+}
+
+type Bound<'s, 'a> = Vec<Option<&'s Candidate<'a>>>;
+
+impl<'a> Search<'a> {
+    fn new(
+        rule: &'a Rule,
+        events: &'a [Event],
+        ignored: &Ignored,
+        topology: &'a Topology,
+        as_of: Timestamp,
+    ) -> Self {
+        let mut records = Numbers::new();
+        let mut shared: Vec<Numbers<Value>> =
+            rule.relations.iter().map(|_| Numbers::new()).collect();
+        let mut candidates = Vec::with_capacity(rule.patterns.len());
+        for pattern in &rule.patterns {
+            let mut counted = Numbers::new();
+            let mut of_pattern = Vec::new();
+            for (index, event) in events.iter().enumerate() {
+                if !fits(pattern, event) {
+                    continue;
+                }
+                let related: Option<Vec<Vec<usize>>> = rule
+                    .relations
+                    .iter()
+                    .zip(&mut shared)
+                    .map(|(relation, numbers)| match relation {
+                        Relation::Same { field, of } if of.contains(&pattern.name) => {
+                            let ignored = ignored.get(field);
+                            let mut found: Vec<usize> = values(event, field, topology)
+                                .into_iter()
+                                .filter(|value| ignored.is_none_or(|all| !all.contains(value)))
+                                .map(|value| numbers.of(value))
+                                .collect();
+                            found.sort_unstable();
+                            (!found.is_empty()).then_some(found)
+                        }
+                        _ => Some(Vec::new()),
+                    })
+                    .collect();
+                let record = records.of((
+                    event.source().is_some(),
+                    event.source().unwrap_or(event.id()),
+                ));
+                let counted = match &pattern.quantity {
+                    Quantity::Many(Count {
+                        distinct: Some(field),
+                        ..
+                    }) => values(event, field, topology)
+                        .into_iter()
+                        .filter(|value| *field != Field::Tag || is_wanted_tag(pattern, value))
+                        .map(|value| counted.of(value))
+                        .collect(),
+                    _ => vec![record],
+                };
+                if let (Some(shared), false) = (related, counted.is_empty()) {
+                    of_pattern.push(Candidate {
+                        index,
+                        at: event.at(),
+                        entity: event.entity(),
+                        record,
+                        shared,
+                        counted,
+                    });
+                }
+            }
+            of_pattern.sort_by_key(|candidate| (candidate.at, candidate.index));
+            candidates.push(of_pattern);
+        }
+
+        let mut search = Self {
+            rule,
+            events,
+            as_of,
+            candidates,
+            reached: Vec::new(),
+            singles: Vec::new(),
+        };
+        search.reached = rule
+            .relations
+            .iter()
+            .map(|relation| search.reach(relation, topology))
+            .collect();
+        search.singles = search.order();
+        search
+    }
+
+    fn reach(
+        &self,
+        relation: &Relation,
+        topology: &'a Topology,
+    ) -> BTreeMap<&'a str, Vec<&'a str>> {
+        let (Relation::Linked { from, .. } | Relation::CutOff { from, .. }) = relation else {
+            return BTreeMap::new();
+        };
+        let entities: BTreeSet<&str> = self
+            .position(from)
+            .into_iter()
+            .flat_map(|pattern| &self.candidates[pattern])
+            .map(|candidate| candidate.entity)
+            .collect();
+        entities
+            .into_iter()
+            .map(|entity| {
+                let reached = match relation {
+                    Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
+                    Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
+                    Relation::Same { .. } => Vec::new(),
+                };
+                (entity, reached)
+            })
+            .collect()
+    }
+
+    /// Selects the pattern with the fewest candidates first, followed by
+    /// patterns with a time limit to a selected pattern.
+    fn order(&self) -> Vec<usize> {
+        let mut waiting: Vec<usize> = (0..self.rule.patterns.len())
+            .filter(|&pattern| self.is_single(pattern))
+            .collect();
+        waiting.sort_by_key(|&pattern| self.candidates[pattern].len());
+        let mut order: Vec<usize> = Vec::new();
+        while !waiting.is_empty() {
+            let is_next = |&pattern: &usize| {
+                self.rule.times.iter().any(|limit| {
+                    let ends = [self.position(&limit.from), self.position(&limit.to)];
+                    ends.contains(&Some(pattern))
+                        && ends.iter().flatten().any(|end| order.contains(end))
+                })
+            };
+            let next = waiting.iter().position(is_next).unwrap_or(0);
+            order.push(waiting.remove(next));
+        }
+        order
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.rule
+            .patterns
+            .iter()
+            .position(|pattern| pattern.name == name)
+    }
+
+    fn is_single(&self, pattern: usize) -> bool {
+        self.rule.patterns[pattern].quantity == Quantity::One
+    }
+
+    fn is_possible(&self) -> bool {
+        self.rule
+            .patterns
+            .iter()
+            .zip(&self.candidates)
+            .all(|(pattern, candidates)| {
+                pattern.quantity == Quantity::None || !candidates.is_empty()
+            })
+    }
+
+    /// Assigns an event to each pattern with a single event.
+    fn bind<'s>(&'s self, depth: usize, bound: &mut Bound<'s, 'a>, found: &mut BTreeSet<Match>) {
+        let Some(&pattern) = self.singles.get(depth) else {
+            self.complete(bound, found);
+            return;
+        };
+        for candidate in self.in_time(pattern, bound) {
+            if self.is_other_record(candidate, bound)
+                && self.is_linked(pattern, candidate, bound)
+                && self.agrees(pattern, candidate, bound)
+            {
+                bound[pattern] = Some(candidate);
+                self.bind(depth + 1, bound, found);
+                bound[pattern] = None;
+            }
+        }
+    }
+
+    /// Evaluates the counted and the absent events for the assigned events.
+    fn complete<'s>(&'s self, bound: &Bound<'s, 'a>, found: &mut BTreeSet<Match>) {
+        let patterns = || self.rule.patterns.iter().enumerate();
+        let choices: Vec<Vec<Option<usize>>> = (0..self.rule.relations.len())
+            .map(|relation| {
+                let has_several = patterns().any(|(pattern, of)| {
+                    matches!(of.quantity, Quantity::Many(_)) && self.compares(relation, pattern)
+                });
+                match self.agreed(relation, bound) {
+                    Some(values) if has_several => values.into_iter().map(Some).collect(),
+                    _ => vec![None],
+                }
+            })
+            .collect();
+        for chosen in product(&choices) {
+            let absent: Option<Vec<Timestamp>> = patterns()
+                .filter(|(_, of)| of.quantity == Quantity::None)
+                .map(|(pattern, _)| self.absent_until(pattern, bound, &chosen))
+                .collect();
+            let Some(absent) = absent else { continue };
+            let events: Vec<Vec<Vec<usize>>> = patterns()
+                .map(|(pattern, of)| match (&of.quantity, bound[pattern]) {
+                    (Quantity::Many(count), _) => self.several(pattern, count, bound, &chosen),
+                    (_, single) => vec![single.iter().map(|candidate| candidate.index).collect()],
+                })
+                .collect();
+            for events in product(&events) {
+                let times = events
+                    .iter()
+                    .flatten()
+                    .map(|&event| self.events[event].at());
+                let at = times.chain(absent.iter().copied()).max();
+                if let Some(at) = at {
+                    found.insert(Match { at, events });
+                }
+            }
+        }
+    }
+
+    /// Returns the groups of events that reach the count. If the rule has a
+    /// single event, all events of a group form one result.
+    fn several(
+        &self,
+        pattern: usize,
+        count: &Count,
+        bound: &Bound<'_, 'a>,
+        chosen: &[Option<usize>],
+    ) -> Vec<Vec<usize>> {
+        let alone: Vec<usize> = (0..self.rule.relations.len())
+            .filter(|&relation| {
+                self.compares(relation, pattern) && self.agreed(relation, bound).is_none()
+            })
+            .collect();
+        let mut groups: BTreeMap<Vec<usize>, Vec<&Candidate<'a>>> = BTreeMap::new();
+        for candidate in self.in_time(pattern, bound) {
+            if !self.belongs(pattern, candidate, bound, chosen) {
+                continue;
+            }
+            let values: Vec<Vec<usize>> = alone
+                .iter()
+                .map(|&relation| candidate.shared[relation].clone())
+                .collect();
+            for group in product(&values) {
+                groups.entry(group).or_default().push(candidate);
+            }
+        }
+        let mut reached = Vec::new();
+        for group in groups.values() {
+            let runs = runs(count, group);
+            if self.singles.is_empty() {
+                reached.extend(runs);
+            } else if !runs.is_empty() {
+                reached.push(runs.concat());
+            }
+        }
+        reached
+    }
+
+    /// Returns the time at which the absence of the event is confirmed. Returns
+    /// `None` if the event occurred or its time limit has not passed.
+    fn absent_until(
+        &self,
+        pattern: usize,
+        bound: &Bound<'_, 'a>,
+        chosen: &[Option<usize>],
+    ) -> Option<Timestamp> {
+        let is_present = self
+            .in_time(pattern, bound)
+            .iter()
+            .any(|candidate| self.belongs(pattern, candidate, bound, chosen));
+        let (first, last) = self.window(pattern, bound);
+        let certain = if first <= last {
+            last
+        } else {
+            Timestamp::from_millis(i64::MIN)
+        };
+        (!is_present && certain <= self.as_of).then_some(certain)
+    }
+
+    fn belongs(
+        &self,
+        pattern: usize,
+        candidate: &Candidate<'a>,
+        bound: &Bound<'_, 'a>,
+        chosen: &[Option<usize>],
+    ) -> bool {
+        self.is_other_record(candidate, bound)
+            && self.is_linked(pattern, candidate, bound)
+            && self.agrees(pattern, candidate, bound)
+            && chosen.iter().enumerate().all(|(relation, value)| {
+                value.is_none_or(|value| {
+                    !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
+                })
+            })
+    }
+
+    fn compares(&self, relation: usize, pattern: usize) -> bool {
+        matches!(&self.rule.relations[relation], Relation::Same { of, .. }
+            if of.contains(&self.rule.patterns[pattern].name))
+    }
+
+    /// Returns the common values of the assigned events, or `None` if the
+    /// relation does not refer to an assigned event.
+    fn agreed(&self, relation: usize, bound: &Bound<'_, 'a>) -> Option<Vec<usize>> {
+        let mut named = bound
+            .iter()
+            .enumerate()
+            .filter(|(pattern, _)| self.compares(relation, *pattern))
+            .filter_map(|(_, candidate)| candidate.map(|candidate| &candidate.shared[relation]));
+        let mut agreed = named.next()?.clone();
+        for values in named {
+            agreed.retain(|value| values.contains(value));
+        }
+        Some(agreed)
+    }
+
+    fn agrees(&self, pattern: usize, candidate: &Candidate<'a>, bound: &Bound<'_, 'a>) -> bool {
+        (0..self.rule.relations.len())
+            .filter(|&relation| self.compares(relation, pattern))
+            .all(|relation| {
+                self.agreed(relation, bound).is_none_or(|agreed| {
+                    candidate.shared[relation]
+                        .iter()
+                        .any(|value| agreed.contains(value))
+                })
+            })
+    }
+
+    fn is_other_record(&self, candidate: &Candidate<'a>, bound: &Bound<'_, 'a>) -> bool {
+        bound
+            .iter()
+            .flatten()
+            .all(|other| other.record != candidate.record)
+    }
+
+    fn is_linked(&self, pattern: usize, candidate: &Candidate<'a>, bound: &Bound<'_, 'a>) -> bool {
+        self.rule
+            .relations
+            .iter()
+            .zip(&self.reached)
+            .all(|(relation, reached)| {
+                let (Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. }) =
+                    relation
+                else {
+                    return true;
+                };
+                let end = |name: &str| {
+                    let position = self.position(name)?;
+                    if position == pattern {
+                        Some(candidate)
+                    } else {
+                        bound[position]
+                    }
+                };
+                let is_named = [from, to].contains(&&self.rule.patterns[pattern].name);
+                match (end(from), end(to)) {
+                    (Some(from), Some(to)) if is_named => reached
+                        .get(from.entity)
+                        .is_some_and(|reached| reached.binary_search(&to.entity).is_ok()),
+                    _ => true,
+                }
+            })
+    }
+
+    /// Returns the earliest and the latest time for an event of the pattern.
+    fn window(&self, pattern: usize, bound: &Bound<'_, 'a>) -> (Timestamp, Timestamp) {
+        let mut first = i64::MIN;
+        let mut last = i64::MAX;
+        let name = &self.rule.patterns[pattern].name;
+        let time = |other: &str| {
+            let candidate = bound[self.position(other)?]?;
+            Some(candidate.at.as_millis())
+        };
+        for limit in &self.rule.times {
+            let (min, max) = (limit.min.as_millis(), limit.max.as_millis());
+            if limit.to == *name
+                && let Some(from) = time(&limit.from)
+            {
+                first = first.max(from.saturating_add(min));
+                last = last.min(from.saturating_add(max));
+            }
+            if limit.from == *name
+                && let Some(to) = time(&limit.to)
+            {
+                first = first.max(to.saturating_sub(max));
+                last = last.min(to.saturating_sub(min));
+            }
+        }
+        (Timestamp::from_millis(first), Timestamp::from_millis(last))
+    }
+
+    fn in_time(&self, pattern: usize, bound: &Bound<'_, 'a>) -> &[Candidate<'a>] {
+        let (first, last) = self.window(pattern, bound);
+        let candidates = &self.candidates[pattern];
+        let start = candidates.partition_point(|candidate| candidate.at < first);
+        let end = candidates.partition_point(|candidate| candidate.at <= last);
+        candidates.get(start..end).unwrap_or_default()
+    }
+}
+
+fn fits(pattern: &Pattern, event: &Event) -> bool {
+    (pattern.kinds.is_empty() || pattern.kinds.contains(event.kind()))
+        && (pattern.tags.is_empty() || !pattern.tags.is_disjoint(event.tags()))
+        && pattern.limits.iter().all(|limit| is_within(limit, event))
+}
+
+fn is_within(limit: &Limit, event: &Event) -> bool {
+    let Some(Value::Number(number)) = event.value(&limit.value) else {
+        return false;
+    };
+    let number = number.get();
+    let passes = |bound: Option<(f64, bool)>, is_past: fn(f64, f64) -> bool| {
+        bound.is_none_or(|(bound, itself)| is_past(number, bound) || (itself && number == bound))
+    };
+    passes(limit.above, |number, bound| number > bound)
+        && passes(limit.below, |number, bound| number < bound)
+}
+
+/// Returns `true` if the pattern lists the tag or lists no tags.
+fn is_wanted_tag(pattern: &Pattern, tag: &Value) -> bool {
+    pattern.tags.is_empty() || matches!(tag, Value::Text(tag) if pattern.tags.contains(tag))
+}
+
+/// Returns the events of all time spans that reach the count. Overlapping spans
+/// are combined.
+fn runs(count: &Count, group: &[&Candidate<'_>]) -> Vec<Vec<usize>> {
+    let span = count.within.unwrap_or(TimeSpan::from_millis(i64::MAX));
+    let at_least = usize::try_from(count.at_least).unwrap_or(usize::MAX);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut tally: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut end = 0;
+    for (start, first) in group.iter().enumerate() {
+        while let Some(next) = group
+            .get(end)
+            .filter(|next| next.at.since(first.at) <= span)
+        {
+            for &value in &next.counted {
+                *tally.entry(value).or_default() += 1;
+            }
+            end += 1;
+        }
+        if tally.len() >= at_least {
+            match runs.last_mut() {
+                Some(last) if start < last.1 => last.1 = end,
+                _ => runs.push((start, end)),
+            }
+        }
+        for value in &first.counted {
+            if let Some(left) = tally.get_mut(value) {
+                *left -= 1;
+                if *left == 0 {
+                    tally.remove(value);
+                }
+            }
+        }
+    }
+    runs.into_iter()
+        .map(|(start, end)| group[start..end].iter().map(|one| one.index).collect())
+        .collect()
+}
+
+/// Returns the Cartesian product of the lists.
+fn product<T: Clone>(lists: &[Vec<T>]) -> Vec<Vec<T>> {
+    lists.iter().fold(vec![Vec::new()], |taken, list| {
+        taken
+            .iter()
+            .flat_map(|taken| {
+                list.iter().map(move |item| {
+                    let mut next = taken.clone();
+                    next.push(item.clone());
+                    next
+                })
+            })
+            .collect()
+    })
+}

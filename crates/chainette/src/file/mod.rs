@@ -5,12 +5,14 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::{Errors, RuleError, RuleProblem, RuleSet, Topology, TopologyError};
+use crate::{Errors, Field, RuleError, RuleProblem, RuleSet, Topology, TopologyError};
 use format::{RulesFile, TopologyFile};
 
 impl RuleSet {
-    /// Reads rules from YAML and checks them. The format is described in
-    /// `docs/RULES.md`.
+    /// Reads and validates rules in YAML format. The [reference] describes the
+    /// file format.
+    ///
+    /// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md
     ///
     /// ```
     /// use chainette::RuleSet;
@@ -37,6 +39,19 @@ impl RuleSet {
             rules = rules.context(kind);
         }
         let mut errors = Vec::new();
+        let mut ignored = Vec::new();
+        for entry in file.ignore {
+            let line = entry.referenced.line();
+            let field = entry.value.field().clone();
+            if entry.value.is_empty() {
+                errors.push(FileError {
+                    line: Some(line),
+                    problem: FileProblem::EmptyIgnore(field.clone()),
+                });
+            }
+            rules = entry.value.add_to(rules);
+            ignored.push((field, line));
+        }
         let mut lines = Vec::new();
         for entry in file.rules {
             let line = entry.referenced.line();
@@ -61,12 +76,19 @@ impl RuleSet {
             if errors.iter().any(known) {
                 continue;
             }
-            let mut same_id = lines.iter().filter(|(id, _)| id == error.rule());
-            let entry = match error.problem() {
+            let mut same_id = lines
+                .iter()
+                .filter(|(id, _)| Some(id.as_str()) == error.rule())
+                .map(|(_, line)| *line);
+            let line = match error.problem() {
+                RuleProblem::UnusedIgnore(field) | RuleProblem::IgnoredNumber(field) => ignored
+                    .iter()
+                    .find(|(of, _)| of == field)
+                    .map(|(_, line)| *line),
                 RuleProblem::DuplicateId => same_id.next_back(),
                 _ => same_id.next(),
             };
-            errors.push(FileError::rule(entry.map(|(_, line)| *line), error.clone()));
+            errors.push(FileError::rule(line, error.clone()));
         }
         errors.sort_by_key(|error| error.line);
         Errors::check(errors)?;
@@ -75,8 +97,10 @@ impl RuleSet {
 }
 
 impl Topology {
-    /// Reads links, groups and origins from YAML and checks them. The format
-    /// is described in `docs/RULES.md`.
+    /// Reads and validates a topology in YAML format. The [reference] describes
+    /// the file format.
+    ///
+    /// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md
     pub fn from_yaml(text: &str) -> Result<Self, Errors<FileError>> {
         let file: TopologyFile = read(text)?;
         file.builder().build().map_err(|found| {
@@ -124,12 +148,13 @@ impl FileError {
         }
     }
 
-    /// The line, counted from 1. For an error in a rule, its first line.
+    /// Returns the line number, starting at 1. For an error in a rule, the
+    /// number refers to the first line of the rule.
     pub fn line(&self) -> Option<u64> {
         self.line
     }
 
-    /// What is wrong.
+    /// Returns the problem.
     pub fn problem(&self) -> &FileProblem {
         &self.problem
     }
@@ -146,34 +171,36 @@ impl fmt::Display for FileError {
 
 impl Error for FileError {}
 
-/// What is wrong with a file.
+/// The problem described by a [`FileError`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FileProblem {
-    /// The text is not YAML, or has an unknown key, a missing key or a value
-    /// of the wrong form.
+    /// The text is not valid YAML, or contains an unknown key, a missing key or a
+    /// value of an invalid type.
     Yaml(String),
-    /// Two keys are given of which only one can apply.
+    /// Two mutually exclusive keys are given.
     BothKeys {
         /// The rule.
         rule: String,
         /// The keys.
         keys: [&'static str; 2],
     },
-    /// The rule has no result.
+    /// The rule has neither `cause` nor `emit`.
     NoOutcome(String),
-    /// A relation is not one of the known forms.
+    /// A relation has an invalid combination of keys.
     RelationForm(String),
-    /// An event has a time to count in, but no count.
+    /// An entry has `span` without `count`.
     SpanWithoutCount {
         /// The rule.
         rule: String,
         /// The event.
         event: String,
     },
-    /// A rule was read and is wrong.
+    /// An entry of `ignore` has neither `values` nor `above`.
+    EmptyIgnore(Field),
+    /// A rule is invalid.
     Rule(RuleError),
-    /// The topology was read and is wrong.
+    /// The topology is invalid.
     Topology(TopologyError),
 }
 
@@ -200,6 +227,12 @@ impl fmt::Display for FileProblem {
                 write!(
                     f,
                     "rule `{rule}`: event `{event}` has `span` without `count`"
+                )
+            }
+            Self::EmptyIgnore(field) => {
+                write!(
+                    f,
+                    "`ignore` for the {field} has neither `values` nor `above`"
                 )
             }
             Self::Rule(error) => write!(f, "{error}"),

@@ -1,0 +1,25 @@
+rules:
+  - id: line-down
+    events:
+      - { as: p, kind: port_down, count: { gte: 2, distinct: entity }, span: 3m }
+    relate:
+      - { same: { group: line }, of: [p] }
+    emit: { kind: line_down, entity: p }
+
+  - id: site-dark
+    events:
+      - { as: u, kind: unreachable, count: { gte: 2, distinct: entity }, span: 10m }
+    relate:
+      - { same: { group: site }, of: [u] }
+    emit: { kind: site_dark, entity: u }
+
+  # `min` compensates for clock differences of up to one minute.
+  - id: fault-cuts-off
+    events:
+      - { as: fault, kind: equipment_fault }
+      - { as: lost, kind: unreachable, count: { gte: 1 } }
+    relate:
+      - { cut_off: connected, from: fault, to: lost }
+    time:
+      - { from: fault, to: lost, min: -1m, max: 10m }
+    emit: { kind: devices_cut_off, entity: fault }

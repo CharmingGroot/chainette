@@ -1,0 +1,6 @@
+{"id": "u1", "at": "2026-01-05T13:59:30Z", "kind": "unreachable", "entity": "switch-c"}
+{"id": "f1", "at": "2026-01-05T14:00:00Z", "kind": "equipment_fault", "entity": "switch-b"}
+{"id": "p1", "at": "2026-01-05T14:00:05Z", "kind": "port_down", "entity": "switch-b/p1"}
+{"id": "p2", "at": "2026-01-05T14:00:20Z", "kind": "port_down", "entity": "switch-c/p1"}
+{"id": "u2", "at": "2026-01-05T14:01:00Z", "kind": "unreachable", "entity": "ap-1"}
+{"id": "u3", "at": "2026-01-05T14:02:00Z", "kind": "unreachable", "entity": "switch-d"}

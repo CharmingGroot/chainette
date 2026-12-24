@@ -102,7 +102,7 @@ fn accepts_rules_of_different_domains() {
 }
 
 #[test]
-fn a_rule_comes_after_the_rules_it_builds_on() {
+fn rules_are_sorted_by_dependency() {
     let ids = |rules: Vec<Rule>| {
         let set = rules
             .into_iter()
@@ -126,7 +126,7 @@ fn a_rule_comes_after_the_rules_it_builds_on() {
 }
 
 #[test]
-fn rejects_rules_that_use_each_other() {
+fn rejects_circular_dependencies() {
     let errors = RuleSet::builder()
         .rule(emitting("one", "z", "x"))
         .rule(emitting("two", "x", "y"))
@@ -134,7 +134,7 @@ fn rejects_rules_that_use_each_other() {
         .rule(emitting("after", "z", "end"))
         .build()
         .unwrap_err();
-    assert_eq!(errors.as_slice()[0].rule(), "one");
+    assert_eq!(errors.as_slice()[0].rule(), Some("one"));
     assert_eq!(errors.as_slice().len(), 1);
     assert_eq!(
         *errors.as_slice()[0].problem(),
@@ -170,7 +170,7 @@ fn reports_the_errors_of_every_rule() {
         .rule(pair(a(), b()).relate(Relation::linked("uses", "a", "c")))
         .build()
         .unwrap_err();
-    let rules: Vec<&str> = errors.as_slice().iter().map(|e| e.rule()).collect();
+    let rules: Vec<&str> = errors.as_slice().iter().filter_map(|e| e.rule()).collect();
     assert_eq!(rules, ["alone", "pair"]);
     assert_eq!(
         errors.to_string(),
@@ -180,7 +180,7 @@ fn reports_the_errors_of_every_rule() {
 }
 
 #[test]
-fn rejects_each_mistake_with_its_own_problem() {
+fn each_invalid_rule_has_a_specific_problem() {
     use RuleProblem::*;
     let name = |name: &str| name.to_owned();
     let hour = TimeSpan::from_hours(1);
@@ -329,7 +329,7 @@ fn rejects_each_mistake_with_its_own_problem() {
 }
 
 #[test]
-fn finds_what_the_topology_lacks() {
+fn reports_missing_link_and_group_kinds() {
     let rules = RuleSet::builder()
         .rule(
             pair(a(), b())

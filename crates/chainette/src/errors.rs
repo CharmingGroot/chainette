@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt;
 
-/// Every error found in one check. It is never empty.
+/// A non-empty list of the errors found in one check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Errors<E>(Vec<E>);
 
@@ -24,7 +24,7 @@ impl<E> Errors<E> {
         Errors(self.0.into_iter().map(change).collect())
     }
 
-    /// The errors in the order they were found.
+    /// Returns the errors in the order of detection.
     pub fn as_slice(&self) -> &[E] {
         &self.0
     }
