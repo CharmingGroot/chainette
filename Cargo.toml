@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 readme = "README.md"
@@ -11,6 +11,6 @@ license = "Apache-2.0"
 repository = "https://github.com/CharmingGroot/chainette"
 
 [workspace.dependencies]
-chainette = { path = "crates/chainette", version = "0.0.1" }
+chainette = { path = "crates/chainette", version = "0.1.0" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }

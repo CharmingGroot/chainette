@@ -62,8 +62,8 @@ arrival has no effect on the result.
 
 ## Rule development
 
-New situations are covered by rule files without changes to the library. Version
-0.1 provides the following support for rule authors:
+New situations are covered by rule files without changes to the library. The
+following support is provided for rule authors:
 
 | Requirement | Provided by |
 |---|---|
@@ -72,7 +72,7 @@ New situations are covered by rule files without changes to the library. Version
 | Tests | comparison of events and expected results with the output of the rules |
 | Explanation | satisfied and failed conditions for given events |
 
-Acceptance criterion for 0.1: a person who has read only `docs/RULES.md` writes
+Acceptance criterion: a person who has read only `docs/RULES.md` writes
 rules for a domain that is not part of the examples, and the rules produce the
 expected results. The first trial takes place in step 3.
 
@@ -123,7 +123,10 @@ A module depends only on modules in the rows above.
 | `explain` | satisfied and failed conditions for given events |
 | `compare` | differences between two reports |
 
-## Steps to 0.1
+## Steps
+
+Version 0.1 contains steps 1 to 5 and `sum`. The remaining steps follow in later
+minor releases.
 
 1. Events, topology, rules and validation
 2. Rule and topology files, `docs/RULES.md`, test with a complete set of network
@@ -137,7 +140,7 @@ A module depends only on modules in the rows above.
 8. Evaluation on synthetic networks and on independent data, comparison of two
    rule versions
 
-## Out of scope for 0.1
+## Out of scope
 
 - comparison of values or durations between events
 - simultaneous failure of several entities in `cut_off`

@@ -399,12 +399,12 @@ Reading stops at an unknown key or a value of an invalid type.
 
 ## Limitations
 
-The following conditions are planned for 0.1:
+The following conditions are planned:
 
 - the comparison of a value with the other members of a group
 - functions registered in Rust
 
-The following conditions are not part of 0.1:
+The following conditions are not supported:
 
 - the comparison of values between two events
 - the time between two events as a value, for example to compare two durations
