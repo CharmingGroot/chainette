@@ -1,0 +1,8 @@
+links:
+  - [pump-1, supplies, press-1]
+  - [pump-1, supplies, press-2]
+  - [pump-2, supplies, press-3]
+groups:
+  line:
+    line-1: [press-1, press-2, press-3]
+    line-2: [press-4]

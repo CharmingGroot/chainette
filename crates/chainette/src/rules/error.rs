@@ -1,29 +1,37 @@
 use std::error::Error;
 use std::fmt;
 
-use super::Rule;
+use super::{Field, Rule};
 
-/// A problem in one rule.
+/// An error in a rule or in the settings of a rule set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleError {
-    rule: String,
+    rule: Option<String>,
     problem: RuleProblem,
 }
 
 impl RuleError {
     pub(super) fn new(rule: &Rule, problem: RuleProblem) -> Self {
         Self {
-            rule: rule.id.clone(),
+            rule: Some(rule.id.clone()),
             problem,
         }
     }
 
-    /// The id of the rule.
-    pub fn rule(&self) -> &str {
-        &self.rule
+    pub(super) fn of_all(problem: RuleProblem) -> Self {
+        Self {
+            rule: None,
+            problem,
+        }
     }
 
-    /// What is wrong.
+    /// Returns the id of the rule, or `None` if the error is not specific to a
+    /// rule.
+    pub fn rule(&self) -> Option<&str> {
+        self.rule.as_deref()
+    }
+
+    /// Returns the problem.
     pub fn problem(&self) -> &RuleProblem {
         &self.problem
     }
@@ -31,80 +39,90 @@ impl RuleError {
 
 impl fmt::Display for RuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "rule `{}`: {}", self.rule, self.problem)
+        if let Some(rule) = &self.rule {
+            write!(f, "rule `{rule}`: ")?;
+        }
+        write!(f, "{}", self.problem)
     }
 }
 
 impl Error for RuleError {}
 
-/// What is wrong with a rule. A text field holds the name in question.
+/// The problem described by a [`RuleError`]. Text fields contain the affected
+/// name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuleProblem {
-    /// The rule id, or a name, type, tag or value in the rule, is empty.
+    /// The rule id, or a name, kind, tag or value in the rule, is empty.
     EmptyName,
     /// Another rule has the same id.
     DuplicateId,
-    /// Rules use each other's events in a circle. The ids are in order.
+    /// Rules depend on each other in a cycle. The variant contains the ids in
+    /// the order of dependency.
     Cycle(Vec<String>),
-    /// The rule has no event that has to occur.
+    /// The rule contains only absent events.
     NoEvent,
-    /// Two events of the rule have the same name.
+    /// Two patterns of the rule have the same name.
     DuplicateEvent(String),
-    /// An event is given neither a type nor a tag.
+    /// A pattern has neither a kind nor a tag.
     NoKindOrTag(String),
-    /// A relation, a time limit or the result refers to an event that the rule
-    /// does not have.
+    /// A relation, a time limit or the outcome refers to an undefined pattern.
     UnknownEvent(String),
-    /// A relation or time limit compares an event with itself.
+    /// A relation or a time limit compares a pattern with itself.
     SameEvent(String),
-    /// A relation names no event.
+    /// A relation does not refer to a pattern.
     EmptyRelation,
-    /// A relation or time limit has no single event to compare with.
+    /// A relation or a time limit does not refer to a pattern with a single
+    /// event.
     NoSingleEvent(String),
-    /// A link relation allows no link.
+    /// The maximum number of links in a relation is zero.
     ZeroHops(String),
-    /// No time limit connects an event to the rest of the rule.
+    /// A pattern is not connected to the other patterns by time limits.
     NoTimeLimit(String),
-    /// The least time of a limit is longer than the most.
+    /// The minimum of a time limit exceeds the maximum.
     ReversedTime {
-        /// The start of the time limit.
+        /// The pattern at the start of the time limit.
         from: String,
-        /// The end of the time limit.
+        /// The pattern at the end of the time limit.
         to: String,
     },
-    /// A count of zero, which is written as the absence of the event.
+    /// The minimum count is zero. Use [`Pattern::none`](crate::Pattern::none) for
+    /// an absent event.
     ZeroCount(String),
-    /// A time for a count is not positive.
+    /// The time span of a count is not positive.
     EmptySpan(String),
-    /// Several events without a single one have no time for the count.
+    /// A count requires a time span because the rule has no other pattern.
     NoSpan(String),
-    /// A limit has no bound, a bound that is not finite, or bounds that no
-    /// number meets.
+    /// A numeric limit has no bounds, infinite bounds or contradictory bounds.
     ImpossibleLimit {
-        /// The event with the limit.
+        /// The pattern with the limit.
         event: String,
-        /// The value the limit is on.
+        /// The name of the value.
         value: String,
     },
-    /// The cause is not a single event.
+    /// The cause is not a pattern with a single event.
     CauseNotSingle(String),
-    /// A cause has no event to explain.
+    /// The rule contains no event besides the cause.
     NoEffect(String),
-    /// The created event takes its entity from an absent event.
+    /// The created event refers to an absent event for its entity.
     AbsentEntity(String),
-    /// A silent event is not the cause of the rule.
+    /// A pattern accepts entities without an event but is not the cause.
     SilentNotCause(String),
-    /// A silent event needs exactly one type and no tag or limit.
+    /// A pattern that accepts entities without an event does not have exactly
+    /// one kind, or has a tag or a limit.
     SilentKind(String),
-    /// A silent event has no link relation, so its entities are unknown.
+    /// A pattern that accepts entities without an event has no link relation.
     SilentWithoutLink(String),
-    /// The topology has no link of this kind.
+    /// The topology does not contain a link of this kind.
     UnknownLinkKind(String),
-    /// No origin has a path over links of this kind.
+    /// No origin has an outgoing link of this kind.
     NoPaths(String),
-    /// The topology has no group of this kind.
+    /// The topology does not contain a group of this kind.
     UnknownGroupKind(String),
+    /// Values are excluded for a field that no relation uses.
+    UnusedIgnore(Field),
+    /// A number is excluded for a field that contains only texts.
+    IgnoredNumber(Field),
 }
 
 impl fmt::Display for RuleProblem {
@@ -113,7 +131,7 @@ impl fmt::Display for RuleProblem {
             Self::EmptyName => f.write_str("a name is empty"),
             Self::DuplicateId => f.write_str("another rule has the same id"),
             Self::Cycle(ids) => {
-                f.write_str("rules use each other's events in a circle: ")?;
+                f.write_str("circular dependency between rules: ")?;
                 for id in ids {
                     write!(f, "`{id}` uses ")?;
                 }
@@ -122,55 +140,61 @@ impl fmt::Display for RuleProblem {
                     None => Ok(()),
                 }
             }
-            Self::NoEvent => f.write_str("no event has to occur"),
+            Self::NoEvent => f.write_str("the rule contains only absent events"),
             Self::DuplicateEvent(name) => write!(f, "two events are named `{name}`"),
             Self::NoKindOrTag(name) => write!(f, "event `{name}` has neither a kind nor a tag"),
             Self::UnknownEvent(name) => write!(f, "no event is named `{name}`"),
             Self::SameEvent(name) => write!(f, "event `{name}` is compared with itself"),
-            Self::EmptyRelation => f.write_str("a relation names no event"),
+            Self::EmptyRelation => f.write_str("a relation does not refer to an event"),
             Self::NoSingleEvent(name) => write!(
                 f,
-                "event `{name}` is not compared with a single event; one side has to be one"
+                "event `{name}` is not compared with an event without `count`"
             ),
-            Self::ZeroHops(kind) => write!(f, "the relation over `{kind}` allows no link"),
+            Self::ZeroHops(kind) => write!(f, "the maximum number of `{kind}` links is zero"),
             Self::NoTimeLimit(name) => {
                 write!(f, "no time limit connects event `{name}` to the others")
             }
             Self::ReversedTime { from, to } => write!(
                 f,
-                "the time from `{from}` to `{to}` has a minimum above its maximum"
+                "the minimum time from `{from}` to `{to}` exceeds the maximum"
             ),
-            Self::ZeroCount(name) => write!(
-                f,
-                "event `{name}` has a count of zero; state its absence instead"
-            ),
-            Self::EmptySpan(name) => write!(f, "the time to count event `{name}` is not positive"),
-            Self::NoSpan(name) => write!(f, "event `{name}` needs a time to count in"),
+            Self::ZeroCount(name) => write!(f, "event `{name}` has a minimum count of zero"),
+            Self::EmptySpan(name) => write!(f, "the time span of event `{name}` is not positive"),
+            Self::NoSpan(name) => write!(f, "event `{name}` requires a time span for its count"),
             Self::ImpossibleLimit { event, value } => {
-                write!(
-                    f,
-                    "no number meets the limit on `{value}` of event `{event}`"
-                )
+                write!(f, "the limit for `{value}` of event `{event}` is invalid")
             }
-            Self::CauseNotSingle(name) => write!(f, "the cause `{name}` is not a single event"),
-            Self::NoEffect(name) => write!(f, "the cause `{name}` has no event to explain"),
+            Self::CauseNotSingle(name) => write!(f, "the cause `{name}` has a count"),
+            Self::NoEffect(name) => {
+                write!(f, "the rule contains no event besides the cause `{name}`")
+            }
             Self::AbsentEntity(name) => {
-                write!(f, "event `{name}` is absent and gives no entity")
+                write!(f, "event `{name}` is absent and cannot provide the entity")
             }
             Self::SilentNotCause(name) => {
-                write!(f, "event `{name}` may be silent only as the cause")
+                write!(f, "event `{name}` is not the cause and cannot be silent")
             }
             Self::SilentKind(name) => write!(
                 f,
-                "event `{name}` may be silent, so it takes one kind and no tag or limit"
+                "silent event `{name}` requires exactly one kind and no tag or limit"
             ),
-            Self::SilentWithoutLink(name) => write!(
+            Self::SilentWithoutLink(name) => {
+                write!(f, "silent event `{name}` requires a link relation")
+            }
+            Self::UnknownLinkKind(kind) => {
+                write!(f, "the topology does not contain a `{kind}` link")
+            }
+            Self::NoPaths(kind) => write!(f, "no origin has an outgoing `{kind}` link"),
+            Self::UnknownGroupKind(kind) => {
+                write!(f, "the topology does not contain a `{kind}` group")
+            }
+            Self::UnusedIgnore(field) => {
+                write!(f, "`ignore` refers to the {field}, which no relation uses")
+            }
+            Self::IgnoredNumber(field) => write!(
                 f,
-                "event `{name}` may be silent, but no link relation tells at which entities"
+                "`ignore` contains a number for the {field}, which requires a text in quotes"
             ),
-            Self::UnknownLinkKind(kind) => write!(f, "the topology has no `{kind}` link"),
-            Self::NoPaths(kind) => write!(f, "no origin has a path over `{kind}` links"),
-            Self::UnknownGroupKind(kind) => write!(f, "the topology has no `{kind}` group"),
         }
     }
 }

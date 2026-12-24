@@ -4,8 +4,9 @@ use std::fmt;
 
 use crate::Errors;
 
-/// The entities, the links between them and their groups. It cannot change
-/// after it is built.
+/// Entities with their links and groups.
+///
+/// A topology is immutable. Use [`Topology::builder`] to create one.
 #[derive(Debug, Clone, Default)]
 pub struct Topology {
     names: Vec<String>,
@@ -14,31 +15,32 @@ pub struct Topology {
     groups: Groups,
 }
 
-/// Kind and name of the groups of each entity.
+/// The kind and name of the groups of each entity.
 type Groups = BTreeMap<String, BTreeSet<(String, String)>>;
 
 impl Topology {
-    /// An empty builder.
+    /// Creates an empty builder.
     pub fn builder() -> TopologyBuilder {
         TopologyBuilder::default()
     }
 
-    /// The entities named by a link or a group, in order.
+    /// Returns the entities of all links and groups in alphabetical order.
     pub fn entities(&self) -> impl Iterator<Item = &str> {
         self.names.iter().map(String::as_str)
     }
 
-    /// Whether any link has this kind.
+    /// Returns `true` if the topology contains a link of this kind.
     pub fn has_link_kind(&self, kind: &str) -> bool {
         self.links.contains_key(kind)
     }
 
-    /// Whether any group has this kind.
+    /// Returns `true` if the topology contains a group of this kind.
     pub fn has_group_kind(&self, kind: &str) -> bool {
         self.groups.values().flatten().any(|(of, _)| of == kind)
     }
 
-    /// The groups of this kind that hold an entity, in order.
+    /// Returns the groups of this kind that contain the entity, in alphabetical
+    /// order.
     pub fn groups_of(&self, entity: &str, kind: &str) -> impl Iterator<Item = &str> {
         self.groups
             .get(entity)
@@ -48,8 +50,11 @@ impl Topology {
             .map(|(_, group)| group.as_str())
     }
 
-    /// The other entities within `hops` links of `entity`, in order. Links are
-    /// followed from `from` to `to`, and both ways when undirected.
+    /// Returns the entities that are reachable from `entity` over at most `hops`
+    /// links of this kind, in alphabetical order. The result does not contain
+    /// `entity`.
+    ///
+    /// Directed links are followed from `from` to `to`.
     pub fn linked(&self, entity: &str, kind: &str, hops: u32) -> Vec<&str> {
         let (Some(start), Some(links)) = (self.index(entity), self.links.get(kind)) else {
             return Vec::new();
@@ -76,8 +81,10 @@ impl Topology {
         self.marked(&seen)
     }
 
-    /// The entities that no origin reaches any more when `entity` fails, in
-    /// order and including `entity`. Links are followed away from the origins.
+    /// Returns the entities that become unreachable from all origins if `entity`
+    /// fails, in alphabetical order. The result contains `entity`.
+    ///
+    /// Directed links are followed from `from` to `to`.
     pub fn cut_off_by(&self, entity: &str, kind: &str) -> Vec<&str> {
         let (Some(failed), Some(links)) = (self.index(entity), self.links.get(kind)) else {
             return Vec::new();
@@ -89,7 +96,7 @@ impl Topology {
         self.marked(&lost)
     }
 
-    /// Whether an origin has a link of this kind that leads away from it.
+    /// Returns `true` if at least one origin has an outgoing link of this kind.
     pub fn has_paths(&self, kind: &str) -> bool {
         self.links
             .get(kind)
@@ -130,7 +137,7 @@ impl Topology {
     }
 }
 
-/// Collects links, groups and origins for a [`Topology`].
+/// A builder for [`Topology`].
 #[derive(Debug, Clone, Default)]
 pub struct TopologyBuilder {
     links: BTreeSet<(String, String, String)>,
@@ -140,7 +147,8 @@ pub struct TopologyBuilder {
 }
 
 impl TopologyBuilder {
-    /// Adds a link, read as "`from` `kind` `to`": `web uses db`.
+    /// Adds a link of the given kind. For example, `link("web", "uses", "db")`
+    /// states that `web` uses `db`.
     pub fn link(
         mut self,
         from: impl Into<String>,
@@ -151,20 +159,20 @@ impl TopologyBuilder {
         self
     }
 
-    /// Makes the links of this kind work both ways.
+    /// Defines links of this kind as undirected.
     pub fn undirected(mut self, kind: impl Into<String>) -> Self {
         self.undirected.insert(kind.into());
         self
     }
 
-    /// Names an entity from which reachability is measured.
+    /// Adds an entity from which reachability is evaluated.
     pub fn origin(mut self, entity: impl Into<String>) -> Self {
         self.origins.insert(entity.into());
         self
     }
 
-    /// Adds an entity to a group of a kind: a `site`, a `line`. An entity can
-    /// be in several groups, also of one kind.
+    /// Adds an entity to a group. The kind is the type of the group, such as
+    /// `site`. An entity can belong to several groups of the same kind.
     pub fn member(
         mut self,
         kind: impl Into<String>,
@@ -178,7 +186,8 @@ impl TopologyBuilder {
         self
     }
 
-    /// Checks everything and reports all errors at once.
+    /// Validates the input and creates the topology. All errors are returned
+    /// together.
     pub fn build(self) -> Result<Topology, Errors<TopologyError>> {
         let mut errors = Vec::new();
         let linked: BTreeSet<&str> = self
@@ -255,20 +264,20 @@ impl TopologyBuilder {
     }
 }
 
-/// An error in the links, groups or origins of a topology.
+/// An error in the definition of a topology.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TopologyError {
-    /// An entity, link kind or group has no name.
+    /// The name of an entity, a link kind or a group is empty.
     EmptyName,
-    /// A link leads from an entity to itself.
+    /// A link connects an entity to itself.
     SelfLink {
-        /// The entity at both ends.
+        /// The entity.
         entity: String,
         /// The kind of the link.
         kind: String,
     },
-    /// A kind declared undirected is used by no link.
+    /// An undirected link kind is not used by any link.
     UnknownLinkKind(String),
     /// An origin has no link.
     UnlinkedOrigin(String),
@@ -282,7 +291,7 @@ impl fmt::Display for TopologyError {
                 write!(f, "`{entity}` has a `{kind}` link to itself")
             }
             Self::UnknownLinkKind(kind) => {
-                write!(f, "`{kind}` is declared undirected, but no link uses it")
+                write!(f, "undirected kind `{kind}` is not used by any link")
             }
             Self::UnlinkedOrigin(origin) => write!(f, "the origin `{origin}` has no link"),
         }
@@ -295,7 +304,7 @@ impl Error for TopologyError {}
 mod tests {
     use super::*;
 
-    /// `acc-1` has two ways to the origin, `acc-2` and `acc-3` have one.
+    /// `acc-1` has two paths to the origin, `acc-2` and `acc-3` have one.
     fn network() -> Topology {
         Topology::builder()
             .undirected("connected")

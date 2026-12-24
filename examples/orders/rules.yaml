@@ -1,0 +1,35 @@
+# `guest` is the customer of all orders without an account.
+ignore:
+  - { same: customer, values: [guest] }
+
+rules:
+  - id: paid-not-shipped
+    events:
+      - { as: paid, kind: paid }
+      - { as: shipped, kind: shipped, count: 0 }
+    relate:
+      - { same: order_id, of: [paid, shipped] }
+    time:
+      - { from: paid, to: shipped, max: 48h }
+    emit: { kind: shipment_overdue, entity: paid, keep: [order_id] }
+
+  - id: many-overdue
+    events:
+      - { as: o, kind: shipment_overdue, count: { gte: 2 }, span: 1d }
+    relate:
+      - { same: entity, of: [o] }
+    emit: { kind: shipping_delayed, entity: o }
+
+  - id: paid-twice
+    events:
+      - { as: p, kind: paid, count: { gte: 2 }, span: 10m }
+    relate:
+      - { same: order_id, of: [p] }
+    emit: { kind: double_charge, entity: p, keep: [order_id] }
+
+  - id: repeated-refunds
+    events:
+      - { as: r, kind: refund, count: { gte: 3 }, span: 1d }
+    relate:
+      - { same: customer, of: [r] }
+    emit: { kind: refund_series, entity: r, keep: [customer] }

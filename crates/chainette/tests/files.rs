@@ -169,7 +169,7 @@ fn every_example_in_the_reference_is_accepted() {
             rules += read.rules().len();
         }
     }
-    assert_eq!(rules, 7);
+    assert_eq!(rules, 9);
 }
 
 #[test]
@@ -306,7 +306,7 @@ links:
 }
 
 #[test]
-fn messages_speak_of_the_file() {
+fn messages_use_the_keys_of_the_file() {
     for (text, expected) in [
         (
             "origins: [a]\norigins: [b]\n",
@@ -314,7 +314,7 @@ fn messages_speak_of_the_file() {
         ),
         (
             "links:\n  - [a, uses]\n",
-            "line 2: invalid length 2, expected a link written as [from, kind, to]",
+            "line 2: invalid length 2, expected a link in the form [from, kind, to]",
         ),
         (
             "link: []\n",
@@ -353,4 +353,36 @@ fn errors_are_in_the_order_of_the_file() {
     )
     .unwrap_err();
     assert_eq!(lines(&errors), [Some(2), Some(8)], "{errors}");
+}
+
+#[test]
+fn reports_invalid_ignore_entries() {
+    let rules = "
+rules:
+  - id: repeated
+    events: [{ as: f, kind: fail, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: account, of: [f] }, { same: entity, of: [f] }]
+    emit: { kind: repeated, entity: f }
+";
+    for (entry, message) in [
+        (
+            "{ same: acount, values: [robot] }",
+            "line 2: `ignore` refers to the value `acount`, which no relation uses",
+        ),
+        (
+            "{ same: account }",
+            "line 2: `ignore` for the value `account` has neither `values` nor `above`",
+        ),
+        (
+            "{ same: entity, values: [7] }",
+            "line 2: `ignore` contains a number for the entity, which requires a text in quotes",
+        ),
+    ] {
+        let text = format!("ignore:\n  - {entry}\n{rules}");
+        let errors = RuleSet::from_yaml(&text).unwrap_err();
+        assert_eq!(errors.to_string(), message);
+    }
+    let text = format!("ignore:\n  - {{ same: account, values: [true] }}\n{rules}");
+    let message = RuleSet::from_yaml(&text).unwrap_err().to_string();
+    assert!(message.contains("a text or a number"), "{message}");
 }

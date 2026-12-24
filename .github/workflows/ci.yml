@@ -28,6 +28,7 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all --check
+      - run: python3 scripts/module_direction.py
 
   test:
     runs-on: ubuntu-latest

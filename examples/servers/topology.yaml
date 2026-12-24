@@ -1,0 +1,4 @@
+links:
+  - [web-1, uses, db-1]
+  - [web-2, uses, db-1]
+  - [web-3, uses, db-2]

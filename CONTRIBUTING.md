@@ -1,15 +1,15 @@
 # Contributing to chainette
 
-chainette is maintained by one person. To keep reviews manageable, pull
-requests are accepted only for issues the maintainer has assigned.
+chainette is maintained by one person. Pull requests are accepted only for issues
+that the maintainer has assigned.
 
 ## Issues
 
-Bug reports and proposals are welcome as issues, in English or Korean. Do not
-include real logs, host names, addresses or account names; replace them with
-made-up values that still show the problem.
+Report bugs and proposals as issues, in English or Korean. Do not include real
+logs, host names, addresses or account names. Replace them with synthetic values
+that reproduce the problem.
 
-Do not report vulnerabilities in a public issue. Follow `SECURITY.md` instead.
+Report vulnerabilities as described in `SECURITY.md`, not in a public issue.
 
 ## Pull requests
 
@@ -27,7 +27,7 @@ tests yourself.
 ## Commits
 
 Every commit must carry a Developer Certificate of Origin sign-off
-(https://developercertificate.org/). Add it with `git commit -s`; the name and
+(https://developercertificate.org/). Add it with `git commit -s`. The name and
 email must be your own.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`,
@@ -37,9 +37,9 @@ description becomes the commit message.
 ## Development
 
 The library performs no I/O, reads no clock, starts no threads and builds for
-`wasm32-unknown-unknown`. Its code names no domain, such as networks or
-Kubernetes; domain knowledge belongs in rules and topologies. The minimum
-supported Rust version is 1.89.
+`wasm32-unknown-unknown`. The code contains no names from a specific domain, such
+as networks or Kubernetes. Domain knowledge is part of rules and topologies. The
+minimum supported Rust version is 1.89.
 
 Before opening a pull request:
 
@@ -50,8 +50,8 @@ Before opening a pull request:
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the
-Apache License 2.0, the license of this repository.
+Contributions are licensed under the Apache License 2.0, the license of this
+repository.
 
 ## Code of conduct
 

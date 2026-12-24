@@ -1,63 +1,64 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A point in time, in milliseconds since the Unix epoch.
+/// A point in time in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(i64);
 
 impl Timestamp {
-    /// A timestamp from milliseconds since the Unix epoch.
+    /// Creates a timestamp from milliseconds since the Unix epoch.
     pub const fn from_millis(millis: i64) -> Self {
         Self(millis)
     }
 
-    /// Milliseconds since the Unix epoch.
+    /// Returns the milliseconds since the Unix epoch.
     pub const fn as_millis(self) -> i64 {
         self.0
     }
 
-    /// The span from `earlier` to `self`, negative when `earlier` is later.
+    /// Returns the time from `earlier` to `self`. The result is negative if
+    /// `earlier` is the later time.
     pub const fn since(self, earlier: Self) -> TimeSpan {
         TimeSpan(self.0.saturating_sub(earlier.0))
     }
 }
 
-/// A length of time in milliseconds. It can be negative.
+/// A signed duration in milliseconds.
 ///
-/// A length outside the range of `i64` milliseconds is capped.
+/// Values outside the range of `i64` saturate at the numeric bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct TimeSpan(i64);
 
 impl TimeSpan {
-    /// No time.
+    /// A duration of zero.
     pub const ZERO: Self = Self(0);
 
-    /// A span of milliseconds.
+    /// Creates a duration from milliseconds.
     pub const fn from_millis(millis: i64) -> Self {
         Self(millis)
     }
 
-    /// A span of seconds.
+    /// Creates a duration from seconds.
     pub const fn from_secs(secs: i64) -> Self {
         Self(secs.saturating_mul(1_000))
     }
 
-    /// A span of minutes.
+    /// Creates a duration from minutes.
     pub const fn from_mins(mins: i64) -> Self {
         Self(mins.saturating_mul(60_000))
     }
 
-    /// A span of hours.
+    /// Creates a duration from hours.
     pub const fn from_hours(hours: i64) -> Self {
         Self(hours.saturating_mul(3_600_000))
     }
 
-    /// A span of days of 24 hours.
+    /// Creates a duration from days of 24 hours.
     pub const fn from_days(days: i64) -> Self {
         Self(days.saturating_mul(86_400_000))
     }
 
-    /// The span in milliseconds.
+    /// Returns the duration in milliseconds.
     pub const fn as_millis(self) -> i64 {
         self.0
     }
@@ -68,12 +69,12 @@ impl TimeSpan {
 pub struct Number(f64);
 
 impl Number {
-    /// `None` for an infinite value or NaN.
+    /// Creates a number. Returns `None` if the value is infinite or NaN.
     pub fn new(value: f64) -> Option<Self> {
         value.is_finite().then_some(Self(value + 0.0))
     }
 
-    /// The number as `f64`.
+    /// Returns the value as `f64`.
     pub const fn get(self) -> f64 {
         self.0
     }
@@ -99,12 +100,12 @@ impl Ord for Number {
     }
 }
 
-/// A named value of an event, such as an account or a measurement.
+/// The value of a named field of an event, such as an account or a measurement.
 ///
-/// The text `"1"` and the number `1` are different values.
+/// The text `"1"` and the number `1` are not equal.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
-    /// A text, compared as it is.
+    /// A text. The comparison is case-sensitive.
     Text(String),
     /// A number.
     Number(Number),
@@ -128,7 +129,7 @@ impl From<Number> for Value {
     }
 }
 
-/// An event whose type is already known.
+/// A classified event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     id: String,
@@ -141,7 +142,7 @@ pub struct Event {
 }
 
 impl Event {
-    /// An event of type `kind` that occurred at `entity`.
+    /// Creates an event of the given kind that occurred at `entity`.
     pub fn new(
         id: impl Into<String>,
         kind: impl Into<String>,
@@ -165,55 +166,55 @@ impl Event {
         self
     }
 
-    /// Sets a named value.
+    /// Sets the value with this name.
     pub fn with_value(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
         self.values.insert(name.into(), value.into());
         self
     }
 
-    /// Names the record the event came from. Events of one record that was
-    /// given several types share a source and count once.
+    /// Sets the identifier of the original record. Events with the same source
+    /// are counted once.
     pub fn with_source(mut self, source: impl Into<String>) -> Self {
         self.source = Some(source.into());
         self
     }
 
-    /// The id, unique among the events of one run.
+    /// Returns the id. The id is unique within a run.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The type.
+    /// Returns the kind.
     pub fn kind(&self) -> &str {
         &self.kind
     }
 
-    /// The entity where the event occurred.
+    /// Returns the entity where the event occurred.
     pub fn entity(&self) -> &str {
         &self.entity
     }
 
-    /// The time of occurrence.
+    /// Returns the time of occurrence.
     pub fn at(&self) -> Timestamp {
         self.at
     }
 
-    /// The tags.
+    /// Returns the tags.
     pub fn tags(&self) -> &BTreeSet<String> {
         &self.tags
     }
 
-    /// The value with this name.
+    /// Returns the value with this name.
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.values.get(name)
     }
 
-    /// All values by name.
+    /// Returns all values by name.
     pub fn values(&self) -> &BTreeMap<String, Value> {
         &self.values
     }
 
-    /// The record the event came from.
+    /// Returns the identifier of the original record.
     pub fn source(&self) -> Option<&str> {
         self.source.as_deref()
     }

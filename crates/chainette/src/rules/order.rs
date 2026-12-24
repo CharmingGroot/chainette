@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{Outcome, Rule, RuleError, RuleProblem};
 
-/// Puts every rule after the rules whose events it uses, and otherwise by id.
+/// Sorts the rules by dependency and by id.
 pub(super) fn by_dependency(mut rules: Vec<Rule>) -> Result<Vec<Rule>, RuleError> {
     rules.sort_by(|a, b| a.id.cmp(&b.id));
     let needs: Vec<BTreeSet<usize>> = rules
@@ -40,8 +40,8 @@ fn creates_for(creator: &Rule, user: &Rule) -> bool {
     }
 }
 
-/// The first rule of the cycle by id comes first. Every waiting rule needs
-/// another waiting one, so the walk meets itself.
+/// Returns the rules of a cycle, starting with the lowest id. Each waiting rule
+/// depends on another waiting rule, which guarantees that a cycle is found.
 fn cycle(start: usize, needs: &[BTreeSet<usize>], waiting: &BTreeSet<usize>) -> Vec<usize> {
     let mut path = vec![start];
     let mut at = start;

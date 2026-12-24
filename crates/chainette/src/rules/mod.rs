@@ -2,43 +2,56 @@ mod check;
 mod error;
 mod order;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 pub use error::{RuleError, RuleProblem};
 
-use crate::{Errors, TimeSpan, Topology};
+use crate::{Errors, TimeSpan, Topology, Value};
 
-/// What an event is compared or counted by.
+/// A field used to compare or count events.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Field {
     /// The entity where the event occurred.
     Entity,
-    /// A group of this kind. Two entities are the same by it when they share
-    /// such a group.
+    /// The groups of this kind that contain the entity of the event. Two events
+    /// match if their entities have a common group.
     Group(String),
-    /// The event type.
+    /// The kind of the event.
     Kind,
-    /// A tag. Two events are the same by tag when they share one.
+    /// The tags of the event. Two events match if they have a common tag.
     Tag,
-    /// A named value. An event without it is the same as no other.
+    /// The value with this name. Events without the value do not match.
     Value(String),
 }
 
 impl Field {
-    /// The groups of this kind.
+    /// Creates a field for the groups of this kind.
     pub fn group(kind: impl Into<String>) -> Self {
         Self::Group(kind.into())
     }
 
-    /// The value with this name.
+    /// Creates a field for the value with this name.
     pub fn value(name: impl Into<String>) -> Self {
         Self::Value(name.into())
     }
 }
 
-/// Bounds for a named number of an event. An event without the number is
-/// outside them.
+impl fmt::Display for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Entity => f.write_str("entity"),
+            Self::Group(kind) => write!(f, "group `{kind}`"),
+            Self::Kind => f.write_str("kind"),
+            Self::Tag => f.write_str("tag"),
+            Self::Value(name) => write!(f, "value `{name}`"),
+        }
+    }
+}
+
+/// Numeric bounds for the value with a given name. Events without a numeric
+/// value do not match.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limit {
     pub(crate) value: String,
@@ -47,7 +60,7 @@ pub struct Limit {
 }
 
 impl Limit {
-    /// Bounds for the value with this name.
+    /// Creates a limit without bounds for the value with this name.
     pub fn on(value: impl Into<String>) -> Self {
         Self {
             value: value.into(),
@@ -56,32 +69,32 @@ impl Limit {
         }
     }
 
-    /// The number is greater than `bound`.
+    /// Requires a number greater than `bound`.
     pub fn gt(mut self, bound: f64) -> Self {
         self.above = Some((bound, false));
         self
     }
 
-    /// The number is `bound` or greater.
+    /// Requires a number greater than or equal to `bound`.
     pub fn gte(mut self, bound: f64) -> Self {
         self.above = Some((bound, true));
         self
     }
 
-    /// The number is less than `bound`.
+    /// Requires a number less than `bound`.
     pub fn lt(mut self, bound: f64) -> Self {
         self.below = Some((bound, false));
         self
     }
 
-    /// The number is `bound` or less.
+    /// Requires a number less than or equal to `bound`.
     pub fn lte(mut self, bound: f64) -> Self {
         self.below = Some((bound, true));
         self
     }
 }
 
-/// How many events a pattern needs when it is not a single one.
+/// The minimum number of events for a pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Count {
     pub(crate) at_least: u32,
@@ -90,7 +103,7 @@ pub struct Count {
 }
 
 impl Count {
-    /// At least this many events.
+    /// Requires at least `count` events.
     pub fn at_least(count: u32) -> Self {
         Self {
             at_least: count,
@@ -99,32 +112,33 @@ impl Count {
         }
     }
 
-    /// Counts the different values of a field instead of the events.
+    /// Counts the distinct values of a field instead of the events. If the
+    /// pattern lists tags, only the listed tags are counted.
     pub fn distinct(mut self, field: Field) -> Self {
         self.distinct = Some(field);
         self
     }
 
-    /// The count is reached within this time.
+    /// Requires the count to be reached within `span`.
     pub fn within(mut self, span: TimeSpan) -> Self {
         self.within = Some(span);
         self
     }
 }
 
-/// How many events a pattern stands for.
+/// The number of events that a pattern matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Quantity {
-    /// Exactly one event. The rule is checked for each.
+    /// A single event. The rule is evaluated for each matching event.
     One,
-    /// All events that fit, provided there are enough.
+    /// All matching events, if the minimum number is reached.
     Many(Count),
-    /// No event.
+    /// The absence of a matching event.
     None,
 }
 
-/// The events that take part in a rule under one name.
+/// A named selection of events within a rule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pattern {
     pub(crate) name: String,
@@ -147,83 +161,86 @@ impl Pattern {
         }
     }
 
-    /// A single event.
+    /// Creates a pattern for a single event.
     pub fn one(name: impl Into<String>) -> Self {
         Self::new(name, Quantity::One)
     }
 
-    /// Several events.
+    /// Creates a pattern for several events.
     pub fn many(name: impl Into<String>, count: Count) -> Self {
         Self::new(name, Quantity::Many(count))
     }
 
-    /// The absence of an event.
+    /// Creates a pattern for the absence of an event.
     pub fn none(name: impl Into<String>) -> Self {
         Self::new(name, Quantity::None)
     }
 
-    /// Accepts events of this type. Given more than once, any of them fits.
+    /// Accepts events of this kind. With several kinds, an event must have one
+    /// of them.
     pub fn kind(mut self, kind: impl Into<String>) -> Self {
         self.kinds.insert(kind.into());
         self
     }
 
-    /// Accepts events with this tag. Given more than once, any of them fits.
-    /// With a type as well, both have to fit.
+    /// Accepts events with this tag. With several tags, an event must have at
+    /// least one of them. If the pattern also has a kind, an event must match
+    /// both.
     pub fn tag(mut self, tag: impl Into<String>) -> Self {
         self.tags.insert(tag.into());
         self
     }
 
-    /// Accepts events whose number is within the limit. All limits have to fit.
+    /// Adds a numeric limit. An event must satisfy all limits.
     pub fn limit(mut self, limit: Limit) -> Self {
         self.limits.push(limit);
         self
     }
 
-    /// Also considers entities that sent no such event. Allowed for the cause
-    /// of a rule.
+    /// Includes entities without a matching event. This setting is valid only
+    /// for the cause of a rule.
     pub fn or_silent(mut self) -> Self {
         self.silent = true;
         self
     }
 }
 
-/// How the events of a rule belong together.
+/// A relation between the events of a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Relation {
-    /// The named events agree on a field.
+    /// The events have a common value for a field.
     Same {
-        /// The field they share.
+        /// The field to compare.
         field: Field,
-        /// The names. A single name groups the events of that pattern.
+        /// The pattern names. A single name groups the events of the pattern.
         of: Vec<String>,
     },
-    /// Links lead from the entity of one event to that of the other.
+    /// The entity of one event is reachable from the entity of another event.
     Linked {
         /// The kind of the links.
         kind: String,
-        /// The name of the event at the start.
+        /// The pattern at the start of the path.
         from: String,
-        /// The name of the event at the end.
+        /// The pattern at the end of the path.
         to: String,
-        /// The most links between them.
+        /// The maximum number of links.
         hops: u32,
     },
-    /// The entity of `to` is reached from no origin when that of `from` fails.
+    /// The entity of `to` is unreachable from all origins if the entity of
+    /// `from` fails.
     CutOff {
         /// The kind of the links.
         kind: String,
-        /// The name of the event at the failed entity.
+        /// The pattern at the failed entity.
         from: String,
-        /// The name of the event at the unreachable entity.
+        /// The pattern at the unreachable entity.
         to: String,
     },
 }
 
 impl Relation {
-    /// The named events agree on `field`.
+    /// Requires a common value of `field` for all patterns in `of`.
     pub fn same<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
         Self::Same {
             field,
@@ -231,12 +248,14 @@ impl Relation {
         }
     }
 
-    /// One link of `kind` leads from the entity of `from` to that of `to`.
+    /// Requires a link of this kind from the entity of `from` to the entity of
+    /// `to`.
     pub fn linked(kind: impl Into<String>, from: impl Into<String>, to: impl Into<String>) -> Self {
         Self::linked_within(kind, from, to, 1)
     }
 
-    /// At most `hops` links of `kind` lead from `from` to `to`.
+    /// Requires a path of at most `hops` links of this kind from the entity of
+    /// `from` to the entity of `to`.
     pub fn linked_within(
         kind: impl Into<String>,
         from: impl Into<String>,
@@ -251,7 +270,8 @@ impl Relation {
         }
     }
 
-    /// `to` is unreachable when `from` fails.
+    /// Requires that the entity of `to` is unreachable from all origins if the
+    /// entity of `from` fails.
     pub fn cut_off(
         kind: impl Into<String>,
         from: impl Into<String>,
@@ -265,7 +285,7 @@ impl Relation {
     }
 }
 
-/// How long after `from` the event `to` occurs.
+/// A limit for the time between two events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeLimit {
     pub(crate) from: String,
@@ -275,7 +295,7 @@ pub struct TimeLimit {
 }
 
 impl TimeLimit {
-    /// `to` occurs at the time of `from` or up to `max` later.
+    /// Requires `to` to occur between zero and `max` after `from`.
     pub fn new(from: impl Into<String>, to: impl Into<String>, max: TimeSpan) -> Self {
         Self {
             from: from.into(),
@@ -285,37 +305,39 @@ impl TimeLimit {
         }
     }
 
-    /// The least time between them. A negative span lets `to` occur first.
+    /// Sets the minimum time from `from` to `to`. A negative value accepts `to`
+    /// before `from`.
     pub fn min(mut self, min: TimeSpan) -> Self {
         self.min = min;
         self
     }
 }
 
-/// What a rule gives when it matches.
+/// The result of a matching rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outcome {
-    /// Links the named event as the cause of the others.
+    /// Defines the event of this pattern as the cause of the other events.
     Cause(String),
-    /// Creates an event that other rules can use.
+    /// Creates an event for other rules.
     Emit {
-        /// The type of the new event.
+        /// The kind of the created event.
         kind: String,
-        /// The name of the event that gives the entity. Of several, the latest.
+        /// The pattern that provides the entity. With several events, the
+        /// latest event is used.
         entity: String,
-        /// The values copied from the matched events.
+        /// The names of the values to copy from the matched events.
         keep: BTreeSet<String>,
     },
 }
 
 impl Outcome {
-    /// The event `name` is the cause of the others.
+    /// Defines the event of the pattern `name` as the cause of the other events.
     pub fn cause(name: impl Into<String>) -> Self {
         Self::Cause(name.into())
     }
 
-    /// Creates an event of type `kind` at the entity of the event `entity`.
+    /// Creates an event of the given kind at the entity of the pattern `entity`.
     pub fn emit(kind: impl Into<String>, entity: impl Into<String>) -> Self {
         Self::Emit {
             kind: kind.into(),
@@ -324,7 +346,8 @@ impl Outcome {
         }
     }
 
-    /// Copies a value to the created event. A cause has none to copy.
+    /// Copies a value to the created event. This setting has no effect for a
+    /// cause.
     pub fn keep(mut self, value: impl Into<String>) -> Self {
         if let Self::Emit { keep, .. } = &mut self {
             keep.insert(value.into());
@@ -333,7 +356,7 @@ impl Outcome {
     }
 }
 
-/// One rule, built from its parts. It is checked by [`RuleSetBuilder::build`].
+/// A correlation rule. [`RuleSetBuilder::build`] validates the rule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     pub(crate) id: String,
@@ -345,7 +368,7 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// A rule without events.
+    /// Creates a rule without patterns.
     pub fn new(id: impl Into<String>, outcome: Outcome) -> Self {
         Self {
             id: id.into(),
@@ -357,36 +380,36 @@ impl Rule {
         }
     }
 
-    /// The version shown with every result of the rule. The default is 1.
+    /// Sets the version, which is included in each result. The default is 1.
     pub fn with_version(mut self, version: u32) -> Self {
         self.version = version;
         self
     }
 
-    /// Adds events that take part.
+    /// Adds a pattern.
     pub fn event(mut self, pattern: Pattern) -> Self {
         self.patterns.push(pattern);
         self
     }
 
-    /// Adds a relation. All have to hold.
+    /// Adds a relation. All relations must be satisfied.
     pub fn relate(mut self, relation: Relation) -> Self {
         self.relations.push(relation);
         self
     }
 
-    /// Adds a time limit. All have to hold.
+    /// Adds a time limit. All time limits must be satisfied.
     pub fn time(mut self, limit: TimeLimit) -> Self {
         self.times.push(limit);
         self
     }
 
-    /// The id.
+    /// Returns the id.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The version.
+    /// Returns the version.
     pub fn version(&self) -> u32 {
         self.version
     }
@@ -396,7 +419,9 @@ impl Rule {
     }
 }
 
-/// Rules that passed every check. It cannot change after it is built.
+/// A validated set of rules.
+///
+/// A rule set is immutable. Use [`RuleSet::builder`] to create one.
 ///
 /// ```
 /// use chainette::{Count, Outcome, Pattern, Relation, Rule, RuleSet, TimeLimit, TimeSpan};
@@ -414,27 +439,29 @@ impl Rule {
 pub struct RuleSet {
     rules: Vec<Rule>,
     context: BTreeSet<String>,
+    pub(crate) ignored: BTreeMap<Field, BTreeSet<Value>>,
+    pub(crate) ignored_above: BTreeMap<Field, u32>,
 }
 
 impl RuleSet {
-    /// An empty builder.
+    /// Creates an empty builder.
     pub fn builder() -> RuleSetBuilder {
         RuleSetBuilder::default()
     }
 
-    /// The rules in the order they are applied: a rule comes after those that
-    /// create its events, and otherwise by id.
+    /// Returns the rules in the order of application. A rule follows the rules
+    /// that create its events. Independent rules are sorted by id.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
     }
 
-    /// Whether events of this type are only context: they can take part in a
-    /// rule, but need no explanation when they do not.
+    /// Returns `true` if events of this kind do not require an explanation.
     pub fn is_context(&self, kind: &str) -> bool {
         self.context.contains(kind)
     }
 
-    /// Checks that the topology has what the rules refer to.
+    /// Returns an error if the rules refer to link kinds or group kinds that
+    /// the topology does not contain.
     pub fn check_topology(&self, topology: &Topology) -> Result<(), Errors<RuleError>> {
         Errors::check(
             self.rules
@@ -445,11 +472,13 @@ impl RuleSet {
     }
 }
 
-/// Collects rules for a [`RuleSet`].
+/// A builder for [`RuleSet`].
 #[derive(Debug, Clone, Default)]
 pub struct RuleSetBuilder {
     rules: Vec<Rule>,
     context: BTreeSet<String>,
+    ignored: BTreeMap<Field, BTreeSet<Value>>,
+    ignored_above: BTreeMap<Field, u32>,
 }
 
 impl RuleSetBuilder {
@@ -459,13 +488,31 @@ impl RuleSetBuilder {
         self
     }
 
-    /// Marks an event type as context.
+    /// Defines an event kind as context. Events of this kind do not require an
+    /// explanation.
     pub fn context(mut self, kind: impl Into<String>) -> Self {
         self.context.insert(kind.into());
         self
     }
 
-    /// Checks every rule and reports all errors at once.
+    /// Excludes a value from [`Relation::Same`]. Use this setting for values that
+    /// unrelated events have in common, such as a guest account.
+    pub fn ignore(mut self, field: Field, value: impl Into<Value>) -> Self {
+        self.ignored.entry(field).or_default().insert(value.into());
+        self
+    }
+
+    /// Excludes each value from [`Relation::Same`] that occurs in more than
+    /// `events` input events. With several limits for a field, the lowest limit
+    /// applies.
+    pub fn ignore_above(mut self, field: Field, events: u32) -> Self {
+        let limit = self.ignored_above.entry(field).or_insert(events);
+        *limit = events.min(*limit);
+        self
+    }
+
+    /// Validates the rules and creates the rule set. All errors are returned
+    /// together.
     pub fn build(self) -> Result<RuleSet, Errors<RuleError>> {
         let mut errors: Vec<RuleError> = self.rules.iter().flat_map(check::rule).collect();
         let mut ids = BTreeSet::new();
@@ -474,12 +521,19 @@ impl RuleSetBuilder {
                 errors.push(RuleError::new(rule, RuleProblem::DuplicateId));
             }
         }
+        errors.extend(check::ignored(
+            &self.rules,
+            &self.ignored,
+            &self.ignored_above,
+        ));
         let ordered = order::by_dependency(self.rules);
         errors.extend(ordered.as_ref().err().cloned());
         Errors::check(errors)?;
         Ok(RuleSet {
             rules: ordered.unwrap_or_default(),
             context: self.context,
+            ignored: self.ignored,
+            ignored_above: self.ignored_above,
         })
     }
 }

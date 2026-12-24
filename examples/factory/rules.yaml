@@ -1,0 +1,38 @@
+rules:
+  - id: line-overheats
+    events:
+      - as: hot
+        kind: temperature
+        value: { celsius: { gte: 80 } }
+        count: { gte: 2, distinct: entity }
+        span: 10m
+    relate:
+      - { same: { group: line }, of: [hot] }
+    emit: { kind: line_hot, entity: hot }
+
+  # A tool change is a known reason for defects.
+  - id: heat-makes-defects
+    events:
+      - { as: hot, kind: temperature, value: { celsius: { gte: 80 } } }
+      - { as: defects, kind: size_defect, count: { gte: 2 } }
+      - { as: change, kind: tool_change, count: 0 }
+    relate:
+      - { same: entity, of: [hot, defects] }
+      - { same: entity, of: [hot, change] }
+    time:
+      - { from: hot, to: defects, max: 30m }
+      - { from: change, to: hot, max: 1h }
+    emit: { kind: heat_defects, entity: hot }
+
+  - id: supply-loss-overheats
+    events:
+      - { as: low, kind: coolant_pressure_low }
+      - as: hot
+        kind: temperature
+        value: { celsius: { gte: 80 } }
+        count: { gte: 2, distinct: entity }
+    relate:
+      - { linked: supplies, from: low, to: hot }
+    time:
+      - { from: low, to: hot, max: 15m }
+    emit: { kind: cooling_lost, entity: low }

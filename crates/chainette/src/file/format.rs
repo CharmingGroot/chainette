@@ -8,8 +8,8 @@ use serde_saphyr::Spanned;
 
 use super::FileProblem;
 use crate::{
-    Count, Field, Limit, Outcome, Pattern, Relation, Rule, TimeLimit, TimeSpan, Topology,
-    TopologyBuilder, TopologyError,
+    Count, Field, Limit, Number, Outcome, Pattern, Relation, Rule, RuleSetBuilder, TimeLimit,
+    TimeSpan, Topology, TopologyBuilder, TopologyError, Value,
 };
 
 #[derive(Deserialize)]
@@ -17,7 +17,40 @@ use crate::{
 pub(super) struct RulesFile {
     #[serde(default)]
     pub(super) context: Vec<String>,
+    #[serde(default)]
+    pub(super) ignore: Vec<Spanned<IgnoreEntry>>,
     pub(super) rules: Vec<Spanned<RuleEntry>>,
+}
+
+/// `{ same: account, values: [admin], above: 500 }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IgnoreEntry {
+    same: FieldEntry,
+    #[serde(default)]
+    values: Vec<ValueEntry>,
+    above: Option<u32>,
+}
+
+impl IgnoreEntry {
+    pub(super) fn field(&self) -> &Field {
+        &self.same.0
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.above.is_none()
+    }
+
+    pub(super) fn add_to(self, mut rules: RuleSetBuilder) -> RuleSetBuilder {
+        let FieldEntry(field) = self.same;
+        for ValueEntry(value) in self.values {
+            rules = rules.ignore(field.clone(), value);
+        }
+        match self.above {
+            Some(events) => rules.ignore_above(field, events),
+            None => rules,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -277,14 +310,14 @@ impl<'de> Deserialize<'de> for CountEntry {
             type Value = CountEntry;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("0 or a lower bound such as { gte: 3 }")
+                f.write_str("0 or a minimum such as { gte: 3 }")
             }
 
             fn visit_u64<E: Error>(self, count: u64) -> Result<Self::Value, E> {
                 match count {
                     0 => Ok(CountEntry::Absent),
                     _ => Err(E::custom(format_args!(
-                        "a count is 0 or a lower bound; write {{ gte: {count} }}"
+                        "a count is 0 or a minimum such as {{ gte: {count} }}"
                     ))),
                 }
             }
@@ -292,7 +325,7 @@ impl<'de> Deserialize<'de> for CountEntry {
             fn visit_i64<E: Error>(self, count: i64) -> Result<Self::Value, E> {
                 match u64::try_from(count) {
                     Ok(count) => self.visit_u64(count),
-                    Err(_) => Err(E::custom("a count is not negative")),
+                    Err(_) => Err(E::custom("a count must not be negative")),
                 }
             }
 
@@ -333,7 +366,7 @@ impl<'de> Deserialize<'de> for FieldEntry {
                     "tag" => Field::Tag,
                     "group" => {
                         return Err(E::custom(
-                            "a group needs its kind; write { group: site } for groups of kind site",
+                            "a group requires its kind, such as { group: site }",
                         ));
                     }
                     _ => Field::value(name),
@@ -354,7 +387,44 @@ impl<'de> Deserialize<'de> for FieldEntry {
     }
 }
 
-/// A whole number and a unit: `90s`, `-1m`.
+/// A text or a number.
+struct ValueEntry(Value);
+
+impl<'de> Deserialize<'de> for ValueEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ValueVisitor;
+
+        impl Visitor<'_> for ValueVisitor {
+            type Value = ValueEntry;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a text or a number")
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(ValueEntry(text.into()))
+            }
+
+            fn visit_i64<E: Error>(self, number: i64) -> Result<Self::Value, E> {
+                self.visit_f64(number as f64)
+            }
+
+            fn visit_u64<E: Error>(self, number: u64) -> Result<Self::Value, E> {
+                self.visit_f64(number as f64)
+            }
+
+            fn visit_f64<E: Error>(self, number: f64) -> Result<Self::Value, E> {
+                Number::new(number)
+                    .map(|number| ValueEntry(number.into()))
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Float(number), &self))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+/// An integer with a unit, such as `90s` or `-1m`.
 struct Span(TimeSpan);
 
 impl<'de> Deserialize<'de> for Span {
@@ -365,7 +435,7 @@ impl<'de> Deserialize<'de> for Span {
             type Value = Span;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a whole number with the unit ms, s, m, h or d, such as 15m")
+                f.write_str("an integer with the unit ms, s, m, h or d, such as 15m")
             }
 
             fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
@@ -407,7 +477,7 @@ pub(super) struct TopologyFile {
 }
 
 #[derive(Deserialize)]
-#[serde(expecting = "a link written as [from, kind, to]")]
+#[serde(expecting = "a link in the form [from, kind, to]")]
 struct Link(String, String, String);
 
 impl TopologyFile {

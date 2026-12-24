@@ -20,3 +20,7 @@ serde-saphyr = { version = "3.0.0", default-features = false, features = ["deser
 
 [package.metadata.docs.rs]
 all-features = true
+
+[dev-dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }

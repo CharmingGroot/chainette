@@ -1,0 +1,14 @@
+{"id": "b1", "at": "2026-01-05T01:00:00Z", "kind": "batch_start", "entity": "db-2"}
+{"id": "k1", "at": "2026-01-05T01:10:00Z", "kind": "disk_peak", "entity": "db-2"}
+{"id": "k2", "at": "2026-01-05T09:00:00Z", "kind": "disk_peak", "entity": "db-1"}
+{"id": "s1", "at": "2026-01-05T09:02:00Z", "kind": "slow_response", "entity": "web-1"}
+{"id": "s2", "at": "2026-01-05T09:04:00Z", "kind": "slow_response", "entity": "web-2"}
+{"id": "s3", "at": "2026-01-05T09:05:00Z", "kind": "slow_response", "entity": "web-3"}
+{"id": "s4", "at": "2026-01-05T09:30:00Z", "kind": "slow_response", "entity": "web-1"}
+{"id": "x1", "at": "2026-01-05T10:00:00Z", "kind": "restart", "entity": "web-3"}
+{"id": "x7", "at": "2026-01-05T10:01:00Z", "kind": "restart", "entity": "web-2"}
+{"id": "x2", "at": "2026-01-05T10:05:00Z", "kind": "restart", "entity": "web-3"}
+{"id": "x3", "at": "2026-01-05T10:10:00Z", "kind": "restart", "entity": "web-3"}
+{"id": "x4", "at": "2026-01-05T10:15:00Z", "kind": "restart", "entity": "web-3"}
+{"id": "x5", "at": "2026-01-05T10:20:00Z", "kind": "restart", "entity": "web-3"}
+{"id": "x6", "at": "2026-01-05T12:00:00Z", "kind": "restart", "entity": "web-3"}

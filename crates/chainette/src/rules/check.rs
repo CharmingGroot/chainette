@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Count, Field, Limit, Outcome, Pattern, Quantity, Relation, Rule, RuleError, RuleProblem,
 };
-use crate::{TimeSpan, Topology};
+use crate::{TimeSpan, Topology, Value};
 
 pub(super) fn rule(rule: &Rule) -> Vec<RuleError> {
     let mut found = Vec::new();
@@ -46,6 +46,33 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
         }
     }
     errors(rule, found)
+}
+
+pub(super) fn ignored(
+    rules: &[Rule],
+    values: &BTreeMap<Field, BTreeSet<Value>>,
+    above: &BTreeMap<Field, u32>,
+) -> Vec<RuleError> {
+    let compared: BTreeSet<&Field> = rules
+        .iter()
+        .flat_map(|rule| &rule.relations)
+        .filter_map(|relation| match relation {
+            Relation::Same { field, .. } => Some(field),
+            Relation::Linked { .. } | Relation::CutOff { .. } => None,
+        })
+        .collect();
+    let fields: BTreeSet<&Field> = values.keys().chain(above.keys()).collect();
+    let unused = fields
+        .difference(&compared)
+        .map(|&field| RuleProblem::UnusedIgnore(field.clone()));
+    let numbers = values
+        .iter()
+        .filter(|(field, values)| {
+            !matches!(field, Field::Value(_))
+                && values.iter().any(|value| matches!(value, Value::Number(_)))
+        })
+        .map(|(field, _)| RuleProblem::IgnoredNumber(field.clone()));
+    unused.chain(numbers).map(RuleError::of_all).collect()
 }
 
 fn group_kind(field: &Field, topology: &Topology, found: &mut Vec<RuleProblem>) {
@@ -179,8 +206,8 @@ fn relations(rule: &Rule, found: &mut Vec<RuleProblem>) {
     }
 }
 
-/// Several or absent events are each compared with a single one, so two of
-/// them without a single one between them have no meaning.
+/// Reports a comparison that does not include a pattern with a single event.
+/// Counted and absent events are compared only with single events.
 fn compared(rule: &Rule, names: &[String], found: &mut Vec<RuleProblem>) {
     let mut seen = BTreeSet::new();
     for name in names {

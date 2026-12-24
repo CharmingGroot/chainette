@@ -1,0 +1,11 @@
+as_of: 2026-01-05T15:00:00Z
+created:
+  - rule: fault-cuts-off
+    event: { kind: devices_cut_off, entity: switch-b, at: 2026-01-05T14:01:00Z }
+    from: { fault: [f1], lost: [u1, u2] }
+  - rule: line-down
+    event: { kind: line_down, entity: switch-c/p1, at: 2026-01-05T14:00:20Z }
+    from: { p: [p1, p2] }
+  - rule: site-dark
+    event: { kind: site_dark, entity: ap-1, at: 2026-01-05T14:01:00Z }
+    from: { u: [u1, u2] }
