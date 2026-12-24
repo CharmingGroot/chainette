@@ -1,7 +1,23 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
+use std::str::FromStr;
+
+const DAY: i64 = 86_400_000;
 
 /// A point in time in milliseconds since the Unix epoch.
+///
+/// The text form is a date and time as defined by RFC 3339. A time without an
+/// offset is rejected. Digits after the milliseconds are ignored.
+///
+/// ```
+/// use chainette::Timestamp;
+///
+/// let time: Timestamp = "2026-01-05T19:00:00+09:00".parse()?;
+/// assert_eq!(time.to_string(), "2026-01-05T10:00:00Z");
+/// # Ok::<(), chainette::TimestampError>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(i64);
 
@@ -21,6 +37,110 @@ impl Timestamp {
     pub const fn since(self, earlier: Self) -> TimeSpan {
         TimeSpan(self.0.saturating_sub(earlier.0))
     }
+}
+
+impl fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (year, month, day) = date(self.0.div_euclid(DAY));
+        let millis = self.0.rem_euclid(DAY);
+        let (hour, minute) = (millis / 3_600_000, millis / 60_000 % 60);
+        let (second, millis) = (millis / 1_000 % 60, millis % 1_000);
+        write!(
+            f,
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}"
+        )?;
+        if millis > 0 {
+            write!(f, ".{millis:03}")?;
+        }
+        f.write_str("Z")
+    }
+}
+
+impl FromStr for Timestamp {
+    type Err = TimestampError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        parse(text).map(Self).ok_or(TimestampError)
+    }
+}
+
+/// The text is not a date and time with an offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimestampError;
+
+impl fmt::Display for TimestampError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("expected a time with an offset, such as 2026-01-05T10:00:00Z")
+    }
+}
+
+impl Error for TimestampError {}
+
+/// Returns the date of a day since 1970-01-01. The computation uses periods of
+/// 400 years, which start on March 1.
+fn date(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let (period, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day_of_month = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + period * 400 + i64::from(month <= 2);
+    (year, month, day_of_month)
+}
+
+/// Returns the days since 1970-01-01.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let (period, year) = (year.div_euclid(400), year.rem_euclid(400));
+    let month = (month + 9) % 12;
+    let day = 365 * year + year / 4 - year / 100 + (153 * month + 2) / 5 + day - 1;
+    period * 146_097 + day - 719_468
+}
+
+fn parse(text: &str) -> Option<i64> {
+    let digits = |text: &str, length: usize| -> Option<i64> {
+        let is_number = text.len() == length && text.bytes().all(|byte| byte.is_ascii_digit());
+        is_number.then(|| text.parse().ok()).flatten()
+    };
+    let numbers = |text: &str, separator: char, lengths: [usize; 3]| -> Option<[i64; 3]> {
+        let mut parts = text.split(separator);
+        let mut next = |length| digits(parts.next()?, length);
+        let numbers = [next(lengths[0])?, next(lengths[1])?, next(lengths[2])?];
+        parts.next().is_none().then_some(numbers)
+    };
+    let (day, rest) = text.split_once(['T', 't', ' '])?;
+    let [year, month, day] = numbers(day, '-', [4, 2, 2])?;
+    let days = days(year, month, day);
+    if date(days) != (year, month, day) {
+        return None;
+    }
+    let (time, offset) = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
+        (time, 0)
+    } else {
+        let (time, offset) = rest.split_at_checked(rest.rfind(['+', '-'])?)?;
+        let (hours, minutes) = offset[1..].split_once(':')?;
+        let (hours, minutes) = (digits(hours, 2)?, digits(minutes, 2)?);
+        let sign = if offset.starts_with('-') { -1 } else { 1 };
+        let is_valid = hours < 24 && minutes < 60;
+        (time, is_valid.then_some(sign * (hours * 60 + minutes))?)
+    };
+    let (time, millis) = match time.split_once('.') {
+        Some((time, fraction)) => {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            (time, digits(&format!("{fraction:0<3}")[..3], 3)?)
+        }
+        None => (time, 0),
+    };
+    let [hour, minute, second] = numbers(time, ':', [2, 2, 2])?;
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let seconds = (hour * 60 + minute - offset) * 60 + second;
+    Some(days * DAY + seconds * 1_000 + millis)
 }
 
 /// A signed duration in milliseconds.
@@ -61,6 +181,34 @@ impl TimeSpan {
     /// Returns the duration in milliseconds.
     pub const fn as_millis(self) -> i64 {
         self.0
+    }
+}
+
+/// Formats the duration with the units of the rule files, such as `1h 30m`.
+impl fmt::Display for TimeSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 < 0 {
+            f.write_str("-")?;
+        }
+        let mut rest = self.0.unsigned_abs();
+        let mut separator = "";
+        for (unit, millis) in [
+            ("d", 86_400_000),
+            ("h", 3_600_000),
+            ("m", 60_000),
+            ("s", 1_000),
+            ("ms", 1),
+        ] {
+            if rest >= millis {
+                write!(f, "{separator}{}{unit}", rest / millis)?;
+                separator = " ";
+                rest %= millis;
+            }
+        }
+        if self.0 == 0 {
+            f.write_str("0s")?;
+        }
+        Ok(())
     }
 }
 
@@ -109,6 +257,15 @@ pub enum Value {
     Text(String),
     /// A number.
     Number(Number),
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Number(number) => write!(f, "{}", number.0),
+        }
+    }
 }
 
 impl From<&str> for Value {
@@ -249,5 +406,87 @@ mod tests {
     fn text_and_number_are_different_values() {
         let number = Number::new(1.0).map(Value::from);
         assert_ne!(Some(Value::from("1")), number);
+    }
+
+    #[test]
+    fn times_are_read_and_written() {
+        for (text, millis, written) in [
+            ("1970-01-01T00:00:00Z", 0, "1970-01-01T00:00:00Z"),
+            ("1969-12-31T23:59:59.5Z", -500, "1969-12-31T23:59:59.500Z"),
+            (
+                "2024-02-29t12:00:00z",
+                1_709_208_000_000,
+                "2024-02-29T12:00:00Z",
+            ),
+            (
+                "2026-01-05 19:00:00.123999+09:00",
+                1_767_607_200_123,
+                "2026-01-05T10:00:00.123Z",
+            ),
+            (
+                "2025-12-31T20:30:00-03:30",
+                1_767_225_600_000,
+                "2026-01-01T00:00:00Z",
+            ),
+            (
+                "2016-12-31T23:59:60Z",
+                1_483_228_800_000,
+                "2017-01-01T00:00:00Z",
+            ),
+        ] {
+            let time: Timestamp = text.parse().unwrap();
+            assert_eq!(time.as_millis(), millis, "{text}");
+            assert_eq!(time.to_string(), written);
+        }
+        for text in [
+            "",
+            "2026-01-05",
+            "2026-01-05T10:00:00",
+            "2026-01-05T10:00Z",
+            "2026-02-29T10:00:00Z",
+            "2100-02-29T10:00:00Z",
+            "2026-13-01T10:00:00Z",
+            "2026-00-01T10:00:00Z",
+            "2026-01-00T10:00:00Z",
+            "2026-01-05T24:00:00Z",
+            "2026-01-05T10:60:00Z",
+            "2026-01-05T10:00:61Z",
+            "2026-01-05T10:00:00.Z",
+            "2026-01-05T10:00:00+0900",
+            "2026-01-05T10:00:00+24:00",
+            "2026-01-05T10:00:00é",
+            "+026-01-05T10:00:00Z",
+            "2026-1-05T10:00:00Z",
+        ] {
+            assert_eq!(text.parse::<Timestamp>(), Err(TimestampError), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_day_is_read_as_it_is_written() {
+        for day in -719_528..2_932_897 {
+            let time = Timestamp::from_millis(day * DAY + 1);
+            let (year, month, of_month) = date(day);
+            assert_eq!(days(year, month, of_month), day);
+            if day % 97 == 0 {
+                assert_eq!(time.to_string().parse(), Ok(time));
+            }
+        }
+        for millis in [i64::MIN, i64::MAX] {
+            assert!(!Timestamp::from_millis(millis).to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn spans_are_written_with_units() {
+        for (millis, text) in [
+            (0, "0s"),
+            (900_000, "15m"),
+            (-60_000, "-1m"),
+            (93_784_005, "1d 2h 3m 4s 5ms"),
+            (i64::MIN, "-106751991167d 7h 12m 55s 808ms"),
+        ] {
+            assert_eq!(TimeSpan::from_millis(millis).to_string(), text);
+        }
     }
 }

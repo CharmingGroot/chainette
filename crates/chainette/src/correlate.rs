@@ -39,8 +39,25 @@ use crate::{
 /// ```
 #[derive(Debug, Clone)]
 pub struct Correlator {
-    rules: RuleSet,
-    topology: Topology,
+    pub(crate) rules: RuleSet,
+    pub(crate) topology: Topology,
+}
+
+/// The input events and the created events, with the links between them. Events
+/// are represented by their index in `events`.
+pub(crate) struct Applied {
+    /// The input events, followed by the created events.
+    pub(crate) events: Vec<Event>,
+    given: usize,
+    pub(crate) ignored: Ignored,
+    reported: Vec<IgnoredValue>,
+    created: Vec<Finding>,
+    /// The events of each created event.
+    sources: Vec<BTreeSet<usize>>,
+    /// The cause, the effect and the position of the rule.
+    links: BTreeSet<(usize, usize, usize)>,
+    silent: BTreeSet<(SilentMatch, usize)>,
+    ids: BTreeSet<String>,
 }
 
 impl Correlator {
@@ -49,6 +66,11 @@ impl Correlator {
     pub fn new(rules: RuleSet, topology: Topology) -> Result<Self, Errors<RuleError>> {
         rules.check_topology(&topology)?;
         Ok(Self { rules, topology })
+    }
+
+    /// Returns the rules.
+    pub fn rules(&self) -> &RuleSet {
+        &self.rules
     }
 
     /// Applies the rules to the events. The order of the events has no effect
@@ -63,6 +85,46 @@ impl Correlator {
         events: impl IntoIterator<Item = Event>,
         as_of: Timestamp,
     ) -> Result<Report, Errors<EventError>> {
+        let Applied {
+            events,
+            given,
+            reported,
+            mut created,
+            sources,
+            mut links,
+            silent,
+            mut ids,
+            ..
+        } = self.apply(events, as_of)?;
+        let silent = silent_causes(silent, events.len(), &mut links, &mut ids);
+        for used in links.iter().flat_map(|&(cause, effect, _)| [cause, effect]) {
+            if let Some(used) = used.checked_sub(given).and_then(|i| created.get_mut(i)) {
+                used.is_used = true;
+            }
+        }
+        let mut graph = Graph {
+            input: given,
+            created: sources,
+            ..Graph::default()
+        };
+        for &(cause, effect, _) in &links {
+            graph.effects.entry(cause).or_default().insert(effect);
+        }
+        let groups = graph.groups();
+        Ok(Report {
+            unexplained: self.unexplained(&events, &graph, &groups),
+            incidents: self.incidents(&events, &silent, groups, &links),
+            created,
+            ignored: reported,
+        })
+    }
+
+    /// Applies each rule and adds the created events.
+    pub(crate) fn apply(
+        &self,
+        events: impl IntoIterator<Item = Event>,
+        as_of: Timestamp,
+    ) -> Result<Applied, Errors<EventError>> {
         let mut events = checked(events)?;
         let (ignored, reported) = self.ignored(&events);
         let mut ids: BTreeSet<String> = events.iter().map(|event| event.id().to_owned()).collect();
@@ -128,26 +190,16 @@ impl Correlator {
             }
         }
 
-        let silent = silent_causes(silent, events.len(), &mut links, &mut ids);
-        for used in links.iter().flat_map(|&(cause, effect, _)| [cause, effect]) {
-            if let Some(used) = used.checked_sub(given).and_then(|i| created.get_mut(i)) {
-                used.is_used = true;
-            }
-        }
-        let mut graph = Graph {
-            input: given,
-            created: sources,
-            ..Graph::default()
-        };
-        for &(cause, effect, _) in &links {
-            graph.effects.entry(cause).or_default().insert(effect);
-        }
-        let groups = graph.groups();
-        Ok(Report {
-            unexplained: self.unexplained(&events, &graph, &groups),
-            incidents: self.incidents(&events, &silent, groups, &links),
+        Ok(Applied {
+            events,
+            given,
+            ignored,
+            reported,
             created,
-            ignored: reported,
+            sources,
+            links,
+            silent,
+            ids,
         })
     }
 

@@ -42,9 +42,9 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo clippy -p chainette --all-targets --locked
       - run: cargo clippy --workspace --all-targets --all-features --locked
-      - run: cargo test --workspace --locked
+      - run: cargo test -p chainette --locked
       - run: cargo test --workspace --all-features --locked
       - run: cargo build -p chainette --target wasm32-unknown-unknown --all-features --locked
 
@@ -59,7 +59,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-11-15
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
-      - run: cargo check -p chainette --all-features --locked
+      - run: cargo check --workspace --all-features --locked
 
   deny:
     runs-on: ubuntu-latest

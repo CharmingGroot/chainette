@@ -1,0 +1,140 @@
+# Command line
+
+`chainette` applies rules to events without Rust code. The results are identical to
+the results of the library.
+
+```text
+chainette check --rules <file> [--topology <file>]
+chainette run --rules <file> [options] [events]
+chainette test --rules <file> [options] <events> <expected>
+chainette explain --rules <file> [options] <events> [id]...
+```
+
+| Option | Commands | Description |
+|---|---|---|
+| `--rules <file>` | all | rule file, required |
+| `--topology <file>` | all | topology file, required if the rules use links or groups |
+| `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
+| `--json` | `run` | prints the result as JSON |
+| `--rule <id>` | `explain` | explains only this rule |
+| `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
+
+[RULES.md](RULES.md) describes the rule file and the topology file.
+
+The absence of an event is confirmed only if its time limit ends at or before the
+time given by `--as-of`. The default is the time of the latest event.
+
+## Events
+
+The event file contains one JSON object per line. `-` reads the standard input,
+which is the default for `run`.
+
+```json
+{"id": "p1", "at": "2026-01-05T10:00:00Z", "kind": "paid", "entity": "shop-a", "values": {"order_id": "A1"}}
+```
+
+| Key | Required | Description |
+|---|---|---|
+| `id` | yes | unique identifier |
+| `at` | yes | date and time with an offset, as defined by RFC 3339 |
+| `kind` | yes | type of the event |
+| `entity` | yes | entity where the event occurred |
+| `tags` | no | list of additional labels |
+| `values` | no | texts or numbers by name |
+| `source` | no | identifier of the original record |
+
+Unknown keys are reported as errors. The order of the lines has no effect on the
+result.
+
+## check
+
+`check` validates the rules and the topology. Errors include the file and the line.
+Without `--topology`, link kinds and group kinds are not verified.
+
+## run
+
+`run` prints the incidents, the findings, the unexplained events and the ignored
+values. `--json` prints an object with the following keys:
+
+| Key | Content |
+|---|---|
+| `as_of` | time up to which the events are complete |
+| `incidents` | list of incidents, sorted by time |
+| `incidents[].causes` | possible causes by rank, with `id`, `kind`, `entity`, `at` and the explained `events`. `at` is `null` for a cause without an event |
+| `incidents[].tied` | number of causes with the highest rank |
+| `incidents[].events` | ids of the explained events |
+| `incidents[].links` | links with `cause`, `effect`, `rule` and `version` |
+| `created` | events created with `emit`, with `rule`, `version`, `event`, `from` and `used` |
+| `created[].from` | ids of the matched events for each entry of the rule |
+| `created[].used` | `true` if another rule uses the event |
+| `unexplained` | ids of the unexplained events |
+| `ignored` | values excluded by `above`, with `field`, `value` and `events` |
+
+[Result](RULES.md#result) describes the meaning of these parts. The text output
+omits created events that another rule uses.
+
+## test
+
+`test` compares the result with an expected result. The expected result is a YAML or
+JSON file with the keys of `run --json`:
+
+```yaml
+as_of: 2026-01-05T19:00:00Z
+incidents:
+  - causes:
+      - { id: f1, events: [u1, u2] }
+    events: [u1, u2]
+unexplained: [p3]
+```
+
+- Only the given keys are compared. A file without `created` accepts any created
+  events, and `created: []` requires that no event is created.
+- Lists are compared completely and in order.
+- `as_of` is used for the evaluation, unless `--as-of` is given.
+
+Each difference is printed on a separate line:
+
+```text
+expected.yaml: failed
+  incidents[0].causes[1].id: expected "equipment_fault@ap-1#1", found "equipment_fault@switch-c#1"
+```
+
+The output of `run --json` can be used as the expected result after the result has
+been verified.
+
+## explain
+
+`explain` evaluates whether one match of a rule contains all given events. The
+conditions are evaluated one after another. The first condition that no combination
+of events satisfies is reported as failed.
+
+```sh
+chainette explain --rules rules.yaml --topology topology.yaml events.jsonl f1 u3
+```
+
+```text
+rule fault-cuts-off does not match
+  satisfied      `fault` selects events with kind `equipment_fault`: f1
+  satisfied      `lost` selects events with kind `unreachable`: u3
+  satisfied      `lost` occurs between -1m and 10m after `fault`: 2m
+  failed         a failure of `fault` cuts off `lost` over links `connected`: `switch-b` does not cut off `switch-d`
+  note: `--silent <entity>` evaluates a cause without an event
+```
+
+- Without `--rule`, all rules that select the given events are explained.
+- Without an id, `explain` evaluates whether a rule matches any events.
+- `--silent switch-c` evaluates whether a failure of `switch-c` without an event
+  explains the given events.
+- The ids of created events, such as `line-down#1`, are accepted.
+
+A rule that matches does not always determine the cause of an incident. If several
+causes explain the same event, `run` lists all of them by rank.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | completed |
+| 1 | error in a file or in the input |
+| 2 | invalid command line |
+| 3 | `test` found a difference |

@@ -3,7 +3,8 @@
 //! A [`RuleSet`] contains the rules, and a [`Topology`] contains the entities,
 //! their links and their groups. A [`Correlator`] applies the rules to
 //! classified events and returns a [`Report`] with incidents, their causes and the
-//! events created by rules.
+//! events created by rules. An [`Explainer`] evaluates the conditions of a rule for
+//! given events.
 //!
 //! With the feature `yaml`, rules and topologies can be read from YAML files.
 //! The [reference] describes the file format.
@@ -17,6 +18,7 @@ mod causes;
 mod correlate;
 mod errors;
 mod event;
+mod explain;
 #[cfg(feature = "yaml")]
 mod file;
 mod matching;
@@ -26,7 +28,8 @@ mod topology;
 
 pub use correlate::{Correlator, EventError};
 pub use errors::Errors;
-pub use event::{Event, Number, TimeSpan, Timestamp, Value};
+pub use event::{Event, Number, TimeSpan, Timestamp, TimestampError, Value};
+pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanation};
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem};
 pub use report::{Cause, Finding, IgnoredValue, Incident, Link, Report};

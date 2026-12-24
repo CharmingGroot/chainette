@@ -4,8 +4,8 @@ incidents:
       - { id: "disk-peak-without-batch#1", events: [s1, s2] }
     events: [s1, s2]
     links:
-      - ["disk-peak-without-batch#1", s1, users-slowed-by-disk-load]
-      - ["disk-peak-without-batch#1", s2, users-slowed-by-disk-load]
+      - { cause: "disk-peak-without-batch#1", effect: s1, rule: users-slowed-by-disk-load }
+      - { cause: "disk-peak-without-batch#1", effect: s2, rule: users-slowed-by-disk-load }
 created:
   - rule: disk-peak-without-batch
     event: { kind: unplanned_disk_load, entity: db-1, at: 2026-01-05T09:00:00Z }

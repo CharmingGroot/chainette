@@ -1,0 +1,238 @@
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use chainette::{
+    Cause, Event, Explanation, Finding, IgnoredValue, Incident, Link, Report, Timestamp, Value,
+};
+use serde::Serialize;
+
+/// The JSON form of a report.
+#[derive(Serialize)]
+pub struct ReportEntry<'a> {
+    as_of: String,
+    incidents: Vec<IncidentEntry<'a>>,
+    created: Vec<FindingEntry<'a>>,
+    unexplained: &'a [String],
+    ignored: Vec<IgnoredEntry<'a>>,
+}
+
+#[derive(Serialize)]
+struct IncidentEntry<'a> {
+    causes: Vec<CauseEntry<'a>>,
+    tied: usize,
+    events: &'a [String],
+    links: Vec<LinkEntry<'a>>,
+}
+
+#[derive(Serialize)]
+struct CauseEntry<'a> {
+    id: &'a str,
+    kind: &'a str,
+    entity: &'a str,
+    at: Option<String>,
+    events: &'a [String],
+}
+
+#[derive(Serialize)]
+struct LinkEntry<'a> {
+    cause: &'a str,
+    effect: &'a str,
+    rule: &'a str,
+    version: u32,
+}
+
+#[derive(Serialize)]
+struct FindingEntry<'a> {
+    rule: &'a str,
+    version: u32,
+    event: CreatedEntry<'a>,
+    from: &'a BTreeMap<String, Vec<String>>,
+    used: bool,
+}
+
+#[derive(Serialize)]
+struct CreatedEntry<'a> {
+    id: &'a str,
+    kind: &'a str,
+    entity: &'a str,
+    at: String,
+    values: BTreeMap<&'a str, ValueEntry<'a>>,
+}
+
+#[derive(Serialize)]
+struct IgnoredEntry<'a> {
+    field: String,
+    value: ValueEntry<'a>,
+    events: usize,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ValueEntry<'a> {
+    Text(&'a str),
+    Number(f64),
+}
+
+impl<'a> From<&'a Value> for ValueEntry<'a> {
+    fn from(value: &'a Value) -> Self {
+        match value {
+            Value::Text(text) => Self::Text(text),
+            Value::Number(number) => Self::Number(number.get()),
+        }
+    }
+}
+
+impl<'a> ReportEntry<'a> {
+    pub fn new(report: &'a Report, as_of: Timestamp) -> Self {
+        Self {
+            as_of: as_of.to_string(),
+            incidents: report.incidents().iter().map(incident_entry).collect(),
+            created: report.created().iter().map(finding_entry).collect(),
+            unexplained: report.unexplained(),
+            ignored: report.ignored().iter().map(ignored_entry).collect(),
+        }
+    }
+}
+
+fn incident_entry(incident: &Incident) -> IncidentEntry<'_> {
+    IncidentEntry {
+        causes: incident.causes().iter().map(cause_entry).collect(),
+        tied: incident.selected().len(),
+        events: incident.events(),
+        links: incident.links().iter().map(link_entry).collect(),
+    }
+}
+
+fn cause_entry(cause: &Cause) -> CauseEntry<'_> {
+    CauseEntry {
+        id: cause.id(),
+        kind: cause.kind(),
+        entity: cause.entity(),
+        at: cause.at().map(|at| at.to_string()),
+        events: cause.events(),
+    }
+}
+
+fn link_entry(link: &Link) -> LinkEntry<'_> {
+    LinkEntry {
+        cause: link.cause(),
+        effect: link.effect(),
+        rule: link.rule(),
+        version: link.version(),
+    }
+}
+
+fn finding_entry(finding: &Finding) -> FindingEntry<'_> {
+    let event = finding.event();
+    let values = event.values().iter();
+    FindingEntry {
+        rule: finding.rule(),
+        version: finding.version(),
+        event: CreatedEntry {
+            id: event.id(),
+            kind: event.kind(),
+            entity: event.entity(),
+            at: event.at().to_string(),
+            values: values
+                .map(|(name, value)| (name.as_str(), value.into()))
+                .collect(),
+        },
+        from: finding.events(),
+        used: finding.is_used(),
+    }
+}
+
+fn ignored_entry(ignored: &IgnoredValue) -> IgnoredEntry<'_> {
+    IgnoredEntry {
+        field: ignored.field().to_string(),
+        value: ignored.value().into(),
+        events: ignored.events(),
+    }
+}
+
+/// Returns the report as text. `events` contains the input events.
+pub fn report_text(report: &Report, events: &[Event]) -> String {
+    let events: BTreeMap<&str, &Event> = events.iter().map(|event| (event.id(), event)).collect();
+    let mut lines = Vec::new();
+    for (number, incident) in (1..).zip(report.incidents()) {
+        lines.push(format!(
+            "incident {number}: {}",
+            incident.events().join(", ")
+        ));
+        let selected = incident.selected().len();
+        for (i, cause) in incident.causes().iter().enumerate() {
+            let label = match (i < selected, incident.is_tied()) {
+                (true, false) => "cause",
+                (true, true) => "tied cause",
+                (false, _) => "other cause",
+            };
+            lines.push(format!(
+                "  {label}: {}, explains {}",
+                cause_text(cause),
+                cause.events().join(", ")
+            ));
+        }
+        for link in incident.links() {
+            let (cause, effect, rule) = (link.cause(), link.effect(), link.rule());
+            lines.push(format!("  link: {cause} -> {effect}, rule {rule}"));
+        }
+    }
+    for finding in report.findings() {
+        let from: Vec<&str> = finding
+            .events()
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let event = event_text(finding.event());
+        lines.push(format!("finding: {event}, from {}", from.join(", ")));
+    }
+    for id in report.unexplained() {
+        let event = events.get(id.as_str());
+        let event = event.map_or_else(|| id.clone(), |event| event_text(event));
+        lines.push(format!("unexplained: {event}"));
+    }
+    for ignored in report.ignored() {
+        let (field, value, events) = (ignored.field(), ignored.value(), ignored.events());
+        lines.push(format!("ignored: {field} = {value}, {events} events"));
+    }
+    if lines.is_empty() {
+        lines.push("no results".to_owned());
+    }
+    lines.join("\n") + "\n"
+}
+
+fn event_text(event: &Event) -> String {
+    let (id, kind, entity, at) = (event.id(), event.kind(), event.entity(), event.at());
+    format!("{id} ({kind} at {entity}, {at})")
+}
+
+fn cause_text(cause: &Cause) -> String {
+    let (id, kind, entity) = (cause.id(), cause.kind(), cause.entity());
+    match cause.at() {
+        Some(at) => format!("{id} ({kind} at {entity}, {at})"),
+        None => format!("{id} ({kind} at {entity}, no event)"),
+    }
+}
+
+/// `can_be_silent` adds a note about a cause without an event.
+pub fn explanation_text(explanation: &Explanation, can_be_silent: bool) -> String {
+    let result = if explanation.is_match() {
+        "matches"
+    } else {
+        "does not match"
+    };
+    let mut text = format!("rule {} {result}\n", explanation.rule());
+    for condition in explanation.conditions() {
+        let state = condition.state();
+        let _ = write!(text, "  {state:<14} {}", condition.requirement());
+        if let Some(found) = condition.found() {
+            let _ = write!(text, ": {found}");
+        }
+        text.push('\n');
+    }
+    if can_be_silent {
+        text += "  note: `--silent <entity>` evaluates a cause without an event\n";
+    }
+    text
+}

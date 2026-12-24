@@ -85,8 +85,9 @@ as the library:
 chainette run --rules rules.yaml --topology topology.yaml events.jsonl
 ```
 
-The other commands are `check`, `test` and `explain`. Functions cannot be
-registered on the command line. Conditions that the components do not support
+The other commands are `check`, `test` and `explain`. [CLI.md](CLI.md) describes
+the commands and the file formats. Functions cannot be registered on the command
+line. Conditions that the components do not support
 are computed in advance and represented by a separate event kind.
 
 ## Repository
@@ -96,6 +97,7 @@ are computed in advance and represented by a separate event kind.
 | `crates/chainette` | library | step 1 |
 | `crates/chainette-cli` | `chainette` command | step 5 |
 | `docs/RULES.md` | reference for rule and topology files | step 2 |
+| `docs/CLI.md` | reference for the command line, event files and results | step 5 |
 | `examples/` | synthetic rules, events and expected results from four domains | step 3 |
 | `crates/chainette-eval` | datasets, metrics and baselines (not published) | step 8 |
 
