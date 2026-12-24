@@ -94,11 +94,19 @@ impl Limit {
     }
 }
 
-/// The minimum number of events for a pattern.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The minimum sum of a value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sum {
+    pub(crate) value: String,
+    pub(crate) at_least: f64,
+}
+
+/// The minimum number of events for a pattern, with optional minimum sums.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Count {
     pub(crate) at_least: u32,
     pub(crate) distinct: Option<Field>,
+    pub(crate) sums: Vec<Sum>,
     pub(crate) within: Option<TimeSpan>,
 }
 
@@ -108,6 +116,7 @@ impl Count {
         Self {
             at_least: count,
             distinct: None,
+            sums: Vec::new(),
             within: None,
         }
     }
@@ -119,7 +128,18 @@ impl Count {
         self
     }
 
-    /// Requires the count to be reached within `span`.
+    /// Also requires the sum of a numeric value to reach `at_least`, which must be
+    /// positive. Events without the number are excluded. Events with the same
+    /// source and the same number are added once.
+    pub fn sum(mut self, value: impl Into<String>, at_least: f64) -> Self {
+        self.sums.push(Sum {
+            value: value.into(),
+            at_least,
+        });
+        self
+    }
+
+    /// Requires the count and the sums to be reached within `span`.
     pub fn within(mut self, span: TimeSpan) -> Self {
         self.within = Some(span);
         self
@@ -127,12 +147,12 @@ impl Count {
 }
 
 /// The number of events that a pattern matches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Quantity {
     /// A single event. The rule is evaluated for each matching event.
     One,
-    /// All matching events, if the minimum number is reached.
+    /// All matching events, if the minimum number and the minimum sums are reached.
     Many(Count),
     /// The absence of a matching event.
     None,

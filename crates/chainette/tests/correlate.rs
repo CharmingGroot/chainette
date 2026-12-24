@@ -867,3 +867,129 @@ rules:
     let expected = ["down@d#1: l1 l2 l3 l4", "down@d#2: s1", ""];
     assert_eq!(incidents(&run_in(NETWORK, rules, &events, 60)), expected);
 }
+
+const REFUNDS: &str = "
+rules:
+  - id: large
+    events: [{ as: r, kind: refund, sum: { amount: { gte: 10 } }, span: 5m }]
+    relate: [{ same: user, of: [r] }]
+    emit: { kind: spike, entity: r }
+";
+
+#[test]
+fn a_sum_is_reached_within_the_span() {
+    let events = [
+        "r1 0 refund s user=a amount=6",
+        "r2 5 refund s user=a amount=4",
+        "r3 6 refund s user=a amount=5",
+        "r4 0 refund s user=b amount=9",
+        "r5 6 refund s user=b amount=9",
+        "r6 1 refund s user=a",
+        "r7 1 refund s user=a amount=many",
+    ];
+    assert_eq!(run(REFUNDS, &events), ["s@5: r1 r2"]);
+    let lower = REFUNDS.replace("gte: 10", "gte: 9");
+    let expected = ["s@0: r4", "s@6: r1 r2 r3", "s@6: r5"];
+    let mut found = run(&lower, &events);
+    found.sort();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_number_of_one_record_is_added_once() {
+    let events = |last: &str| {
+        let last = format!("r2 1 refund t user=a amount={last}");
+        run(REFUNDS, &["r1 0 refund s user=a amount=6 @x", &last])
+    };
+    assert_eq!(events("6 @x"), [""; 0]);
+    assert_eq!(events("5 @x"), ["t@1: r1 r2"]);
+    assert_eq!(events("6 @y"), ["t@1: r1 r2"]);
+}
+
+#[test]
+fn decimal_numbers_reach_their_decimal_sum() {
+    let rules = REFUNDS.replace("gte: 10", "gte: 0.8");
+    let events = [
+        "r1 0 refund s user=a amount=0.7",
+        "r2 1 refund s user=a amount=0.1",
+    ];
+    assert_eq!(run(&rules, &events), ["s@1: r1 r2"]);
+    let rules = REFUNDS.replace("gte: 10", "gte: 0.80000001");
+    assert_eq!(run(&rules, &events), [""; 0]);
+}
+
+#[test]
+fn a_sum_without_a_span_includes_all_events_within_the_time_limits() {
+    let rules = "
+rules:
+  - id: outage-costs
+    events:
+      - { as: o, kind: outage }
+      - { as: f, kind: failed, count: { gte: 2 }, sum: { amount: { gte: 10 } } }
+    relate: [{ same: entity, of: [o, f] }]
+    time: [{ from: o, to: f, max: 60m }]
+    cause: o
+";
+    let causes = |events: &[&str]| run_in("{}", rules, events, 100).incidents().len();
+    let (outage, first) = ("o 0 outage s", "f1 1 failed s amount=-5");
+    assert_eq!(causes(&[outage, first, "f2 50 failed s amount=10"]), 0);
+    assert_eq!(causes(&[outage, first, "f2 50 failed s amount=15"]), 1);
+    assert_eq!(causes(&[outage, "f2 50 failed s amount=15"]), 0);
+    let later = ["f2 50 failed s amount=5", "f3 51 failed s amount=6"];
+    assert_eq!(causes(&[outage, first, later[0], later[1]]), 0);
+    assert_eq!(causes(&[outage, first, "f2 61 failed s amount=15"]), 0);
+}
+
+/// Compares the result with a direct calculation for each time span.
+#[test]
+fn sums_agree_with_a_direct_calculation() {
+    let mut seed: u64 = 5;
+    let mut random = |limit: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % limit
+    };
+    let mut reached = 0;
+    for _ in 0..300 {
+        let mut events: Vec<(i64, i64, i64)> = (0..10)
+            .map(|_| (random(20), random(9) - 2, random(3)))
+            .collect();
+        events.sort_unstable();
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (start, &(first, ..)) in events.iter().enumerate() {
+            let end = events.partition_point(|&(at, ..)| at <= first + 5);
+            let mut numbers: Vec<(i64, i64)> = Vec::new();
+            for (i, &(_, amount, source)) in events[..end].iter().enumerate().skip(start) {
+                let record = if source == 0 { -1 } else { i as i64 };
+                if !numbers.contains(&(record, amount)) {
+                    numbers.push((record, amount));
+                }
+            }
+            if numbers.iter().map(|(_, amount)| amount).sum::<i64>() < 10 {
+                continue;
+            }
+            match runs.last_mut() {
+                Some(last) if start < last.1 => last.1 = end,
+                _ => runs.push((start, end)),
+            }
+        }
+        let expected: Vec<String> = runs
+            .iter()
+            .map(|&(start, end)| {
+                let ids: Vec<String> = (start..end).map(|i| format!("r{i}")).collect();
+                format!("s@{}: {}", events[end - 1].0, ids.join(" "))
+            })
+            .collect();
+        reached += expected.len();
+        let lines: Vec<String> = events
+            .iter()
+            .enumerate()
+            .map(|(i, (at, amount, source))| {
+                let source = if *source == 0 { " @one" } else { "" };
+                format!("r{i} {at} refund s user=a amount={amount}{source}")
+            })
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(run(REFUNDS, &lines), expected, "{lines:?}");
+    }
+    assert!(reached > 200, "{reached}");
+}

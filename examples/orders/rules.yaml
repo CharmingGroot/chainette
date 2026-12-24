@@ -35,3 +35,10 @@ rules:
     relate:
       - { same: customer, of: [r] }
     emit: { kind: refund_series, entity: r, keep: [customer] }
+
+  - id: large-refunds
+    events:
+      - { as: r, kind: refund, sum: { amount: { gte: 1000 } }, span: 1d }
+    relate:
+      - { same: customer, of: [r] }
+    emit: { kind: refund_spike, entity: r, keep: [customer] }

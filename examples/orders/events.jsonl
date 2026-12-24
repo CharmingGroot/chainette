@@ -5,11 +5,14 @@
 {"id": "p3", "at": "2026-01-05T15:00:00Z", "kind": "paid", "entity": "shop-a", "values": {"order_id": "A3"}}
 {"id": "s4", "at": "2026-01-05T18:00:00Z", "kind": "shipped", "entity": "depot", "values": {"order_id": "A4"}}
 {"id": "s1", "at": "2026-01-06T09:00:00Z", "kind": "shipped", "entity": "depot", "values": {"order_id": "A1"}}
-{"id": "r1", "at": "2026-01-06T10:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-7"}}
-{"id": "g1", "at": "2026-01-06T10:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "guest"}}
-{"id": "g2", "at": "2026-01-06T11:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "guest"}}
-{"id": "g3", "at": "2026-01-06T12:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "guest"}}
-{"id": "r2", "at": "2026-01-06T14:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-7"}}
-{"id": "r3", "at": "2026-01-06T20:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-7"}}
+{"id": "r1", "at": "2026-01-06T10:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-7", "amount": 20}}
+{"id": "g1", "at": "2026-01-06T10:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "guest", "amount": 900}}
+{"id": "g2", "at": "2026-01-06T11:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "guest", "amount": 80}}
+{"id": "g3", "at": "2026-01-06T12:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "guest", "amount": 60}}
+{"id": "r2", "at": "2026-01-06T14:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-7", "amount": 35}}
+{"id": "r3", "at": "2026-01-06T20:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-7", "amount": 15}}
 {"id": "p6", "at": "2026-01-07T09:00:00Z", "kind": "paid", "entity": "shop-b", "values": {"order_id": "A5"}}
+{"id": "r4", "at": "2026-01-07T10:00:00Z", "kind": "refund", "entity": "shop-a", "values": {"customer": "c-9", "amount": 640.5}}
+{"id": "r5", "at": "2026-01-07T21:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "c-9", "amount": 410}}
 {"id": "s3", "at": "2026-01-08T10:00:00Z", "kind": "shipped", "entity": "depot", "values": {"order_id": "A3"}}
+{"id": "r6", "at": "2026-01-08T11:00:00Z", "kind": "refund", "entity": "shop-b", "values": {"customer": "c-9", "amount": 30}}

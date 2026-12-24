@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use crate::{
-    Count, Event, Field, Limit, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan, Timestamp,
-    Topology, Value,
+    Count, Event, Field, Limit, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
+    Timestamp, Topology, Value,
 };
 
 /// Values excluded from [`Relation::Same`], by field.
@@ -357,6 +357,8 @@ struct Candidate {
     shared: Vec<Vec<usize>>,
     /// The values that the event adds to a count.
     counted: Vec<usize>,
+    /// The numbers that the event adds to each sum, with their keys.
+    added: Vec<(usize, f64)>,
 }
 
 struct Numbers<T>(BTreeMap<T, usize>);
@@ -408,6 +410,10 @@ impl<'a> Search<'a> {
         for pattern in &rule.patterns {
             let is_assumed = pattern.silent && real < events.len();
             let mut counted = Numbers::new();
+            let mut keys: Vec<Numbers<(usize, Number)>> = match &pattern.quantity {
+                Quantity::Many(count) => count.sums.iter().map(|_| Numbers::new()).collect(),
+                _ => Vec::new(),
+            };
             let mut of_pattern = Vec::new();
             for (index, &event) in events.iter().enumerate() {
                 if (index >= real) != is_assumed || !fits(pattern, event) {
@@ -431,10 +437,11 @@ impl<'a> Search<'a> {
                         _ => Some(Vec::new()),
                     })
                     .collect();
-                let record = records.of((
-                    event.source().is_some(),
-                    event.source().unwrap_or(event.id()),
-                ));
+                let record = records.of(record(event));
+                let added = match &pattern.quantity {
+                    Quantity::Many(count) => added(count, event, record, &mut keys),
+                    _ => Some(Vec::new()),
+                };
                 let counted = match &pattern.quantity {
                     Quantity::Many(Count {
                         distinct: Some(field),
@@ -446,7 +453,7 @@ impl<'a> Search<'a> {
                         .collect(),
                     _ => vec![record],
                 };
-                if let (Some(shared), false) = (related, counted.is_empty()) {
+                if let (Some(shared), Some(added), false) = (related, added, counted.is_empty()) {
                     of_pattern.push(Candidate {
                         index,
                         at: event.at(),
@@ -454,6 +461,7 @@ impl<'a> Search<'a> {
                         record,
                         shared,
                         counted,
+                        added,
                     });
                 }
             }
@@ -827,42 +835,191 @@ fn is_wanted_tag(pattern: &Pattern, tag: &Value) -> bool {
     pattern.tags.is_empty() || matches!(tag, Value::Text(tag) if pattern.tags.contains(tag))
 }
 
-/// Returns the events of all time spans that reach the count. Overlapping spans
-/// are combined.
-fn runs(count: &Count, group: &[&Candidate]) -> Vec<Vec<usize>> {
-    let span = count.within.unwrap_or(TimeSpan::from_millis(i64::MAX));
-    let at_least = usize::try_from(count.at_least).unwrap_or(usize::MAX);
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    let mut tally: BTreeMap<usize, usize> = BTreeMap::new();
+/// The events within a time span, counted by value and added up.
+struct Tally {
+    counted: BTreeMap<usize, usize>,
+    sums: Vec<(BTreeMap<usize, usize>, Total)>,
+}
+
+impl Tally {
+    fn add(&mut self, event: &Candidate) {
+        for &value in &event.counted {
+            *self.counted.entry(value).or_default() += 1;
+        }
+        for (&(key, number), (keys, total)) in event.added.iter().zip(&mut self.sums) {
+            let times = keys.entry(key).or_default();
+            *times += 1;
+            if *times == 1 {
+                total.add(number);
+            }
+        }
+    }
+
+    fn remove(&mut self, event: &Candidate) {
+        for &value in &event.counted {
+            is_last(&mut self.counted, value);
+        }
+        for (&(key, number), (keys, total)) in event.added.iter().zip(&mut self.sums) {
+            if is_last(keys, key) {
+                total.remove(number);
+            }
+        }
+    }
+
+    fn reaches(&self, count: &Count) -> bool {
+        let at_least = usize::try_from(count.at_least).unwrap_or(usize::MAX);
+        let mut sums = count.sums.iter().zip(&self.sums);
+        self.counted.len() >= at_least && sums.all(|(sum, (_, total))| total.reaches(sum.at_least))
+    }
+}
+
+/// Decreases the number of the key. Returns `true` if the key is removed.
+fn is_last(numbers: &mut BTreeMap<usize, usize>, key: usize) -> bool {
+    match numbers.get_mut(&key) {
+        Some(1) => numbers.remove(&key).is_some(),
+        Some(number) => {
+            *number -= 1;
+            false
+        }
+        None => false,
+    }
+}
+
+/// A sum with its rounding error, which is computed by Neumaier's method.
+#[derive(Default)]
+struct Total {
+    sum: f64,
+    error: f64,
+    /// The sum of the absolute values.
+    size: f64,
+}
+
+impl Total {
+    fn add(&mut self, number: f64) {
+        let sum = self.sum + number;
+        let added = sum - self.sum;
+        self.error += (self.sum - (sum - added)) + (number - added);
+        self.sum = sum;
+        self.size += number.abs();
+    }
+
+    fn remove(&mut self, number: f64) {
+        self.add(-number);
+        self.size -= 2.0 * number.abs();
+    }
+
+    fn get(&self) -> f64 {
+        self.sum + self.error
+    }
+
+    /// Decimal numbers such as 0.1 have no exact binary representation. The
+    /// tolerance covers this difference.
+    fn reaches(&self, at_least: f64) -> bool {
+        self.get() + f64::EPSILON * (self.size.max(0.0) + at_least.abs()) >= at_least
+    }
+}
+
+/// Calls `visit` for each time span that starts at an event, with the positions
+/// of its events. Without a limit, there is a single span with all events.
+fn spans(count: &Count, group: &[&Candidate], mut visit: impl FnMut(usize, usize, &Tally)) {
+    let mut tally = Tally {
+        counted: BTreeMap::new(),
+        sums: count.sums.iter().map(|_| Default::default()).collect(),
+    };
     let mut end = 0;
     for (start, first) in group.iter().enumerate() {
-        while let Some(next) = group
-            .get(end)
-            .filter(|next| next.at.since(first.at) <= span)
-        {
-            for &value in &next.counted {
-                *tally.entry(value).or_default() += 1;
-            }
+        while let Some(next) = group.get(end).filter(|next| {
+            count
+                .within
+                .is_none_or(|span| next.at.since(first.at) <= span)
+        }) {
+            tally.add(next);
             end += 1;
         }
-        if tally.len() >= at_least {
+        visit(start, end, &tally);
+        if count.within.is_none() {
+            break;
+        }
+        tally.remove(first);
+    }
+}
+
+/// Returns the events of all time spans that reach the count and the sums.
+/// Overlapping spans are combined.
+fn runs(count: &Count, group: &[&Candidate]) -> Vec<Vec<usize>> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    spans(count, group, |start, end, tally| {
+        if tally.reaches(count) {
             match runs.last_mut() {
                 Some(last) if start < last.1 => last.1 = end,
                 _ => runs.push((start, end)),
             }
         }
-        for value in &first.counted {
-            if let Some(left) = tally.get_mut(value) {
-                *left -= 1;
-                if *left == 0 {
-                    tally.remove(value);
-                }
-            }
-        }
-    }
+    });
     runs.into_iter()
         .map(|(start, end)| group[start..end].iter().map(|one| one.index).collect())
         .collect()
+}
+
+/// Returns the numbers that the event adds to the sums, or `None` if the event has
+/// no number for a sum. Equal numbers of one record have the same key.
+fn added(
+    count: &Count,
+    event: &Event,
+    record: usize,
+    keys: &mut [Numbers<(usize, Number)>],
+) -> Option<Vec<(usize, f64)>> {
+    let sums = count.sums.iter().zip(keys);
+    sums.map(|(sum, keys)| match event.value(&sum.value) {
+        Some(&Value::Number(number)) => Some((keys.of((record, number)), number.get())),
+        _ => None,
+    })
+    .collect()
+}
+
+/// Returns the sums of `value` that are at least `at_least`, for all time spans of
+/// the events.
+pub(crate) fn sums(
+    events: &[&Event],
+    value: &str,
+    within: Option<TimeSpan>,
+    at_least: f64,
+) -> Vec<f64> {
+    let count = Count {
+        within,
+        ..Count::at_least(0).sum(value, at_least)
+    };
+    let mut records = Numbers::new();
+    let mut keys = [Numbers::new()];
+    let mut group: Vec<Candidate> = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let record = records.of(record(event));
+        if let Some(added) = added(&count, event, record, &mut keys) {
+            group.push(Candidate {
+                index,
+                at: event.at(),
+                entity: 0,
+                record,
+                shared: Vec::new(),
+                counted: Vec::new(),
+                added,
+            });
+        }
+    }
+    let mut sums = Vec::new();
+    spans(&count, &group.iter().collect::<Vec<_>>(), |_, _, tally| {
+        if tally.reaches(&count) {
+            sums.extend(tally.sums.iter().map(|(_, total)| total.get()));
+        }
+    });
+    sums
+}
+
+/// Returns the original record of the event. Events without a source are separate
+/// records.
+fn record(event: &Event) -> (bool, &str) {
+    let source = event.source();
+    (source.is_some(), source.unwrap_or(event.id()))
 }
 
 /// Returns the Cartesian product of the lists.

@@ -79,6 +79,8 @@ struct EventEntry {
     #[serde(default)]
     value: BTreeMap<String, Bounds>,
     count: Option<CountEntry>,
+    #[serde(default)]
+    sum: BTreeMap<String, Minimum>,
     span: Option<Span>,
     silent: Option<Silent>,
 }
@@ -90,6 +92,12 @@ struct Bounds {
     gte: Option<f64>,
     lt: Option<f64>,
     lte: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Minimum {
+    gte: f64,
 }
 
 #[derive(Deserialize)]
@@ -192,19 +200,36 @@ impl EventEntry {
         if self.tag.is_some() && self.tags.is_some() {
             found.push(both(rule, "tag", "tags"));
         }
-        if self.span.is_some() && !matches!(self.count, Some(CountEntry::AtLeast(_))) {
+        let is_absent = matches!(self.count, Some(CountEntry::Absent));
+        let count = match self.count {
+            None if self.sum.is_empty() => None,
+            None => Some(Count::at_least(1)),
+            Some(CountEntry::Absent) => {
+                if !self.sum.is_empty() {
+                    found.push(both(rule, "count: 0", "sum"));
+                }
+                None
+            }
+            Some(CountEntry::AtLeast(entry)) => {
+                let count = Count::at_least(entry.gte);
+                Some(match entry.distinct {
+                    Some(FieldEntry(field)) => count.distinct(field),
+                    None => count,
+                })
+            }
+        };
+        if self.span.is_some() && count.is_none() {
             found.push(FileProblem::SpanWithoutCount {
                 rule: rule.to_owned(),
                 event: self.name.clone(),
             });
         }
-        let mut pattern = match self.count {
+        let mut pattern = match count {
+            None if is_absent => Pattern::none(self.name),
             None => Pattern::one(self.name),
-            Some(CountEntry::Absent) => Pattern::none(self.name),
-            Some(CountEntry::AtLeast(entry)) => {
-                let mut count = Count::at_least(entry.gte);
-                if let Some(FieldEntry(field)) = entry.distinct {
-                    count = count.distinct(field);
+            Some(mut count) => {
+                for (value, minimum) in self.sum {
+                    count = count.sum(value, minimum.gte);
                 }
                 if let Some(Span(span)) = self.span {
                     count = count.within(span);

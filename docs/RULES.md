@@ -93,7 +93,7 @@ An event can match any number of rules.
 | `kind`, `kinds` | one kind, or a list of accepted kinds |
 | `tag`, `tags` | one tag, or a list of accepted tags |
 | `value` | numeric limits |
-| `count`, `span` | required number of events and the time in which it must be reached |
+| `count`, `sum`, `span` | required number of events, required sum of a value, and the time in which they must be reached |
 | `silent` | `allowed` includes entities without the event |
 
 Each entry requires a kind or a tag. If both are given, an event must match
@@ -114,7 +114,7 @@ listed tags.
 
 `span` limits the time between the first and the last event of the count. The
 limit is inclusive. `span` is required
-if the rule has no other entry. Overlapping time spans that reach the count are
+if the rule has no other entry. Overlapping time spans that reach the minimum are
 combined into one result. For example, five restarts at intervals of 5 minutes
 produce one result for `count: { gte: 3 }` and `span: 15m`.
 
@@ -131,6 +131,30 @@ rules:
       - { same: { group: line }, of: [hot] }
     emit: { kind: line_hot, entity: hot }
 ```
+
+### sum
+
+`sum` maps the name of a value to the minimum sum of the matching events. The
+following rule matches if the refunds of a customer reach 1000 within a day:
+
+```yaml
+rules:
+  - id: large-refunds
+    events:
+      - { as: r, kind: refund, sum: { amount: { gte: 1000 } }, span: 1d }
+    relate:
+      - { same: customer, of: [r] }
+    emit: { kind: refund_spike, entity: r, keep: [customer] }
+```
+
+- `sum` selects all matching events in the same way as `count`. If both are given,
+  both minimums must be reached within `span`.
+- Events without the value, and events with a text instead of a number, are
+  excluded.
+- Events with the same `source` and the same number are added once.
+- Negative numbers reduce the sum. The minimum must be positive.
+- Decimal numbers are added without visible rounding errors: 0.7 and 0.1 reach a
+  minimum of 0.8.
 
 ### value
 
@@ -377,7 +401,6 @@ Reading stops at an unknown key or a value of an invalid type.
 
 The following conditions are planned for 0.1:
 
-- the sum of a value
 - the comparison of a value with the other members of a group
 - functions registered in Rust
 

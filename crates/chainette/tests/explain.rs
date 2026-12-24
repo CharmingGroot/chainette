@@ -16,6 +16,12 @@ rules:
     events: [{ as: o, kind: order, count: { gte: 4, distinct: entity }, span: 5m }]
     relate: [{ same: user, of: [o] }]
     emit: { kind: burst, entity: o }
+  - id: refunds
+    events: [{ as: r, kind: refund, count: { gte: 2 }, sum: { load: { gte: 10 } }, span: 5m }]
+    emit: { kind: refunds, entity: r }
+  - id: totals
+    events: [{ as: r, kind: total, sum: { cost: { gte: 5 }, load: { gte: 10 } }, span: 5m }]
+    emit: { kind: totals, entity: r }
   - id: cuts-off
     events:
       - { as: c, kind: down, silent: allowed }
@@ -54,7 +60,7 @@ fn event(line: &str) -> Event {
         match name {
             "tag" => event.with_tag(text),
             "source" => event.with_source(text),
-            "load" => {
+            "load" | "cost" => {
                 event.with_value(name, chainette::Number::new(text.parse().unwrap()).unwrap())
             }
             _ => event.with_value(name, text),
@@ -84,7 +90,7 @@ type SilentCase<'a> = (
 
 #[test]
 fn the_failed_condition_contains_the_reason() {
-    let cases: [Case<'_>; 16] = [
+    let cases: [Case<'_>; 19] = [
         (
             &["o1 0 order s user=u", "p1 4 paid t user=u"],
             "unpaid",
@@ -198,6 +204,36 @@ fn the_failed_condition_contains_the_reason() {
             "the events have the same source",
         ),
         (
+            &[
+                "r1 0 refund a load=4.1",
+                "r2 3 refund a load=0.2",
+                "r3 6 refund a load=5",
+                "r4 9 refund a load=9",
+            ],
+            "refunds",
+            &["r1"],
+            "the sum of `load` of `r` is at least 10 within 5m",
+            "at most 4.3",
+        ),
+        (
+            &[
+                "r1 0 refund a",
+                "r2 3 refund a load=4",
+                "r3 3 refund a load=9",
+            ],
+            "refunds",
+            &["r1"],
+            "the sum of `load` of `r` is at least 10 within 5m",
+            "no event has a number `load`",
+        ),
+        (
+            &["r1 0 total a load=4 cost=6"],
+            "totals",
+            &["r1"],
+            "the sum of `load` of `r` is at least 10 within 5m",
+            "at most 4",
+        ),
+        (
             &[],
             "uses",
             &[],
@@ -280,6 +316,15 @@ fn a_cause_without_an_event_is_explained() {
 
 #[test]
 fn a_match_lists_its_events() {
+    let refunds = ["r1 0 refund a load=9.1", "r2 3 refund a load=0.9"];
+    let explanation = explain(&refunds, |of| of.explain("refunds", &["r2"]).unwrap());
+    let found: Vec<_> = explanation
+        .conditions()
+        .iter()
+        .map(|one| one.found())
+        .collect();
+    assert_eq!(found, [Some("r1, r2"), Some("2 events"), Some("10")]);
+
     let events = ["a1 1 slow w", "b1 0 busy y", "b2 0 busy x"];
     let explanation = explain(&events, |of| of.explain("uses", &["b1"]).unwrap());
     assert!(explanation.is_match());
