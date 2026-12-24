@@ -89,9 +89,16 @@ pub enum RuleProblem {
     /// The minimum count is zero. Use [`Pattern::none`](crate::Pattern::none) for
     /// an absent event.
     ZeroCount(String),
+    /// The minimum of a sum is not a positive number.
+    InvalidSum {
+        /// The pattern with the sum.
+        event: String,
+        /// The name of the value.
+        value: String,
+    },
     /// The time span of a count is not positive.
     EmptySpan(String),
-    /// A count requires a time span because the rule has no other pattern.
+    /// A count or a sum requires a time span because the rule has no other pattern.
     NoSpan(String),
     /// A numeric limit has no bounds, infinite bounds or contradictory bounds.
     ImpossibleLimit {
@@ -159,8 +166,15 @@ impl fmt::Display for RuleProblem {
                 "the minimum time from `{from}` to `{to}` exceeds the maximum"
             ),
             Self::ZeroCount(name) => write!(f, "event `{name}` has a minimum count of zero"),
+            Self::InvalidSum { event, value } => write!(
+                f,
+                "the sum of `{value}` of event `{event}` requires a positive minimum"
+            ),
             Self::EmptySpan(name) => write!(f, "the time span of event `{name}` is not positive"),
-            Self::NoSpan(name) => write!(f, "event `{name}` requires a time span for its count"),
+            Self::NoSpan(name) => write!(
+                f,
+                "event `{name}` requires a time span for its count or sum"
+            ),
             Self::ImpossibleLimit { event, value } => {
                 write!(f, "the limit for `{value}` of event `{event}` is invalid")
             }

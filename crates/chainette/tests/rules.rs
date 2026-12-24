@@ -192,6 +192,12 @@ fn each_invalid_rule_has_a_specific_problem() {
             value: value.into(),
         }]
     };
+    let invalid_sum = || {
+        vec![InvalidSum {
+            event: "a".into(),
+            value: "x".into(),
+        }]
+    };
     let cases = [
         ("valid", pair(a(), b()), vec![]),
         ("empty kind", alone(a().kind("")), vec![EmptyName]),
@@ -275,6 +281,26 @@ fn each_invalid_rule_has_a_specific_problem() {
             "count without a time",
             burst(Count::at_least(2)),
             vec![NoSpan(name("a"))],
+        ),
+        (
+            "sum without a time",
+            burst(Count::at_least(1).sum("x", 5.0)),
+            vec![NoSpan(name("a"))],
+        ),
+        (
+            "sum of an empty name",
+            burst(Count::at_least(1).sum("", 5.0).within(hour)),
+            vec![EmptyName],
+        ),
+        (
+            "sum of zero",
+            burst(Count::at_least(1).sum("x", 0.0).within(hour)),
+            invalid_sum(),
+        ),
+        (
+            "sum that is not a number",
+            burst(Count::at_least(1).sum("x", f64::INFINITY).within(hour)),
+            invalid_sum(),
         ),
         (
             "limit without a bound",

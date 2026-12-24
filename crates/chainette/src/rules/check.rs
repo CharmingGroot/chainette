@@ -108,6 +108,7 @@ fn has_empty_name(rule: &Rule) -> bool {
         names.extend(pattern.limits.iter().map(|limit| limit.value.as_str()));
         if let Quantity::Many(count) = &pattern.quantity {
             fields.extend(&count.distinct);
+            names.extend(count.sums.iter().map(|sum| sum.value.as_str()));
         }
     }
     for relation in &rule.relations {
@@ -153,6 +154,14 @@ fn patterns(rule: &Rule, found: &mut Vec<RuleProblem>) {
         if let Quantity::Many(count) = &pattern.quantity {
             if count.at_least == 0 {
                 found.push(RuleProblem::ZeroCount(name()));
+            }
+            for sum in &count.sums {
+                if !(sum.at_least.is_finite() && sum.at_least > 0.0) {
+                    found.push(RuleProblem::InvalidSum {
+                        event: name(),
+                        value: sum.value.clone(),
+                    });
+                }
             }
             match count.within {
                 Some(span) if span <= TimeSpan::ZERO => {

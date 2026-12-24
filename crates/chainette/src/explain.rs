@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::correlate::Applied;
 use crate::matching::{self, Given, Match, SilentMatch};
+use crate::rules::Sum;
 use crate::{
     Correlator, Count, Errors, Event, EventError, Field, Pattern, Quantity, Relation, Rule,
     TimeLimit, Timestamp,
@@ -156,6 +157,7 @@ enum Step<'a> {
     Time(&'a TimeLimit),
     Relation(&'a Relation),
     Count(&'a Pattern, &'a Count),
+    Sum(&'a Pattern, &'a Count, &'a Sum),
     Absent(&'a Pattern),
     NotExplained,
 }
@@ -268,16 +270,17 @@ impl<'a> Case<'a> {
                 .filter(|relation| !self.is_of_absent(relation))
                 .map(Step::Relation),
         );
-        steps.extend(
-            present
-                .iter()
-                .filter_map(|pattern| match &pattern.quantity {
-                    Quantity::Many(count) if *count != Count::at_least(1) => {
-                        Some(Step::Count(pattern, count))
-                    }
-                    _ => None,
-                }),
-        );
+        for pattern in present {
+            let Quantity::Many(count) = &pattern.quantity else {
+                continue;
+            };
+            let is_one = *count == Count::at_least(1);
+            if count.at_least > 1 || (count.sums.is_empty() && !is_one) {
+                steps.push(Step::Count(pattern, count));
+            }
+            let sums = count.sums.iter();
+            steps.extend(sums.map(|sum| Step::Sum(pattern, count, sum)));
+        }
         steps.extend(absent.into_iter().map(Step::Absent));
         if self.silent.is_some() {
             steps.push(Step::NotExplained);
@@ -412,19 +415,28 @@ impl<'a> Case<'a> {
                 _ => None,
             })
             .collect();
-        let counted = |name: &str| {
-            let mut steps = steps.iter();
-            steps.any(|step| matches!(step, Step::Count(pattern, _) if pattern.name == name))
-        };
         let has = |names: [&String; 2]| names.iter().any(|name| absent.contains(name.as_str()));
         let mut rule = self.rule.clone();
         rule.patterns.retain(|pattern| {
             pattern.quantity != Quantity::None || absent.contains(pattern.name.as_str())
         });
         for pattern in &mut rule.patterns {
-            if matches!(pattern.quantity, Quantity::Many(_)) && !counted(&pattern.name) {
-                pattern.quantity = Quantity::Many(Count::at_least(1));
+            let Quantity::Many(count) = &mut pattern.quantity else {
+                continue;
+            };
+            let mut is_counted = false;
+            let mut sums = Vec::new();
+            for step in steps {
+                match step {
+                    Step::Count(of, _) if of.name == pattern.name => is_counted = true,
+                    Step::Sum(of, _, sum) if of.name == pattern.name => sums.push((*sum).clone()),
+                    _ => {}
+                }
             }
+            if !is_counted && sums.is_empty() {
+                *count = Count::at_least(1);
+            }
+            count.sums = sums;
         }
         rule.times.retain(|limit| {
             has([&limit.from, &limit.to])
@@ -480,12 +492,18 @@ impl<'a> Case<'a> {
                     Some(field) => format!("distinct values ({field})"),
                     None => "events".to_owned(),
                 };
-                let within = count
-                    .within
-                    .map_or_else(String::new, |span| format!(" within {span}"));
-                let at_least = count.at_least;
-                format!("`{}` has at least {at_least} {what}{within}", pattern.name)
+                format!(
+                    "`{}` has at least {} {what}{}",
+                    pattern.name,
+                    count.at_least,
+                    within(count)
+                )
             }
+            Step::Sum(pattern, count, Sum { value, at_least }) => format!(
+                "the sum of `{value}` of `{}` is at least {at_least}{}",
+                pattern.name,
+                within(count)
+            ),
             Step::Absent(pattern) => format!(
                 "no event matches `{}` with its relations and time limits",
                 pattern.name
@@ -526,6 +544,11 @@ impl<'a> Case<'a> {
                     }
                     None => format!("{} events", events.len()),
                 })
+            }
+            Step::Sum(pattern, _, sum) => {
+                let events: Vec<&Event> = self.real(of(&pattern.name)).collect();
+                let total = matching::sums(&events, &sum.value, None, f64::MIN);
+                total.first().map(|&total| rounded(total))
             }
             Step::Selected | Step::Separate | Step::Absent(_) | Step::NotExplained => None,
         }
@@ -588,6 +611,12 @@ impl<'a> Case<'a> {
                 }
                 format!("at most {low}")
             }
+            Step::Sum(pattern, count, sum) => self
+                .largest_sum(pattern, count, sum, steps, assigned)
+                .map_or_else(
+                    || format!("no event has a number `{}`", sum.value),
+                    |sum| format!("at most {}", rounded(sum)),
+                ),
             Step::Absent(pattern) => self.present(pattern, steps, assigned),
             Step::NotExplained => {
                 let (_, entity) = self.silent.unwrap_or((&self.rule.patterns[0], ""));
@@ -599,6 +628,46 @@ impl<'a> Case<'a> {
                 }
             }
         }
+    }
+
+    /// Returns the largest minimum that the sum would reach with the events of
+    /// `assigned`.
+    fn largest_sum(
+        &self,
+        pattern: &Pattern,
+        count: &Count,
+        sum: &Sum,
+        steps: &[Step<'_>],
+        assigned: &[(usize, &str)],
+    ) -> Option<f64> {
+        let mut rule = self.partial(steps);
+        let position = rule
+            .patterns
+            .iter()
+            .position(|of| of.name == pattern.name)?;
+        let mut reached = |at_least: f64| {
+            if let Quantity::Many(count) = &mut rule.patterns[position].quantity {
+                count.sums.last_mut()?.at_least = at_least;
+            }
+            let given = self.given(self.explainer.as_of);
+            let found = matching::first_match(&rule, &given, assigned)?;
+            let events: Vec<&Event> = self.real(&found.events[position]).collect();
+            let sums = matching::sums(&events, &sum.value, count.within, at_least);
+            sums.into_iter().min_by(f64::total_cmp)
+        };
+        let mut low = reached(f64::MIN)?;
+        let mut high = sum.at_least;
+        for _ in 0..64 {
+            let middle = low + (high - low) / 2.0;
+            if !(low < middle && middle < high) {
+                break;
+            }
+            match reached(middle) {
+                Some(sum) => low = sum,
+                None => high = middle,
+            }
+        }
+        Some(low)
     }
 
     fn unselected(&self, wanted: &BTreeSet<usize>) -> String {
@@ -930,6 +999,17 @@ impl fmt::Display for ConditionState {
     }
 }
 
+fn within(count: &Count) -> String {
+    let span = count.within;
+    span.map_or_else(String::new, |span| format!(" within {span}"))
+}
+
+/// Formats the number with 12 significant digits, which omits rounding errors.
+fn rounded(number: f64) -> String {
+    let digits = format!("{number:.11e}");
+    digits.parse().unwrap_or(number).to_string()
+}
+
 /// An error in the request for an explanation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -987,6 +1067,13 @@ mod tests {
                 .time(within(6))
                 .time(TimeLimit::new("c", "w", minutes(3)))
                 .time(TimeLimit::new("w", "no", minutes(3))),
+            Rule::new("large", Outcome::emit("l", "z"))
+                .event(
+                    Pattern::many("z", Count::at_least(1).sum("v", 5.0).within(minutes(3)))
+                        .kind("z")
+                        .kind("y"),
+                )
+                .relate(Relation::same(Field::Entity, ["z"])),
             Rule::new("missing", Outcome::emit("n", "a"))
                 .event(Pattern::one("a").kind("m").kind("w"))
                 .event(Pattern::none("b").kind("y"))
@@ -1023,6 +1110,11 @@ mod tests {
                     let at = Timestamp::from_millis(random(15) as i64 * 60_000);
                     let event =
                         Event::new(format!("e{i}"), kind, ["a", "b", "c", "d"][random(4)], at);
+                    let number = crate::Number::new(random(6) as f64 - 1.0).unwrap();
+                    let event = match random(5) {
+                        0 => event,
+                        _ => event.with_value("v", number),
+                    };
                     match random(4) {
                         0 => event.with_source("one"),
                         _ => event,

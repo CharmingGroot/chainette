@@ -60,7 +60,7 @@ rules:
       - { from: a, to: d, max: 30s }
     cause: a
   - id: note
-    events: [{ as: x, kind: login, count: { gte: 2, distinct: ip }, span: 500ms }]
+    events: [{ as: x, kind: login, count: { gte: 2, distinct: ip }, sum: { bytes: { gte: 0.5 } }, span: 500ms }]
     emit: { kind: spread, entity: x, keep: [account, ip] }
 ",
     )
@@ -105,6 +105,7 @@ rules:
             "x",
             Count::at_least(2)
                 .distinct(Field::value("ip"))
+                .sum("bytes", 0.5)
                 .within(TimeSpan::from_millis(500)),
         )
         .kind("login"),
@@ -169,7 +170,7 @@ fn every_example_in_the_reference_is_accepted() {
             rules += read.rules().len();
         }
     }
-    assert_eq!(rules, 9);
+    assert_eq!(rules, 10);
 }
 
 #[test]
@@ -198,6 +199,7 @@ fn explains_values_of_the_wrong_form() {
         ("span: 5m", "span: 1h30m", "unit"),
         ("count: { gte: 2 }", "count: 2", "{ gte: 2 }"),
         ("count: { gte: 2 }", "count: -1", "negative"),
+        ("count: { gte: 2 }", "sum: { x: { gt: 2 } }", "gte"),
         ("gte: 2", "gte: 2, distinct: group", "{ group: site }"),
         ("kind: first", "kind: first, silent: yes please", "allowed"),
     ] {
@@ -243,6 +245,11 @@ fn rejects_keys_that_contradict_each_other() {
                 rule: rule(),
                 event: "a".into(),
             },
+        ),
+        (
+            "kind: first",
+            "kind: first, count: 0, sum: { x: { gte: 1 } }",
+            both("count: 0", "sum"),
         ),
         ("linked: uses, ", "", FileProblem::RelationForm(rule())),
         (

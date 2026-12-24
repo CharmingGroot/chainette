@@ -189,7 +189,7 @@ pub enum FileProblem {
     NoOutcome(String),
     /// A relation has an invalid combination of keys.
     RelationForm(String),
-    /// An entry has `span` without `count`.
+    /// An entry has `span` without `count` and `sum`.
     SpanWithoutCount {
         /// The rule.
         rule: String,
@@ -226,7 +226,7 @@ impl fmt::Display for FileProblem {
             Self::SpanWithoutCount { rule, event } => {
                 write!(
                     f,
-                    "rule `{rule}`: event `{event}` has `span` without `count`"
+                    "rule `{rule}`: event `{event}` has `span` without `count` or `sum`"
                 )
             }
             Self::EmptyIgnore(field) => {
