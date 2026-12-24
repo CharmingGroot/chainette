@@ -1,0 +1,365 @@
+use chainette::{
+    Count, Event, Field, Limit, Outcome, Pattern, Relation, Rule, RuleProblem, RuleSet, TimeLimit,
+    TimeSpan, Topology,
+};
+
+const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
+
+fn problems(rule: Rule) -> Vec<RuleProblem> {
+    match RuleSet::builder().rule(rule).build() {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors
+            .into_iter()
+            .map(|error| error.problem().clone())
+            .collect(),
+    }
+}
+
+/// `a` causes `b` within ten minutes. Every test changes one part of it.
+fn pair(a: Pattern, b: Pattern) -> Rule {
+    Rule::new("pair", Outcome::cause("a"))
+        .event(a)
+        .event(b)
+        .time(TimeLimit::new("a", "b", TEN_MINUTES))
+}
+
+fn a() -> Pattern {
+    Pattern::one("a").kind("first")
+}
+
+fn b() -> Pattern {
+    Pattern::one("b").kind("second")
+}
+
+fn alone(pattern: Pattern) -> Rule {
+    Rule::new("alone", Outcome::emit("found", "a")).event(pattern)
+}
+
+fn emitting(id: &str, uses: &str, creates: &str) -> Rule {
+    Rule::new(id, Outcome::emit(creates, "a")).event(Pattern::one("a").kind(uses))
+}
+
+#[test]
+fn accepts_rules_of_different_domains() {
+    let rules = RuleSet::builder()
+        .context("batch_start")
+        .rule(
+            Rule::new("silent-device-cuts-off", Outcome::cause("device"))
+                .with_version(3)
+                .event(Pattern::one("device").kind("device_down").or_silent())
+                .event(Pattern::many("lost", Count::at_least(1)).kind("unreachable"))
+                .relate(Relation::cut_off("connected", "device", "lost"))
+                .time(TimeLimit::new("device", "lost", TEN_MINUTES).min(TimeSpan::from_mins(-1))),
+        )
+        .rule(
+            Rule::new(
+                "disk-peak-without-batch",
+                Outcome::emit("unplanned", "peak"),
+            )
+            .event(Pattern::one("peak").kind("disk_peak"))
+            .event(Pattern::none("batch").kind("batch_start"))
+            .relate(Relation::same(Field::Entity, ["batch", "peak"]))
+            .time(TimeLimit::new("batch", "peak", TimeSpan::from_mins(30))),
+        )
+        .rule(
+            Rule::new(
+                "many-login-failures",
+                Outcome::emit("login_burst", "failure").keep("source"),
+            )
+            .event(
+                Pattern::many("failure", Count::at_least(5).within(TimeSpan::from_mins(5)))
+                    .kind("login_failure"),
+            )
+            .relate(Relation::same(Field::value("source"), ["failure"])),
+        )
+        .rule(
+            Rule::new("two-machines-of-a-line", Outcome::emit("line_hot", "hot"))
+                .event(
+                    Pattern::many(
+                        "hot",
+                        Count::at_least(2)
+                            .distinct(Field::Entity)
+                            .within(TEN_MINUTES),
+                    )
+                    .kind("temperature")
+                    .limit(Limit::on("celsius").gte(80.0)),
+                )
+                .relate(Relation::same(Field::Group, ["hot"])),
+        )
+        .build()
+        .unwrap();
+    assert_eq!(rules.rules().len(), 4);
+    assert!(rules.is_context("batch_start") && !rules.is_context("disk_peak"));
+
+    let topology = Topology::builder()
+        .undirected("connected")
+        .origin("noc")
+        .link("switch", "connected", "noc")
+        .member("line-1", "press")
+        .build()
+        .unwrap();
+    assert_eq!(rules.check_topology(&topology), Ok(()));
+}
+
+#[test]
+fn a_rule_comes_after_the_rules_it_builds_on() {
+    let ids = |rules: Vec<Rule>| {
+        let set = rules
+            .into_iter()
+            .fold(RuleSet::builder(), |set, rule| set.rule(rule))
+            .build()
+            .unwrap();
+        set.rules()
+            .iter()
+            .map(|rule| rule.id().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let rules = vec![
+        emitting("a-last", "y", "z"),
+        emitting("b-middle", "x", "y"),
+        emitting("d-first", "raw", "x"),
+        emitting("c-free", "raw", "other"),
+    ];
+    let expected = ["c-free", "d-first", "b-middle", "a-last"];
+    assert_eq!(ids(rules.clone()), expected);
+    assert_eq!(ids(rules.into_iter().rev().collect()), expected);
+}
+
+#[test]
+fn rejects_rules_that_use_each_other() {
+    let errors = RuleSet::builder()
+        .rule(emitting("one", "z", "x"))
+        .rule(emitting("two", "x", "y"))
+        .rule(emitting("three", "y", "z"))
+        .rule(emitting("after", "z", "end"))
+        .build()
+        .unwrap_err();
+    assert_eq!(errors.as_slice()[0].rule(), "one");
+    assert_eq!(errors.as_slice().len(), 1);
+    assert_eq!(
+        *errors.as_slice()[0].problem(),
+        RuleProblem::Cycle(vec!["one".into(), "three".into(), "two".into()])
+    );
+    assert!(
+        errors
+            .to_string()
+            .ends_with("`one` uses `three` uses `two` uses `one`")
+    );
+
+    assert_eq!(
+        problems(emitting("self", "x", "x")),
+        [RuleProblem::Cycle(vec!["self".into()])]
+    );
+}
+
+#[test]
+fn rejects_a_repeated_id() {
+    let errors = RuleSet::builder()
+        .rule(emitting("same", "x", "y"))
+        .rule(emitting("same", "p", "q"))
+        .build()
+        .unwrap_err();
+    assert_eq!(errors.as_slice().len(), 1);
+    assert_eq!(*errors.as_slice()[0].problem(), RuleProblem::DuplicateId);
+}
+
+#[test]
+fn reports_the_errors_of_every_rule() {
+    let errors = RuleSet::builder()
+        .rule(alone(Pattern::one("a")))
+        .rule(pair(a(), b()).relate(Relation::linked("uses", "a", "c")))
+        .build()
+        .unwrap_err();
+    let rules: Vec<&str> = errors.as_slice().iter().map(|e| e.rule()).collect();
+    assert_eq!(rules, ["alone", "pair"]);
+    assert_eq!(
+        errors.to_string(),
+        "rule `alone`: event `a` has neither a kind nor a tag\n\
+         rule `pair`: no event is named `c`"
+    );
+}
+
+#[test]
+fn rejects_each_mistake_with_its_own_problem() {
+    use RuleProblem::*;
+    let name = |name: &str| name.to_owned();
+    let hour = TimeSpan::from_hours(1);
+    let burst = |count: Count| alone(Pattern::many("a", count).kind("first"));
+    let limited = |limit: Limit| alone(a().limit(limit));
+    let impossible = |value: &str| {
+        vec![ImpossibleLimit {
+            event: "a".into(),
+            value: value.into(),
+        }]
+    };
+    let cases = [
+        ("valid", pair(a(), b()), vec![]),
+        ("empty kind", alone(a().kind("")), vec![EmptyName]),
+        (
+            "empty value name",
+            pair(a(), b()).relate(Relation::same(Field::value(" "), ["a", "b"])),
+            vec![EmptyName],
+        ),
+        (
+            "only an absent event",
+            alone(Pattern::none("a").kind("first")),
+            vec![NoEvent, AbsentEntity(name("a"))],
+        ),
+        (
+            "name used twice",
+            pair(a(), b()).event(b()),
+            vec![DuplicateEvent(name("b"))],
+        ),
+        (
+            "unknown event in a time limit",
+            pair(a(), b()).time(TimeLimit::new("a", "x", hour)),
+            vec![UnknownEvent(name("x"))],
+        ),
+        (
+            "event linked to itself",
+            pair(a(), b()).relate(Relation::linked("uses", "a", "a")),
+            vec![SameEvent(name("a"))],
+        ),
+        (
+            "relation without events",
+            pair(a(), b()).relate(Relation::same(Field::Entity, [""; 0])),
+            vec![EmptyRelation],
+        ),
+        (
+            "several events compared with an absent one",
+            pair(a(), Pattern::many("b", Count::at_least(2)).kind("second"))
+                .event(Pattern::none("c").kind("third"))
+                .time(TimeLimit::new("a", "c", hour))
+                .relate(Relation::same(Field::Entity, ["b", "c"])),
+            vec![NoSingleEvent(name("b"))],
+        ),
+        (
+            "no link allowed",
+            pair(a(), b()).relate(Relation::linked_within("uses", "a", "b", 0)),
+            vec![ZeroHops(name("uses"))],
+        ),
+        (
+            "event without a time limit",
+            pair(a(), b()).event(Pattern::none("c").kind("third")),
+            vec![NoTimeLimit(name("c"))],
+        ),
+        (
+            "events connected only through an absent one",
+            Rule::new("gap", Outcome::cause("a"))
+                .event(a())
+                .event(b())
+                .event(Pattern::none("c").kind("third"))
+                .time(TimeLimit::new("a", "c", hour))
+                .time(TimeLimit::new("b", "c", hour)),
+            vec![NoTimeLimit(name("b"))],
+        ),
+        (
+            "minimum above maximum",
+            pair(a(), b()).time(TimeLimit::new("a", "b", TEN_MINUTES).min(hour)),
+            vec![ReversedTime {
+                from: name("a"),
+                to: name("b"),
+            }],
+        ),
+        (
+            "count of zero",
+            burst(Count::at_least(0).within(hour)),
+            vec![ZeroCount(name("a"))],
+        ),
+        (
+            "count in no time",
+            burst(Count::at_least(2).within(TimeSpan::ZERO)),
+            vec![EmptySpan(name("a"))],
+        ),
+        (
+            "count without a time",
+            burst(Count::at_least(2)),
+            vec![NoSpan(name("a"))],
+        ),
+        (
+            "limit without a bound",
+            limited(Limit::on("x")),
+            impossible("x"),
+        ),
+        (
+            "limit that is not a number",
+            limited(Limit::on("x").gt(f64::NAN)),
+            impossible("x"),
+        ),
+        (
+            "limit no number meets",
+            limited(Limit::on("x").gt(5.0).lte(5.0)),
+            impossible("x"),
+        ),
+        (
+            "limit one number meets",
+            limited(Limit::on("x").gte(5.0).lte(5.0)),
+            vec![],
+        ),
+        (
+            "several causes",
+            pair(Pattern::many("a", Count::at_least(2)).kind("first"), b()),
+            vec![CauseNotSingle(name("a"))],
+        ),
+        (
+            "cause of an absence",
+            pair(a(), Pattern::none("b").kind("second")),
+            vec![NoEffect(name("a"))],
+        ),
+        (
+            "silent event that is not the cause",
+            pair(a(), b().or_silent()).relate(Relation::linked("uses", "a", "b")),
+            vec![SilentNotCause(name("b"))],
+        ),
+        (
+            "silent event with a limit",
+            pair(a().or_silent().limit(Limit::on("x").gt(1.0)), b())
+                .relate(Relation::linked("uses", "a", "b")),
+            vec![SilentKind(name("a"))],
+        ),
+        (
+            "silent event without a link",
+            pair(a().or_silent(), b()).relate(Relation::same(Field::Entity, ["a", "b"])),
+            vec![SilentWithoutLink(name("a"))],
+        ),
+    ];
+    for (case, rule, expected) in cases {
+        assert_eq!(problems(rule), expected, "{case}");
+    }
+}
+
+#[test]
+fn finds_what_the_topology_lacks() {
+    let rules = RuleSet::builder()
+        .rule(
+            pair(a(), b())
+                .relate(Relation::linked("usess", "a", "b"))
+                .relate(Relation::cut_off("uses", "a", "b"))
+                .relate(Relation::same(Field::Group, ["a", "b"])),
+        )
+        .build()
+        .unwrap();
+    let topology = Topology::builder()
+        .link("web", "uses", "db")
+        .origin("db")
+        .build()
+        .unwrap();
+    let errors = rules.check_topology(&topology).unwrap_err();
+    let found: Vec<&RuleProblem> = errors.as_slice().iter().map(|e| e.problem()).collect();
+    assert_eq!(
+        found,
+        [
+            &RuleProblem::UnknownLinkKind("usess".into()),
+            &RuleProblem::NoPaths("uses".into()),
+            &RuleProblem::NoGroups,
+        ]
+    );
+}
+
+#[test]
+fn shared_types_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Event>();
+    assert_send_sync::<RuleSet>();
+    assert_send_sync::<Topology>();
+}
