@@ -11,7 +11,7 @@ user. The library contains no names from a specific domain.
 | Events | selection of events | `kind`, `kinds`, `tag`, `tags` |
 | Relation | relation between events | `same` (entity, group kind or value), `linked`, `cut_off` |
 | Time | order and time limits | `from`, `to`, `min`, `max` |
-| Comparison | number of events and numeric limits | `count`, `sum`, `value`, `span` |
+| Comparison | number of events, numeric limits and comparison with a group | `count`, `sum`, `value`, `peers`, `span` |
 | Result | created event or causal link | `emit` or `cause` |
 
 `count: 0` requires the absence of an event. `silent: allowed` accepts a cause
@@ -116,7 +116,8 @@ A module depends only on modules in the rows above.
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
 | `report` | incidents, findings, pending rules, unexplained events |
-| `matching` | selection of events that satisfy a rule |
+| `select` | selection of events by kind, tag and value |
+| `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
 | `impact` | lost, reroutable and dependent entities |
 | `correlate` | application of the rules and creation of the report |

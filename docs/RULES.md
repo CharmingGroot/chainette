@@ -92,7 +92,7 @@ An event can match any number of rules.
 | `as` | name of the entry within the rule, required |
 | `kind`, `kinds` | one kind, or a list of accepted kinds |
 | `tag`, `tags` | one tag, or a list of accepted tags |
-| `value` | numeric limits |
+| `value` | numeric limits, and the comparison with the other members of a group |
 | `count`, `sum`, `span` | required number of events, required sum of a value, and the time in which they must be reached |
 | `silent` | `allowed` includes entities without the event |
 
@@ -169,6 +169,43 @@ rules:
       - { as: t, kind: temperature, value: { celsius: { gt: -10, lt: 60 } } }
     emit: { kind: storage_warm, entity: t }
 ```
+
+`peers` compares the value with the median of the other members of a group. The
+following rule matches if a machine vibrates at least twice as much as the other
+machines of its line:
+
+```yaml
+rules:
+  - id: vibration-stands-out
+    events:
+      - as: v
+        kind: vibration
+        value:
+          mm_per_s:
+            gte: 2
+            peers: { group: line, ratio: { gte: 2 }, count: { gte: 3 }, within: 1m }
+    emit: { kind: vibration_outlier, entity: v }
+```
+
+| Key | Description |
+|---|---|
+| `group` | group kind in the topology |
+| `ratio` | limits for the value divided by the median: `gt`, `gte`, `lt` and `lte`, each positive |
+| `count` | minimum number of other members with a value |
+| `within` | maximum time between the event and the values of the other members, before or after the event |
+
+- All keys are required. The other limits of the value are optional.
+- Each member is represented by its value closest in time to the event. If two
+  values are equally close, the earlier one is used.
+- Only events of the same kind are compared. If the entry lists tags, the events
+  of the other members also require one of these tags.
+- If the entity belongs to several groups of this kind, the members of all these
+  groups are included.
+- The comparison is decided when `within` has passed after the event, because a
+  closer value can occur until then. An event created by the rule has this time or
+  a later one.
+- If the median is 0, a positive value exceeds every ratio. If the median is
+  negative, the event does not match.
 
 ### silent
 
@@ -273,8 +310,8 @@ between several causes.
 | `keep` | names of the values to copy |
 
 - The time of the created event is the time at which all conditions were
-  satisfied: the time of the latest event, or the end of the time limit for an
-  absent event.
+  satisfied: the time of the latest event, the end of the time limit for an
+  absent event, or the end of `within` for a comparison with `peers`.
 - Values in `keep` are copied from the event that provides the entity. If this
   event does not have the value, the latest event with the value is used.
 - The created event has no tags.
@@ -401,7 +438,6 @@ Reading stops at an unknown key or a value of an invalid type.
 
 The following conditions are planned:
 
-- the comparison of a value with the other members of a group
 - functions registered in Rust
 
 The following conditions are not supported:

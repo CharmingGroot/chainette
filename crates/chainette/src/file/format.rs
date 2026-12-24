@@ -8,8 +8,8 @@ use serde_saphyr::Spanned;
 
 use super::FileProblem;
 use crate::{
-    Count, Field, Limit, Number, Outcome, Pattern, Relation, Rule, RuleSetBuilder, TimeLimit,
-    TimeSpan, Topology, TopologyBuilder, TopologyError, Value,
+    Count, Field, Limit, Number, Outcome, Pattern, Peers, Relation, Rule, RuleSetBuilder,
+    TimeLimit, TimeSpan, Topology, TopologyBuilder, TopologyError, Value,
 };
 
 #[derive(Deserialize)]
@@ -77,12 +77,38 @@ struct EventEntry {
     tag: Option<String>,
     tags: Option<Vec<String>>,
     #[serde(default)]
-    value: BTreeMap<String, Bounds>,
+    value: BTreeMap<String, LimitEntry>,
     count: Option<CountEntry>,
     #[serde(default)]
     sum: BTreeMap<String, Minimum>,
     span: Option<Span>,
     silent: Option<Silent>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitEntry {
+    gt: Option<f64>,
+    gte: Option<f64>,
+    lt: Option<f64>,
+    lte: Option<f64>,
+    peers: Option<PeersEntry>,
+}
+
+/// `{ group: line, ratio: { gte: 2 }, count: { gte: 3 }, within: 1m }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeersEntry {
+    group: String,
+    ratio: Bounds,
+    count: Members,
+    within: Span,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Members {
+    gte: u32,
 }
 
 #[derive(Deserialize)]
@@ -243,8 +269,8 @@ impl EventEntry {
         for tag in self.tag.into_iter().chain(self.tags.unwrap_or_default()) {
             pattern = pattern.tag(tag);
         }
-        for (value, bounds) in self.value {
-            pattern = pattern.limit(bounds.into_limit(value, rule, found));
+        for (value, limit) in self.value {
+            pattern = pattern.limit(limit.into_limit(value, rule, found));
         }
         match self.silent {
             Some(Silent::Allowed) => pattern.or_silent(),
@@ -253,19 +279,45 @@ impl EventEntry {
     }
 }
 
-impl Bounds {
+impl LimitEntry {
     fn into_limit(self, value: String, rule: &str, found: &mut Vec<FileProblem>) -> Limit {
-        let mut limit = Limit::on(value);
+        let Self {
+            gt,
+            gte,
+            lt,
+            lte,
+            peers,
+        } = self;
+        let bounds = Bounds { gt, gte, lt, lte };
+        let to = [Limit::gt, Limit::gte, Limit::lt, Limit::lte];
+        let limit = bounds.add_to(Limit::on(value), to, rule, found);
+        let Some(peers) = peers else { return limit };
+        let Span(within) = peers.within;
+        let to = [Peers::gt, Peers::gte, Peers::lt, Peers::lte];
+        let of = Peers::new(peers.group, peers.count.gte, within);
+        limit.peers(peers.ratio.add_to(of, to, rule, found))
+    }
+}
+
+impl Bounds {
+    /// Applies the functions for `gt`, `gte`, `lt` and `lte`.
+    fn add_to<T>(
+        self,
+        mut limit: T,
+        [gt, gte, lt, lte]: [fn(T, f64) -> T; 4],
+        rule: &str,
+        found: &mut Vec<FileProblem>,
+    ) -> T {
         match (self.gt, self.gte) {
             (Some(_), Some(_)) => found.push(both(rule, "gt", "gte")),
-            (Some(bound), None) => limit = limit.gt(bound),
-            (None, Some(bound)) => limit = limit.gte(bound),
+            (Some(bound), None) => limit = gt(limit, bound),
+            (None, Some(bound)) => limit = gte(limit, bound),
             (None, None) => {}
         }
         match (self.lt, self.lte) {
             (Some(_), Some(_)) => found.push(both(rule, "lt", "lte")),
-            (Some(bound), None) => limit = limit.lt(bound),
-            (None, Some(bound)) => limit = limit.lte(bound),
+            (Some(bound), None) => limit = lt(limit, bound),
+            (None, Some(bound)) => limit = lte(limit, bound),
             (None, None) => {}
         }
         limit
