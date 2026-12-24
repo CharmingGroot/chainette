@@ -2,6 +2,8 @@
 ignore:
   - { same: customer, values: [guest] }
 
+context: [paid, shipped, refund]
+
 rules:
   - id: paid-not-shipped
     events:

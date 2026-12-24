@@ -1,4 +1,11 @@
 as_of: 2026-01-05T13:00:00Z
+incidents:
+  - causes:
+      - { id: "disk-peak-without-batch#1", events: [s1, s2] }
+    events: [s1, s2]
+    links:
+      - ["disk-peak-without-batch#1", s1, users-slowed-by-disk-load]
+      - ["disk-peak-without-batch#1", s2, users-slowed-by-disk-load]
 created:
   - rule: disk-peak-without-batch
     event: { kind: unplanned_disk_load, entity: db-1, at: 2026-01-05T09:00:00Z }
@@ -7,6 +14,4 @@ created:
   - rule: repeated-restarts
     event: { kind: restart_loop, entity: web-3, at: 2026-01-05T10:20:00Z }
     from: { r: [x1, x2, x3, x4, x5] }
-  - rule: users-slowed-by-disk-load
-    event: { kind: database_slows_users, entity: db-1, at: 2026-01-05T09:04:00Z }
-    from: { load: ["disk-peak-without-batch#1"], slow: [s1, s2] }
+unexplained: [k1, s3, s4, x7, x6]

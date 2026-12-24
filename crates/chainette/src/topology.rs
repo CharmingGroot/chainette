@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 
@@ -101,6 +101,76 @@ impl Topology {
         self.links
             .get(kind)
             .is_some_and(|links| self.origins.iter().any(|&origin| !links[origin].is_empty()))
+    }
+
+    pub(crate) fn is_origin(&self, entity: &str) -> bool {
+        self.index(entity)
+            .is_some_and(|entity| self.origins.contains(&entity))
+    }
+
+    /// Returns entities with a path of at most `hops` links to one of `targets`.
+    /// The result can contain targets without such a path.
+    pub(crate) fn linked_to(
+        &self,
+        targets: &BTreeSet<&str>,
+        kind: &str,
+        hops: u32,
+    ) -> BTreeSet<&str> {
+        let Some(links) = self.links.get(kind) else {
+            return BTreeSet::new();
+        };
+        let mut reversed = vec![Vec::new(); links.len()];
+        for (from, of_entity) in links.iter().enumerate() {
+            for &to in of_entity {
+                reversed[to].push(from);
+            }
+        }
+        let mut found = BTreeSet::new();
+        let mut frontier: Vec<usize> = targets.iter().filter_map(|name| self.index(name)).collect();
+        for _ in 0..hops {
+            frontier = frontier
+                .iter()
+                .flat_map(|&to| &reversed[to])
+                .copied()
+                .filter(|&from| found.insert(from))
+                .collect();
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        found.into_iter().map(|i| self.names[i].as_str()).collect()
+    }
+
+    /// Returns the entities on one path from an origin to each of `targets`. The
+    /// result contains every entity that can cut off a target.
+    pub(crate) fn on_paths_to(&self, targets: &BTreeSet<&str>, kind: &str) -> BTreeSet<&str> {
+        let Some(links) = self.links.get(kind) else {
+            return BTreeSet::new();
+        };
+        let mut previous: Vec<Option<usize>> = vec![None; self.names.len()];
+        let mut waiting: VecDeque<usize> = self.origins.iter().copied().collect();
+        for &origin in &self.origins {
+            previous[origin] = Some(origin);
+        }
+        while let Some(from) = waiting.pop_front() {
+            for &to in &links[from] {
+                if previous[to].is_none() {
+                    previous[to] = Some(from);
+                    waiting.push_back(to);
+                }
+            }
+        }
+        let mut found = BTreeSet::new();
+        for target in targets.iter().filter_map(|name| self.index(name)) {
+            let mut at = target;
+            while let Some(before) = previous[at] {
+                if !found.insert(at) || before == at {
+                    break;
+                }
+                at = before;
+            }
+        }
+        found.into_iter().map(|i| self.names[i].as_str()).collect()
     }
 
     fn reached(&self, links: &[Vec<usize>], failed: Option<usize>) -> Vec<bool> {

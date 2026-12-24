@@ -304,10 +304,14 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
         if pattern.kinds.len() != 1 || !pattern.tags.is_empty() || !pattern.limits.is_empty() {
             found.push(RuleProblem::SilentKind(name.clone()));
         }
+        let occurs = |other: &str| {
+            rule.pattern(other)
+                .is_some_and(|other| other.quantity != Quantity::None)
+        };
         let has_link = rule.relations.iter().any(|relation| match relation {
             Relation::Same { .. } => false,
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
-                from == name || to == name
+                (from == name && occurs(to)) || (to == name && occurs(from))
             }
         });
         if !has_link {

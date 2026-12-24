@@ -4,3 +4,8 @@
 {"id": "p2", "at": "2026-01-05T14:00:20Z", "kind": "port_down", "entity": "switch-c/p1"}
 {"id": "u2", "at": "2026-01-05T14:01:00Z", "kind": "unreachable", "entity": "ap-1"}
 {"id": "u3", "at": "2026-01-05T14:02:00Z", "kind": "unreachable", "entity": "switch-d"}
+{"id": "p3", "at": "2026-01-05T14:30:00Z", "kind": "port_down", "entity": "switch-a/p4"}
+{"id": "v1", "at": "2026-01-05T16:00:00Z", "kind": "neighbor_lost", "entity": "switch-d"}
+{"id": "v2", "at": "2026-01-05T16:00:30Z", "kind": "unreachable", "entity": "switch-c"}
+{"id": "v3", "at": "2026-01-05T16:00:40Z", "kind": "unreachable", "entity": "ap-1"}
+{"id": "w1", "at": "2026-01-05T18:00:00Z", "kind": "unreachable", "entity": "ap-1"}

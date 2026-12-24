@@ -1,3 +1,5 @@
+context: [temperature, tool_change]
+
 rules:
   - id: line-overheats
     events:
@@ -22,7 +24,7 @@ rules:
     time:
       - { from: hot, to: defects, max: 30m }
       - { from: change, to: hot, max: 1h }
-    emit: { kind: heat_defects, entity: hot }
+    cause: hot
 
   - id: supply-loss-overheats
     events:
@@ -35,4 +37,4 @@ rules:
       - { linked: supplies, from: low, to: hot }
     time:
       - { from: low, to: hot, max: 15m }
-    emit: { kind: cooling_lost, entity: low }
+    cause: low
