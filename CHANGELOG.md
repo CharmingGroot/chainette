@@ -1,0 +1,34 @@
+# Changelog
+
+All crates of the workspace share one version. Each release lists its changes
+per crate, with the issue or pull request that contains the details.
+
+## Compatibility
+
+chainette is at version 0.x.
+
+- A minor release (0.1 to 0.2) may change the public Rust API, the format of rule
+  files, topology files and event files, and the output of the `chainette`
+  command. Each such change is listed under "Changed" or "Removed".
+- A patch release (0.1.0 to 0.1.1) changes none of them. It fixes defects and
+  updates dependencies.
+- The minimum supported Rust version, 1.89, is raised only in a minor release.
+
+## Unreleased
+
+### Added
+
+- `chainette`: `Correlator` applies rules to events and returns a report. Rules
+  create events with `emit` (#13), or link a cause to its effects with `cause`.
+  Linked events form incidents with ranked causes, which can be entities without
+  an event (#14).
+- `chainette`: `Explainer` reports the first failed condition of a rule for given
+  events (#15).
+- `chainette-cli`: new crate with the command `chainette`, which provides `check`,
+  `run`, `test` and `explain` (#15).
+
+## 0.0.1 (2026-12-25)
+
+Registers the crate name `chainette`. The version validates rules and topologies
+(#1) and reads them from YAML with the feature `yaml` (#2), but does not apply
+rules to events.
