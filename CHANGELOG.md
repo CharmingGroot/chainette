@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.1.0 (2026-12-25)
+
 ### Added
 
 - `chainette`: `Correlator` applies rules to events and returns a report. Rules
@@ -24,8 +26,13 @@ chainette is at version 0.x.
   an event (#14).
 - `chainette`: `Explainer` reports the first failed condition of a rule for given
   events (#15).
+- `chainette`: `sum` requires the sum of a value within a time span (#16).
 - `chainette-cli`: new crate with the command `chainette`, which provides `check`,
   `run`, `test` and `explain` (#15).
+
+### Changed
+
+- `chainette`: `Count` and `Quantity` no longer implement `Eq` (#16).
 
 ## 0.0.1 (2026-12-25)
 

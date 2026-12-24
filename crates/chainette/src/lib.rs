@@ -14,6 +14,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(all(doctest, feature = "yaml"))]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
+
 mod causes;
 mod correlate;
 mod errors;

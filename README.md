@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="128" height="128" alt="">
+<img src="https://raw.githubusercontent.com/CharmingGroot/chainette/main/docs/images/icon.png" width="128" height="128" alt="">
 
 # chainette
 
@@ -26,18 +26,56 @@ output. chainette does not use language models or trained models.
 
 ## Status
 
-In development. The library and the command line apply rules and return incidents,
-causes and findings, as shown in the [examples](examples). Version 0.0.1 was
-published to register the crate name and does not contain these functions.
+Version 0.x. The library and the command line apply rules and return incidents,
+causes and findings, as shown in the [examples](https://github.com/CharmingGroot/chainette/tree/main/examples). A minor release may
+change the public API and the file formats. Each change is listed in the
+[changelog](https://github.com/CharmingGroot/chainette/blob/main/CHANGELOG.md).
 
-- [docs/RULES.md](docs/RULES.md): reference for rule and topology files
-- [docs/CLI.md](docs/CLI.md): reference for the command line and the event files
-- [docs/PLAN.md](docs/PLAN.md): scope and steps to version 0.1
+- [docs/RULES.md](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md): reference for rule and topology files
+- [docs/CLI.md](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md): reference for the command line and the event files
+- [docs/PLAN.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PLAN.md): scope and next steps
+
+## Library
+
+```sh
+cargo add chainette --features yaml
+```
+
+```rust
+use chainette::{Correlator, Event, RuleSet, Timestamp, Topology};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rules = RuleSet::from_yaml(
+        "
+rules:
+  - id: overload-slows-users
+    events:
+      - { as: overload, kind: cpu_high }
+      - { as: slow, kind: slow_response, count: { gte: 1 } }
+    relate: [{ linked: uses, from: slow, to: overload }]
+    time: [{ from: overload, to: slow, max: 10m }]
+    cause: overload
+",
+    )?;
+    let topology = Topology::from_yaml("links: [[web, uses, db]]")?;
+    let events = [
+        Event::new("e1", "cpu_high", "db", "2026-01-05T10:00:00Z".parse()?),
+        Event::new("e2", "slow_response", "web", "2026-01-05T10:03:00Z".parse()?),
+    ];
+    let as_of: Timestamp = "2026-01-05T11:00:00Z".parse()?;
+    let report = Correlator::new(rules, topology)?.run(events, as_of)?;
+    assert_eq!(report.incidents()[0].causes()[0].id(), "e1");
+    Ok(())
+}
+```
+
+The feature `yaml` reads rules and topologies from YAML. Without it, the library
+has no dependencies, and rules are created with `Rule::new`.
 
 ## Command line
 
 ```sh
-cargo install --git https://github.com/CharmingGroot/chainette chainette-cli
+cargo install chainette-cli
 ```
 
 The following command applies the rules of an example to its events:
@@ -68,4 +106,4 @@ incident 1: u1, u2
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](https://github.com/CharmingGroot/chainette/blob/main/LICENSE)
