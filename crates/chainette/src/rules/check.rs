@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use super::{Field, Limit, Outcome, Pattern, Quantity, Relation, Rule, RuleError, RuleProblem};
+use super::{
+    Count, Field, Limit, Outcome, Pattern, Quantity, Relation, Rule, RuleError, RuleProblem,
+};
 use crate::{TimeSpan, Topology};
 
 pub(super) fn rule(rule: &Rule) -> Vec<RuleError> {
@@ -20,11 +22,7 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
     let mut found = Vec::new();
     for relation in &rule.relations {
         match relation {
-            Relation::Same { field, .. } => {
-                if *field == Field::Group && !topology.has_groups() {
-                    found.push(RuleProblem::NoGroups);
-                }
-            }
+            Relation::Same { field, .. } => group_kind(field, topology, &mut found),
             Relation::Linked { kind, .. } | Relation::CutOff { kind, .. }
                 if !topology.has_link_kind(kind) =>
             {
@@ -38,13 +36,24 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
             }
         }
     }
-    let counts_groups = rule.patterns.iter().any(|pattern| {
-        matches!(&pattern.quantity, Quantity::Many(count) if count.distinct == Some(Field::Group))
-    });
-    if counts_groups && !topology.has_groups() {
-        found.push(RuleProblem::NoGroups);
+    for pattern in &rule.patterns {
+        if let Quantity::Many(Count {
+            distinct: Some(field),
+            ..
+        }) = &pattern.quantity
+        {
+            group_kind(field, topology, &mut found);
+        }
     }
     errors(rule, found)
+}
+
+fn group_kind(field: &Field, topology: &Topology, found: &mut Vec<RuleProblem>) {
+    if let Field::Group(kind) = field
+        && !topology.has_group_kind(kind)
+    {
+        found.push(RuleProblem::UnknownGroupKind(kind.clone()));
+    }
 }
 
 fn errors(rule: &Rule, found: Vec<RuleProblem>) -> Vec<RuleError> {
@@ -85,8 +94,8 @@ fn has_empty_name(rule: &Rule) -> bool {
         names.extend(keep.iter().map(String::as_str));
     }
     names.extend(fields.into_iter().filter_map(|field| match field {
-        Field::Value(name) => Some(name.as_str()),
-        _ => None,
+        Field::Group(name) | Field::Value(name) => Some(name.as_str()),
+        Field::Entity | Field::Kind | Field::Tag => None,
     }));
     names.iter().any(|name| name.trim().is_empty())
 }

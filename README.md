@@ -27,8 +27,9 @@ model or trained model is involved.
 
 ## Status
 
-In development. There is no release, and the API is not defined yet. The
-planned scope is in [docs/PLAN.md](docs/PLAN.md).
+In development. There is no release. Rule and topology files can be read and
+checked; events are not matched yet. The file format is described in
+[docs/RULES.md](docs/RULES.md), the planned scope in [docs/PLAN.md](docs/PLAN.md).
 
 ## Out of scope
 

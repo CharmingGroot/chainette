@@ -1,0 +1,497 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, Error, MapAccess, Visitor};
+use serde_saphyr::Spanned;
+
+use super::FileProblem;
+use crate::{
+    Count, Field, Limit, Outcome, Pattern, Relation, Rule, TimeLimit, TimeSpan, Topology,
+    TopologyBuilder, TopologyError,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RulesFile {
+    #[serde(default)]
+    pub(super) context: Vec<String>,
+    pub(super) rules: Vec<Spanned<RuleEntry>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RuleEntry {
+    pub(super) id: String,
+    version: Option<u32>,
+    events: Vec<EventEntry>,
+    #[serde(default)]
+    relate: Vec<RelationEntry>,
+    #[serde(default)]
+    time: Vec<TimeEntry>,
+    cause: Option<String>,
+    emit: Option<EmitEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventEntry {
+    #[serde(rename = "as")]
+    name: String,
+    kind: Option<String>,
+    kinds: Option<Vec<String>>,
+    tag: Option<String>,
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    value: BTreeMap<String, Bounds>,
+    count: Option<CountEntry>,
+    span: Option<Span>,
+    silent: Option<Silent>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bounds {
+    gt: Option<f64>,
+    gte: Option<f64>,
+    lt: Option<f64>,
+    lte: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Silent {
+    Allowed,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelationEntry {
+    same: Option<FieldEntry>,
+    of: Option<Vec<String>>,
+    linked: Option<String>,
+    hops: Option<u32>,
+    cut_off: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimeEntry {
+    from: String,
+    to: String,
+    min: Option<Span>,
+    max: Span,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmitEntry {
+    kind: String,
+    entity: String,
+    #[serde(default)]
+    keep: Vec<String>,
+}
+
+impl RuleEntry {
+    pub(super) fn into_rule(self) -> Result<Rule, Vec<FileProblem>> {
+        let id = &self.id;
+        let mut found = Vec::new();
+        let outcome = match (self.cause, self.emit) {
+            (Some(cause), None) => Some(Outcome::cause(cause)),
+            (None, Some(emit)) => Some(
+                emit.keep
+                    .into_iter()
+                    .fold(Outcome::emit(emit.kind, emit.entity), Outcome::keep),
+            ),
+            (Some(_), Some(_)) => {
+                found.push(both(id, "cause", "emit"));
+                None
+            }
+            (None, None) => {
+                found.push(FileProblem::NoOutcome(id.clone()));
+                None
+            }
+        };
+        let patterns: Vec<Pattern> = self
+            .events
+            .into_iter()
+            .map(|event| event.into_pattern(id, &mut found))
+            .collect();
+        let relations: Vec<Relation> = self
+            .relate
+            .into_iter()
+            .filter_map(|relation| {
+                let relation = relation.into_relation();
+                if relation.is_none() {
+                    found.push(FileProblem::RelationForm(id.clone()));
+                }
+                relation
+            })
+            .collect();
+        let Some(outcome) = outcome.filter(|_| found.is_empty()) else {
+            return Err(found);
+        };
+        let mut rule = Rule::new(self.id, outcome);
+        if let Some(version) = self.version {
+            rule = rule.with_version(version);
+        }
+        rule = patterns.into_iter().fold(rule, Rule::event);
+        rule = relations.into_iter().fold(rule, Rule::relate);
+        for time in self.time {
+            let mut limit = TimeLimit::new(time.from, time.to, time.max.0);
+            if let Some(Span(min)) = time.min {
+                limit = limit.min(min);
+            }
+            rule = rule.time(limit);
+        }
+        Ok(rule)
+    }
+}
+
+impl EventEntry {
+    fn into_pattern(self, rule: &str, found: &mut Vec<FileProblem>) -> Pattern {
+        if self.kind.is_some() && self.kinds.is_some() {
+            found.push(both(rule, "kind", "kinds"));
+        }
+        if self.tag.is_some() && self.tags.is_some() {
+            found.push(both(rule, "tag", "tags"));
+        }
+        if self.span.is_some() && !matches!(self.count, Some(CountEntry::AtLeast(_))) {
+            found.push(FileProblem::SpanWithoutCount {
+                rule: rule.to_owned(),
+                event: self.name.clone(),
+            });
+        }
+        let mut pattern = match self.count {
+            None => Pattern::one(self.name),
+            Some(CountEntry::Absent) => Pattern::none(self.name),
+            Some(CountEntry::AtLeast(entry)) => {
+                let mut count = Count::at_least(entry.gte);
+                if let Some(FieldEntry(field)) = entry.distinct {
+                    count = count.distinct(field);
+                }
+                if let Some(Span(span)) = self.span {
+                    count = count.within(span);
+                }
+                Pattern::many(self.name, count)
+            }
+        };
+        for kind in self.kind.into_iter().chain(self.kinds.unwrap_or_default()) {
+            pattern = pattern.kind(kind);
+        }
+        for tag in self.tag.into_iter().chain(self.tags.unwrap_or_default()) {
+            pattern = pattern.tag(tag);
+        }
+        for (value, bounds) in self.value {
+            pattern = pattern.limit(bounds.into_limit(value, rule, found));
+        }
+        match self.silent {
+            Some(Silent::Allowed) => pattern.or_silent(),
+            None => pattern,
+        }
+    }
+}
+
+impl Bounds {
+    fn into_limit(self, value: String, rule: &str, found: &mut Vec<FileProblem>) -> Limit {
+        let mut limit = Limit::on(value);
+        match (self.gt, self.gte) {
+            (Some(_), Some(_)) => found.push(both(rule, "gt", "gte")),
+            (Some(bound), None) => limit = limit.gt(bound),
+            (None, Some(bound)) => limit = limit.gte(bound),
+            (None, None) => {}
+        }
+        match (self.lt, self.lte) {
+            (Some(_), Some(_)) => found.push(both(rule, "lt", "lte")),
+            (Some(bound), None) => limit = limit.lt(bound),
+            (None, Some(bound)) => limit = limit.lte(bound),
+            (None, None) => {}
+        }
+        limit
+    }
+}
+
+impl RelationEntry {
+    fn into_relation(self) -> Option<Relation> {
+        match self {
+            Self {
+                same: Some(FieldEntry(field)),
+                of: Some(of),
+                linked: None,
+                hops: None,
+                cut_off: None,
+                from: None,
+                to: None,
+            } => Some(Relation::same(field, of)),
+            Self {
+                same: None,
+                of: None,
+                linked: Some(kind),
+                hops,
+                cut_off: None,
+                from: Some(from),
+                to: Some(to),
+            } => Some(Relation::linked_within(kind, from, to, hops.unwrap_or(1))),
+            Self {
+                same: None,
+                of: None,
+                linked: None,
+                hops: None,
+                cut_off: Some(kind),
+                from: Some(from),
+                to: Some(to),
+            } => Some(Relation::cut_off(kind, from, to)),
+            _ => None,
+        }
+    }
+}
+
+fn both(rule: &str, first: &'static str, second: &'static str) -> FileProblem {
+    FileProblem::BothKeys {
+        rule: rule.to_owned(),
+        keys: [first, second],
+    }
+}
+
+/// `0`, or `{ gte: 3, distinct: tag }`.
+enum CountEntry {
+    Absent,
+    AtLeast(AtLeast),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AtLeast {
+    gte: u32,
+    distinct: Option<FieldEntry>,
+}
+
+impl<'de> Deserialize<'de> for CountEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CountVisitor;
+
+        impl<'de> Visitor<'de> for CountVisitor {
+            type Value = CountEntry;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("0 or a lower bound such as { gte: 3 }")
+            }
+
+            fn visit_u64<E: Error>(self, count: u64) -> Result<Self::Value, E> {
+                match count {
+                    0 => Ok(CountEntry::Absent),
+                    _ => Err(E::custom(format_args!(
+                        "a count is 0 or a lower bound; write {{ gte: {count} }}"
+                    ))),
+                }
+            }
+
+            fn visit_i64<E: Error>(self, count: i64) -> Result<Self::Value, E> {
+                match u64::try_from(count) {
+                    Ok(count) => self.visit_u64(count),
+                    Err(_) => Err(E::custom("a count is not negative")),
+                }
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                AtLeast::deserialize(MapAccessDeserializer::new(map)).map(CountEntry::AtLeast)
+            }
+        }
+
+        deserializer.deserialize_any(CountVisitor)
+    }
+}
+
+/// `entity`, `kind`, `tag`, the name of a value, or `{ group: site }`.
+struct FieldEntry(Field);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NamedField {
+    Group(String),
+    Value(String),
+}
+
+impl<'de> Deserialize<'de> for FieldEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldVisitor;
+
+        impl<'de> Visitor<'de> for FieldVisitor {
+            type Value = FieldEntry;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("entity, kind, tag, the name of a value, or { group: ... }")
+            }
+
+            fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(FieldEntry(match name {
+                    "entity" => Field::Entity,
+                    "kind" => Field::Kind,
+                    "tag" => Field::Tag,
+                    "group" => {
+                        return Err(E::custom(
+                            "a group needs its kind; write { group: site } for groups of kind site",
+                        ));
+                    }
+                    _ => Field::value(name),
+                }))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                NamedField::deserialize(MapAccessDeserializer::new(map)).map(|field| {
+                    FieldEntry(match field {
+                        NamedField::Group(kind) => Field::group(kind),
+                        NamedField::Value(name) => Field::value(name),
+                    })
+                })
+            }
+        }
+
+        deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+/// A whole number and a unit: `90s`, `-1m`.
+struct Span(TimeSpan);
+
+impl<'de> Deserialize<'de> for Span {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SpanVisitor;
+
+        impl Visitor<'_> for SpanVisitor {
+            type Value = Span;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a whole number with the unit ms, s, m, h or d, such as 15m")
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+                parse_span(text)
+                    .map(Span)
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(text), &self))
+            }
+        }
+
+        deserializer.deserialize_any(SpanVisitor)
+    }
+}
+
+fn parse_span(text: &str) -> Option<TimeSpan> {
+    let unit = text.trim_start_matches(|c: char| c == '-' || c.is_ascii_digit());
+    let number: i64 = text.strip_suffix(unit)?.parse().ok()?;
+    let millis = match unit {
+        "ms" => 1,
+        "s" => 1000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return None,
+    };
+    number.checked_mul(millis).map(TimeSpan::from_millis)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TopologyFile {
+    #[serde(default)]
+    links: Vec<Spanned<Link>>,
+    #[serde(default)]
+    undirected: Vec<Spanned<String>>,
+    #[serde(default)]
+    origins: Vec<Spanned<String>>,
+    #[serde(default)]
+    groups: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a link written as [from, kind, to]")]
+struct Link(String, String, String);
+
+impl TopologyFile {
+    pub(super) fn builder(&self) -> TopologyBuilder {
+        let mut topology = Topology::builder();
+        for link in &self.links {
+            let Link(from, kind, to) = &link.value;
+            topology = topology.link(from, kind, to);
+        }
+        for kind in &self.undirected {
+            topology = topology.undirected(&kind.value);
+        }
+        for origin in &self.origins {
+            topology = topology.origin(&origin.value);
+        }
+        for (kind, groups) in &self.groups {
+            for (group, entities) in groups {
+                for entity in entities {
+                    topology = topology.member(kind, group, entity);
+                }
+            }
+        }
+        topology
+    }
+
+    pub(super) fn line_of(&self, error: &TopologyError) -> Option<u64> {
+        let named = |entries: &[Spanned<String>], name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.value == name)
+                .map(|entry| entry.referenced.line())
+        };
+        match error {
+            TopologyError::EmptyName => None,
+            TopologyError::SelfLink { entity, kind } => self
+                .links
+                .iter()
+                .find(|link| {
+                    let Link(from, of, to) = &link.value;
+                    from == entity && to == entity && of == kind
+                })
+                .map(|link| link.referenced.line()),
+            TopologyError::UnknownLinkKind(kind) => named(&self.undirected, kind),
+            TopologyError::UnlinkedOrigin(origin) => named(&self.origins, origin),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_a_whole_number_and_a_unit() {
+        for (text, millis) in [
+            ("250ms", 250),
+            ("90s", 90_000),
+            ("15m", 900_000),
+            ("48h", 172_800_000),
+            ("2d", 172_800_000),
+            ("-1m", -60_000),
+            ("0s", 0),
+        ] {
+            assert_eq!(
+                parse_span(text),
+                Some(TimeSpan::from_millis(millis)),
+                "{text}"
+            );
+        }
+        for text in [
+            "",
+            "m",
+            "15",
+            "1.5h",
+            "1h30m",
+            "--1m",
+            "1-m",
+            "15 m",
+            "15M",
+            "1w",
+            "+1m",
+            "999999999999999d",
+        ] {
+            assert_eq!(parse_span(text), None, "{text}");
+        }
+    }
+}

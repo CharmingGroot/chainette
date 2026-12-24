@@ -14,6 +14,16 @@ impl<E> Errors<E> {
         }
     }
 
+    #[cfg(feature = "yaml")]
+    pub(crate) fn one(error: E) -> Self {
+        Self(vec![error])
+    }
+
+    #[cfg(feature = "yaml")]
+    pub(crate) fn map<F>(self, change: impl FnMut(E) -> F) -> Errors<F> {
+        Errors(self.0.into_iter().map(change).collect())
+    }
+
     /// The errors in the order they were found.
     pub fn as_slice(&self) -> &[E] {
         &self.0

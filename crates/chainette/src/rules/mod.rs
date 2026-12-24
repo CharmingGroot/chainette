@@ -14,9 +14,9 @@ use crate::{Errors, TimeSpan, Topology};
 pub enum Field {
     /// The entity where the event occurred.
     Entity,
-    /// A group of the entity. Two entities are the same by group when they
-    /// share one.
-    Group,
+    /// A group of this kind. Two entities are the same by it when they share
+    /// such a group.
+    Group(String),
     /// The event type.
     Kind,
     /// A tag. Two events are the same by tag when they share one.
@@ -26,6 +26,11 @@ pub enum Field {
 }
 
 impl Field {
+    /// The groups of this kind.
+    pub fn group(kind: impl Into<String>) -> Self {
+        Self::Group(kind.into())
+    }
+
     /// The value with this name.
     pub fn value(name: impl Into<String>) -> Self {
         Self::Value(name.into())

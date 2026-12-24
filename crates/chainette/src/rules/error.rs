@@ -103,8 +103,8 @@ pub enum RuleProblem {
     UnknownLinkKind(String),
     /// No origin has a path over links of this kind.
     NoPaths(String),
-    /// The rule compares groups, and the topology has none.
-    NoGroups,
+    /// The topology has no group of this kind.
+    UnknownGroupKind(String),
 }
 
 impl fmt::Display for RuleProblem {
@@ -170,7 +170,7 @@ impl fmt::Display for RuleProblem {
             ),
             Self::UnknownLinkKind(kind) => write!(f, "the topology has no `{kind}` link"),
             Self::NoPaths(kind) => write!(f, "no origin has a path over `{kind}` links"),
-            Self::NoGroups => f.write_str("the topology has no groups"),
+            Self::UnknownGroupKind(kind) => write!(f, "the topology has no `{kind}` group"),
         }
     }
 }

@@ -11,8 +11,11 @@ pub struct Topology {
     names: Vec<String>,
     links: BTreeMap<String, Vec<Vec<usize>>>,
     origins: Vec<usize>,
-    groups: BTreeMap<String, BTreeSet<String>>,
+    groups: Groups,
 }
+
+/// Kind and name of the groups of each entity.
+type Groups = BTreeMap<String, BTreeSet<(String, String)>>;
 
 impl Topology {
     /// An empty builder.
@@ -30,18 +33,19 @@ impl Topology {
         self.links.contains_key(kind)
     }
 
-    /// Whether any group is defined.
-    pub fn has_groups(&self) -> bool {
-        !self.groups.is_empty()
+    /// Whether any group has this kind.
+    pub fn has_group_kind(&self, kind: &str) -> bool {
+        self.groups.values().flatten().any(|(of, _)| of == kind)
     }
 
-    /// The groups of an entity, in order.
-    pub fn groups_of(&self, entity: &str) -> impl Iterator<Item = &str> {
+    /// The groups of this kind that hold an entity, in order.
+    pub fn groups_of(&self, entity: &str, kind: &str) -> impl Iterator<Item = &str> {
         self.groups
             .get(entity)
             .into_iter()
             .flatten()
-            .map(String::as_str)
+            .filter(move |(of, _)| of == kind)
+            .map(|(_, group)| group.as_str())
     }
 
     /// The other entities within `hops` links of `entity`, in order. Links are
@@ -132,7 +136,7 @@ pub struct TopologyBuilder {
     links: BTreeSet<(String, String, String)>,
     undirected: BTreeSet<String>,
     origins: BTreeSet<String>,
-    groups: BTreeMap<String, BTreeSet<String>>,
+    groups: Groups,
 }
 
 impl TopologyBuilder {
@@ -159,12 +163,18 @@ impl TopologyBuilder {
         self
     }
 
-    /// Adds an entity to a group. An entity can be in several groups.
-    pub fn member(mut self, group: impl Into<String>, entity: impl Into<String>) -> Self {
+    /// Adds an entity to a group of a kind: a `site`, a `line`. An entity can
+    /// be in several groups, also of one kind.
+    pub fn member(
+        mut self,
+        kind: impl Into<String>,
+        group: impl Into<String>,
+        entity: impl Into<String>,
+    ) -> Self {
         self.groups
             .entry(entity.into())
             .or_default()
-            .insert(group.into());
+            .insert((kind.into(), group.into()));
         self
     }
 
@@ -179,10 +189,12 @@ impl TopologyBuilder {
         let kinds: BTreeSet<&str> = self.links.iter().map(|(kind, ..)| kind.as_str()).collect();
         let blank = |name: &str| name.trim().is_empty();
         if linked.iter().chain(&kinds).any(|name| blank(name))
-            || self
-                .groups
-                .iter()
-                .any(|(entity, groups)| blank(entity) || groups.iter().any(|group| blank(group)))
+            || self.groups.iter().any(|(entity, groups)| {
+                blank(entity)
+                    || groups
+                        .iter()
+                        .any(|(kind, group)| blank(kind) || blank(group))
+            })
         {
             errors.push(TopologyError::EmptyName);
         }
@@ -369,15 +381,18 @@ mod tests {
     #[test]
     fn an_entity_can_be_in_several_groups() {
         let topology = Topology::builder()
-            .member("line-1", "press")
-            .member("floor-2", "press")
+            .member("shift", "night", "press")
+            .member("shift", "day", "press")
+            .member("line", "line-1", "press")
             .build()
             .unwrap();
         assert_eq!(
-            topology.groups_of("press").collect::<Vec<_>>(),
-            ["floor-2", "line-1"]
+            topology.groups_of("press", "shift").collect::<Vec<_>>(),
+            ["day", "night"]
         );
-        assert_eq!(topology.groups_of("lathe").count(), 0);
+        assert_eq!(topology.groups_of("press", "site").count(), 0);
+        assert_eq!(topology.groups_of("lathe", "line").count(), 0);
+        assert!(topology.has_group_kind("line") && !topology.has_group_kind("site"));
         assert_eq!(topology.entities().collect::<Vec<_>>(), ["press"]);
     }
 
