@@ -1,0 +1,11 @@
+[package]
+name = "chainette"
+version.workspace = true
+description = "Correlate classified events into incidents and rank their likely root causes"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["correlation", "incident", "root-cause", "topology", "rules"]
+categories = ["algorithms"]
