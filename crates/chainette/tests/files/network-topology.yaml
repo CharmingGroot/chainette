@@ -1,0 +1,27 @@
+# A device is linked to its ports, and a port to the port at the other end.
+undirected: [connected, adjacent]
+origins: [noc]
+links:
+  - [core-1, connected, noc]
+  - [core-1, connected, core-1/p1]
+  - [core-1/p1, connected, acc-1/p1]
+  - [acc-1/p1, connected, acc-1]
+  - [core-1, adjacent, acc-1]
+  # Paths of several steps, computed when the file is written.
+  - [core-1, faces, acc-1/p1]
+  - [acc-1, faces, core-1/p1]
+  - [core-1/p1, beside, acc-1]
+  - [web, uses, acc-1]
+  - [web, carried_by, acc-1/p1]
+groups:
+  line:
+    line-1: [core-1/p1, acc-1/p1]
+  facing_device:
+    core-1: [acc-1/p1]
+    acc-1: [core-1/p1]
+  facing_site:
+    north: [acc-1/p1]
+    south: [core-1/p1]
+  site:
+    north: [core-1]
+    south: [acc-1]

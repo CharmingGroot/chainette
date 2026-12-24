@@ -1,0 +1,78 @@
+rules:
+  # The same symptom seen several times
+  - id: repeated-alarm
+    events: [{ as: x, tag: alarm, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: entity, of: [x] }, { same: kind, of: [x] }]
+    emit: { kind: repeated, entity: x }
+  - id: both-ends-of-a-line
+    events: [{ as: p, kind: port_down, count: { gte: 2, distinct: entity }, span: 3m }]
+    relate: [{ same: { group: line }, of: [p] }]
+    emit: { kind: line_down, entity: p }
+  - id: ports-facing-a-device
+    events: [{ as: p, kind: port_down, count: { gte: 2, distinct: entity }, span: 3m }]
+    relate: [{ same: { group: facing_device }, of: [p] }]
+    emit: { kind: device_side_down, entity: p }
+  - id: ports-facing-a-site
+    events: [{ as: p, kind: port_down, count: { gte: 2, distinct: entity }, span: 1m }]
+    relate: [{ same: { group: facing_site }, of: [p] }]
+    emit: { kind: site_side_down, entity: p }
+  - id: devices-of-a-site
+    events: [{ as: u, kind: unreachable, count: { gte: 2, distinct: entity }, span: 10m }]
+    relate: [{ same: { group: site }, of: [u] }]
+    emit: { kind: site_unreachable, entity: u }
+  - id: neighbors-lost-nearby
+    events: [{ as: n, kind: neighbor_lost }, { as: m, kind: neighbor_lost, count: { gte: 1 } }]
+    relate: [{ linked: adjacent, from: n, to: m, hops: 2 }]
+    time: [{ from: n, to: m, max: 20m }]
+    emit: { kind: neighbors_lost, entity: n }
+
+  # A failed device or process
+  - id: equipment-fault-drops-ports
+    events: [{ as: f, kind: equipment_fault }, { as: p, kind: port_down, count: { gte: 1 } }]
+    relate: [{ linked: faces, from: f, to: p }]
+    time: [{ from: f, to: p, min: -3m, max: 3m }]
+    cause: f
+  - id: process-fault-drops-ports
+    events: [{ as: f, kind: process_fault }, { as: p, kind: port_down, count: { gte: 1 } }]
+    relate: [{ linked: faces, from: f, to: p }]
+    time: [{ from: f, to: p, min: -3m, max: 3m }]
+    cause: f
+  - id: equipment-fault-cuts-off
+    events: [{ as: f, kind: equipment_fault }, { as: u, kind: unreachable, count: { gte: 1 } }]
+    relate: [{ cut_off: connected, from: f, to: u }]
+    time: [{ from: f, to: u, min: -1m, max: 10m }]
+    cause: f
+  - id: process-fault-cuts-off
+    events: [{ as: f, kind: process_fault }, { as: u, kind: unreachable, count: { gte: 1 } }]
+    relate: [{ cut_off: connected, from: f, to: u }]
+    time: [{ from: f, to: u, min: -1m, max: 10m }]
+    cause: f
+
+  # A failed line
+  - id: port-down-cuts-off
+    events: [{ as: p, kind: port_down }, { as: u, kind: unreachable, count: { gte: 1 } }]
+    relate: [{ cut_off: connected, from: p, to: u }]
+    time: [{ from: p, to: u, min: -1m, max: 10m }]
+    cause: p
+  - id: port-down-stops-service
+    events: [{ as: p, kind: port_down }, { as: s, kind: service_down, count: { gte: 1 } }]
+    relate: [{ linked: carried_by, from: s, to: p }]
+    time: [{ from: p, to: s, min: -1m, max: 12m }]
+    cause: p
+  - id: port-down-loses-neighbors
+    events: [{ as: p, kind: port_down }, { as: n, kind: neighbor_lost, count: { gte: 1 } }]
+    relate: [{ linked: beside, from: p, to: n }]
+    time: [{ from: p, to: n, min: -1m, max: 20m }]
+    cause: p
+
+  # An unreachable device
+  - id: unreachable-stops-service
+    events: [{ as: u, kind: unreachable }, { as: s, kind: service_down, count: { gte: 1 } }]
+    relate: [{ linked: uses, from: s, to: u }]
+    time: [{ from: u, to: s, min: -1m, max: 12m }]
+    cause: u
+  - id: unreachable-loses-neighbors
+    events: [{ as: u, kind: unreachable }, { as: n, kind: neighbor_lost, count: { gte: 1 } }]
+    relate: [{ linked: adjacent, from: u, to: n, hops: 2 }]
+    time: [{ from: u, to: n, min: -1m, max: 20m }]
+    cause: u

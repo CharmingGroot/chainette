@@ -1,0 +1,356 @@
+#![cfg(feature = "yaml")]
+
+use std::fs;
+use std::path::Path;
+
+use chainette::{
+    Count, Errors, Field, FileError, FileProblem, Limit, Outcome, Pattern, Relation, Rule,
+    RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
+};
+
+fn text(path: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::read_to_string(root.join(path)).unwrap()
+}
+
+fn lines(errors: &Errors<FileError>) -> Vec<Option<u64>> {
+    errors.as_slice().iter().map(FileError::line).collect()
+}
+
+/// A valid rule in which `from` is replaced by `to`.
+fn changed(from: &str, to: &str) -> Errors<FileError> {
+    let valid = "
+rules:
+  - id: r
+    events:
+      - { as: a, kind: first }
+      - { as: b, kind: second, count: { gte: 2 }, span: 5m }
+    relate: [{ linked: uses, from: a, to: b }]
+    time: [{ from: a, to: b, max: 10m }]
+    cause: a
+";
+    assert!(RuleSet::from_yaml(valid).is_ok());
+    assert!(valid.contains(from), "{from}");
+    RuleSet::from_yaml(&valid.replacen(from, to, 1)).unwrap_err()
+}
+
+#[test]
+fn every_key_reaches_the_rule() {
+    let read = RuleSet::from_yaml(
+        "
+context: [batch_start]
+rules:
+  - id: chain
+    version: 4
+    events:
+      - { as: a, kind: down, silent: allowed }
+      - { as: b, kinds: [slow, failed], tag: user, count: { gte: 3, distinct: { group: site } }, span: 5m }
+      - { as: c, tags: [planned, manual], count: 0 }
+      - { as: d, kind: load, value: { cpu: { gte: 80, lt: 95.5 }, disk: { gt: 1, lte: 2 } } }
+    relate:
+      - { linked: uses, from: b, to: a, hops: 3 }
+      - { linked: uses, from: d, to: a }
+      - { cut_off: connected, from: a, to: d }
+      - { same: entity, of: [a, c] }
+      - { same: order_id, of: [a, d] }
+      - { same: { value: entity }, of: [a, d] }
+    time:
+      - { from: a, to: b, min: -1m, max: 2h }
+      - { from: a, to: c, max: 1d }
+      - { from: a, to: d, max: 30s }
+    cause: a
+  - id: note
+    events: [{ as: x, kind: login, count: { gte: 2, distinct: ip }, span: 500ms }]
+    emit: { kind: spread, entity: x, keep: [account, ip] }
+",
+    )
+    .unwrap();
+
+    let chain = Rule::new("chain", Outcome::cause("a"))
+        .with_version(4)
+        .event(Pattern::one("a").kind("down").or_silent())
+        .event(
+            Pattern::many(
+                "b",
+                Count::at_least(3)
+                    .distinct(Field::group("site"))
+                    .within(TimeSpan::from_mins(5)),
+            )
+            .kind("slow")
+            .kind("failed")
+            .tag("user"),
+        )
+        .event(Pattern::none("c").tag("planned").tag("manual"))
+        .event(
+            Pattern::one("d")
+                .kind("load")
+                .limit(Limit::on("cpu").gte(80.0).lt(95.5))
+                .limit(Limit::on("disk").gt(1.0).lte(2.0)),
+        )
+        .relate(Relation::linked_within("uses", "b", "a", 3))
+        .relate(Relation::linked("uses", "d", "a"))
+        .relate(Relation::cut_off("connected", "a", "d"))
+        .relate(Relation::same(Field::Entity, ["a", "c"]))
+        .relate(Relation::same(Field::value("order_id"), ["a", "d"]))
+        .relate(Relation::same(Field::value("entity"), ["a", "d"]))
+        .time(TimeLimit::new("a", "b", TimeSpan::from_hours(2)).min(TimeSpan::from_mins(-1)))
+        .time(TimeLimit::new("a", "c", TimeSpan::from_days(1)))
+        .time(TimeLimit::new("a", "d", TimeSpan::from_secs(30)));
+    let note = Rule::new(
+        "note",
+        Outcome::emit("spread", "x").keep("account").keep("ip"),
+    )
+    .event(
+        Pattern::many(
+            "x",
+            Count::at_least(2)
+                .distinct(Field::value("ip"))
+                .within(TimeSpan::from_millis(500)),
+        )
+        .kind("login"),
+    );
+    assert_eq!(read.rules(), [chain, note]);
+    assert!(read.is_context("batch_start"));
+}
+
+#[test]
+fn a_topology_file_gives_the_same_topology_as_the_builder() {
+    let topology = Topology::from_yaml(
+        "
+undirected: [connected]
+origins: [noc]
+links:
+  - [core, connected, noc]
+  - [web, uses, core]
+groups:
+  site: { north: [core, web], south: [web] }
+",
+    )
+    .unwrap();
+    assert_eq!(topology.linked("noc", "connected", 1), ["core"]);
+    assert_eq!(topology.linked("core", "uses", 1), [""; 0]);
+    assert_eq!(topology.cut_off_by("core", "connected"), ["core"]);
+    assert_eq!(
+        topology.groups_of("web", "site").collect::<Vec<_>>(),
+        ["north", "south"]
+    );
+}
+
+#[test]
+fn a_complete_set_of_network_rules_fits_the_format() {
+    let rules = RuleSet::from_yaml(&text("tests/files/network-rules.yaml")).unwrap();
+    let topology = Topology::from_yaml(&text("tests/files/network-topology.yaml")).unwrap();
+    assert_eq!(rules.rules().len(), 15);
+    assert_eq!(rules.check_topology(&topology), Ok(()));
+    assert_eq!(
+        topology.cut_off_by("core-1/p1", "connected"),
+        ["acc-1", "acc-1/p1", "core-1/p1"]
+    );
+}
+
+#[test]
+fn every_example_in_the_reference_is_accepted() {
+    let reference = text("../../docs/RULES.md");
+    let examples: Vec<&str> = reference
+        .split("```yaml\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .collect();
+    let topology = examples
+        .iter()
+        .find(|example| example.contains("links:"))
+        .map(|example| Topology::from_yaml(example).unwrap())
+        .unwrap();
+    let mut rules = 0;
+    for example in examples {
+        if example.contains("rules:") {
+            let read = RuleSet::from_yaml(example).unwrap_or_else(|e| panic!("{e}\n{example}"));
+            assert_eq!(read.check_topology(&topology), Ok(()), "{example}");
+            rules += read.rules().len();
+        }
+    }
+    assert_eq!(rules, 7);
+}
+
+#[test]
+fn rejects_unknown_and_missing_keys() {
+    for (from, to, names) in [
+        ("cause: a", "couse: a", "couse"),
+        ("kind: first", "kind: first, knd: x", "knd"),
+        ("gte: 2", "gte: 2, lte: 5", "lte"),
+        ("max: 10m", "max: 10m, within: 5m", "within"),
+        ("- id: r\n    ", "- ", "id"),
+        ("as: a, ", "", "as"),
+    ] {
+        let errors = changed(from, to);
+        assert!(
+            matches!(errors.as_slice()[0].problem(), FileProblem::Yaml(message) if message.contains(names)),
+            "{to}: {errors}"
+        );
+    }
+}
+
+#[test]
+fn explains_values_of_the_wrong_form() {
+    for (from, to, message) in [
+        ("max: 10m", "max: 10", "unit"),
+        ("max: 10m", "max: 10min", "unit"),
+        ("span: 5m", "span: 1h30m", "unit"),
+        ("count: { gte: 2 }", "count: 2", "{ gte: 2 }"),
+        ("count: { gte: 2 }", "count: -1", "negative"),
+        ("gte: 2", "gte: 2, distinct: group", "{ group: site }"),
+        ("kind: first", "kind: first, silent: yes please", "allowed"),
+    ] {
+        let errors = changed(from, to).to_string();
+        assert!(errors.contains(message), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn rejects_keys_that_contradict_each_other() {
+    let rule = || "r".to_owned();
+    let both = |first, second| FileProblem::BothKeys {
+        rule: rule(),
+        keys: [first, second],
+    };
+    for (from, to, expected) in [
+        (
+            "kind: first",
+            "kind: first, kinds: [x]",
+            both("kind", "kinds"),
+        ),
+        ("kind: first", "tag: x, tags: [y]", both("tag", "tags")),
+        (
+            "cause: a",
+            "cause: a\n    emit: { kind: x, entity: a }",
+            both("cause", "emit"),
+        ),
+        (
+            "kind: first",
+            "kind: first, value: { x: { gt: 1, gte: 1 } }",
+            both("gt", "gte"),
+        ),
+        (
+            "kind: first",
+            "kind: first, value: { x: { lt: 1, lte: 1 } }",
+            both("lt", "lte"),
+        ),
+        ("    cause: a\n", "", FileProblem::NoOutcome(rule())),
+        (
+            "kind: first",
+            "kind: first, span: 5m",
+            FileProblem::SpanWithoutCount {
+                rule: rule(),
+                event: "a".into(),
+            },
+        ),
+        ("linked: uses, ", "", FileProblem::RelationForm(rule())),
+        (
+            "linked: uses, ",
+            "linked: uses, same: entity, ",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, ",
+            "cut_off: uses, hops: 2, ",
+            FileProblem::RelationForm(rule()),
+        ),
+    ] {
+        let errors = changed(from, to);
+        assert_eq!(errors.as_slice().len(), 1, "{errors}");
+        assert_eq!(*errors.as_slice()[0].problem(), expected);
+    }
+}
+
+#[test]
+fn every_error_has_the_line_of_its_rule() {
+    let errors = RuleSet::from_yaml(
+        "rules:
+  - id: same
+    events: [{ as: a, kind: x }]
+    emit: { kind: y, entity: a }
+
+  - id: no-result
+    events: [{ as: a, kind: x }]
+
+  - id: same
+    events: [{ as: a, kind: x }]
+    emit: { kind: z, entity: b }
+",
+    )
+    .unwrap_err();
+    assert_eq!(lines(&errors), [Some(6), Some(9), Some(9)], "{errors}");
+    assert!(matches!(
+        errors.as_slice()[2].problem(),
+        FileProblem::Rule(error) if *error.problem() == RuleProblem::DuplicateId
+    ));
+
+    let errors = Topology::from_yaml(
+        "undirected: [connected]
+origins:
+  - noc
+links:
+  - [a, uses, b]
+  - [a, uses, a]
+",
+    )
+    .unwrap_err();
+    assert_eq!(lines(&errors), [Some(6), Some(1), Some(3)]);
+    assert!(matches!(
+        errors.as_slice()[0].problem(),
+        FileProblem::Topology(TopologyError::SelfLink { .. })
+    ));
+
+    let errors = RuleSet::from_yaml("rules:\n  - id: r\n    evnts: []\n").unwrap_err();
+    assert_eq!(lines(&errors), [Some(3)], "{errors}");
+}
+
+#[test]
+fn messages_speak_of_the_file() {
+    for (text, expected) in [
+        (
+            "origins: [a]\norigins: [b]\n",
+            "line 2: the key `origins` is given twice",
+        ),
+        (
+            "links:\n  - [a, uses]\n",
+            "line 2: invalid length 2, expected a link written as [from, kind, to]",
+        ),
+        (
+            "link: []\n",
+            "line 1: unknown field `link`, expected one of `links`, `undirected`, `origins`, \
+             `groups`",
+        ),
+    ] {
+        assert_eq!(Topology::from_yaml(text).unwrap_err().to_string(), expected);
+    }
+    for link in ["[a, uses, b, c]", "a uses b", "[a, [uses], b]"] {
+        let errors = Topology::from_yaml(&format!("links:\n  - {link}\n")).unwrap_err();
+        assert_eq!(lines(&errors), [Some(2)], "{errors}");
+    }
+}
+
+#[test]
+fn an_incomplete_file_is_an_error() {
+    for text in ["", "rules:\n  - id: [\n", "context: [a]\n"] {
+        assert!(RuleSet::from_yaml(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn errors_are_in_the_order_of_the_file() {
+    let errors = RuleSet::from_yaml(
+        "rules:
+  - id: one
+    events: [{ as: a, kind: y }]
+    emit: { kind: x, entity: a }
+  - id: two
+    events: [{ as: a, kind: x }]
+    emit: { kind: y, entity: a }
+  - id: no-result
+    events: [{ as: a, kind: x }]
+",
+    )
+    .unwrap_err();
+    assert_eq!(lines(&errors), [Some(2), Some(8)], "{errors}");
+}

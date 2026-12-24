@@ -9,7 +9,7 @@ names all come from the caller.
 | Part | Decides | Keys |
 |---|---|---|
 | Events | which events take part | `kind`, `kinds`, `tag`, `tags` |
-| Relation | how they belong together | `same` (entity, group or value), `linked`, `cut_off` |
+| Relation | how they belong together | `same` (entity, kind of group or value), `linked`, `cut_off` |
 | Time | when and in which order | `from`, `to`, `min`, `max` |
 | Comparison | how many or how much | `count`, `sum`, `value`, `span` |
 | Result | what the rule gives | `emit` or `cause` |
@@ -125,8 +125,10 @@ A module uses only modules in the rows above it.
 1. Events, topology, rules and their checks
 2. Rule and topology files, `docs/RULES.md`, tested against a complete set of
    network rules
-3. Selection, relation, time, `count` and `emit`; first trial with a writer who
-   has read only the reference
+3. Selection, relation, time, `count` and `emit`, with values that never relate
+   events and a limit on how many events one value relates, so that a shared
+   account or address does not join unrelated events; first trial with a writer
+   who has read only the reference
 4. `cause`, the choice between causes, and silent causes
 5. Command line with `run`, `check`, `test` and `explain`
 6. `sum`, comparison with a group, pending rules, registered functions

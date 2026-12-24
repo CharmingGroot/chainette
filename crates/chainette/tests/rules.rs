@@ -84,7 +84,7 @@ fn accepts_rules_of_different_domains() {
                     .kind("temperature")
                     .limit(Limit::on("celsius").gte(80.0)),
                 )
-                .relate(Relation::same(Field::Group, ["hot"])),
+                .relate(Relation::same(Field::group("line"), ["hot"])),
         )
         .build()
         .unwrap();
@@ -95,7 +95,7 @@ fn accepts_rules_of_different_domains() {
         .undirected("connected")
         .origin("noc")
         .link("switch", "connected", "noc")
-        .member("line-1", "press")
+        .member("line", "line-1", "press")
         .build()
         .unwrap();
     assert_eq!(rules.check_topology(&topology), Ok(()));
@@ -335,7 +335,7 @@ fn finds_what_the_topology_lacks() {
             pair(a(), b())
                 .relate(Relation::linked("usess", "a", "b"))
                 .relate(Relation::cut_off("uses", "a", "b"))
-                .relate(Relation::same(Field::Group, ["a", "b"])),
+                .relate(Relation::same(Field::group("site"), ["a", "b"])),
         )
         .build()
         .unwrap();
@@ -351,7 +351,7 @@ fn finds_what_the_topology_lacks() {
         [
             &RuleProblem::UnknownLinkKind("usess".into()),
             &RuleProblem::NoPaths("uses".into()),
-            &RuleProblem::NoGroups,
+            &RuleProblem::UnknownGroupKind("site".into()),
         ]
     );
 }

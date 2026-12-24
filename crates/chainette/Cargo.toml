@@ -9,3 +9,13 @@ repository.workspace = true
 readme.workspace = true
 keywords = ["correlation", "incident", "root-cause", "topology", "rules"]
 categories = ["algorithms"]
+
+[features]
+yaml = ["dep:serde", "dep:serde-saphyr"]
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"], optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
