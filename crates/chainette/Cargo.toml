@@ -9,6 +9,7 @@ repository.workspace = true
 readme.workspace = true
 keywords = ["correlation", "incident", "root-cause", "topology", "rules"]
 categories = ["algorithms"]
+exclude = ["tests/"]
 
 [features]
 yaml = ["dep:serde", "dep:serde-saphyr"]
