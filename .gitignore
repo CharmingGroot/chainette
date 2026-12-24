@@ -8,6 +8,20 @@ CLAUDE.local.md
 .claude/
 AGENTS.md
 
+# Credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials*
+
+# Local data and output
+/local/
+/data/
+*.log
+*.pcap
+
 # Editors and OS
 .idea/
 .vscode/
