@@ -993,3 +993,317 @@ fn sums_agree_with_a_direct_calculation() {
     }
     assert!(reached > 200, "{reached}");
 }
+
+const POOL: &str = "groups: { pool: { p: [a, b, c, d], q: [d, e] } }";
+
+/// Returns the findings of a rule for `load` events of kind `load`.
+fn outliers(limit: &str, events: &[&str], as_of: i64) -> Vec<String> {
+    let rules = format!(
+        "
+rules:
+  - id: r
+    events: [{{ as: x, kind: load, value: {{ load: {limit} }} }}]
+    emit: {{ kind: outlier, entity: x }}
+"
+    );
+    found(&run_in(POOL, &rules, events, as_of))
+}
+
+fn peers(ratio: &str) -> String {
+    format!("{{ peers: {{ group: pool, ratio: {{ {ratio} }}, count: {{ gte: 2 }}, within: 2m }} }}")
+}
+
+#[test]
+fn a_value_is_compared_with_the_median_of_its_group() {
+    let high = &peers("gte: 3");
+    for (what, limit, events, expected) in [
+        (
+            "equal to three times the median of 0.1 and 0.3",
+            high,
+            vec![
+                "1 5 load a load=0.6",
+                "2 5 load b load=0.1",
+                "3 5 load c load=0.3",
+            ],
+            vec!["a@7: 1"],
+        ),
+        (
+            "less than three times the median",
+            high,
+            vec![
+                "1 5 load a load=5.9",
+                "2 5 load b load=1",
+                "3 5 load c load=3",
+            ],
+            vec![],
+        ),
+        (
+            "equal to an excluded bound",
+            &peers("gt: 3"),
+            vec![
+                "1 5 load a load=0.6",
+                "2 5 load b load=0.1",
+                "3 5 load c load=0.3",
+            ],
+            vec![],
+        ),
+        (
+            "half of the median",
+            &peers("lte: 0.5"),
+            vec![
+                "1 5 load a load=2",
+                "2 5 load b load=4",
+                "3 5 load c load=4",
+            ],
+            vec!["a@7: 1"],
+        ),
+        (
+            "a single other member",
+            high,
+            vec!["1 5 load a load=9", "2 5 load b load=1"],
+            vec![],
+        ),
+        (
+            "the own values and other groups do not count",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 5 load b load=1",
+                "4 4 load a load=1",
+                "5 5 load e load=1",
+            ],
+            vec![],
+        ),
+        (
+            "members of several groups",
+            high,
+            vec![
+                "1 5 load d load=9",
+                "2 5 load b load=1",
+                "3 5 load e load=1",
+            ],
+            vec!["d@7: 1"],
+        ),
+        (
+            "values at both ends of the time",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 3 load b load=1",
+                "3 7 load c load=1",
+            ],
+            vec!["a@7: 1"],
+        ),
+        (
+            "a value after the end of the time",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 3 load b load=1",
+                "3 8 load c load=1",
+            ],
+            vec![],
+        ),
+        (
+            "the closest values represent the members",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 3 load b load=8",
+                "3 6 load b load=1",
+                "4 4 load c load=1",
+                "5 7 load c load=8",
+            ],
+            vec!["a@7: 1"],
+        ),
+        (
+            "of equally close values, the earlier one is used",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 4 load b load=1",
+                "3 6 load b load=8",
+                "4 5 load c load=1",
+            ],
+            vec!["a@7: 1"],
+        ),
+        (
+            "texts and events of other kinds do not count",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 5 load b load=1",
+                "3 5 load c load=x",
+                "4 5 other d load=1",
+            ],
+            vec![],
+        ),
+        (
+            "a median of zero",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 5 load b load=0",
+                "3 5 load c load=0",
+            ],
+            vec!["a@7: 1"],
+        ),
+        (
+            "a median of zero has no ratio below a bound",
+            &peers("gte: 3, lt: 5"),
+            vec![
+                "1 5 load a load=9",
+                "2 5 load b load=0",
+                "3 5 load c load=0",
+            ],
+            vec![],
+        ),
+        (
+            "a negative median",
+            high,
+            vec![
+                "1 5 load a load=9",
+                "2 5 load b load=-1",
+                "3 5 load c load=-1",
+            ],
+            vec![],
+        ),
+        (
+            "an entity without a group",
+            high,
+            vec![
+                "1 5 load z load=9",
+                "2 5 load b load=1",
+                "3 5 load c load=1",
+            ],
+            vec![],
+        ),
+    ] {
+        assert_eq!(outliers(limit, &events, 60), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_comparison_with_a_group_is_decided_after_its_time() {
+    let events = [
+        "1 5 load a load=9",
+        "2 5 load b load=1",
+        "3 5 load c load=1",
+    ];
+    assert!(outliers(&peers("gte: 3"), &events, 6).is_empty());
+    assert_eq!(outliers(&peers("gte: 3"), &events, 7), ["a@7: 1"]);
+
+    let rules = "
+rules:
+  - id: r
+    events:
+      - { as: s, kind: started }
+      - as: x
+        kind: load
+        value: { load: { peers: { group: pool, ratio: { gte: 3 }, count: { gte: 2 }, within: 2m } } }
+        count: 0
+    time: [{ from: s, to: x, max: 5m }]
+    emit: { kind: stable, entity: s }
+";
+    let started = [
+        "0 1 started s",
+        "1 5 load a load=9",
+        "2 5 load b load=8",
+        "3 5 load c load=1",
+    ];
+    let run = |as_of| found(&run_in(POOL, rules, &started, as_of));
+    assert!(run(7).is_empty());
+    assert_eq!(run(8), ["s@8: 0"]);
+    let above = [
+        "0 1 started s",
+        "1 5 load a load=9",
+        "2 5 load b load=2",
+        "3 5 load c load=1",
+    ];
+    assert!(found(&run_in(POOL, rules, &above, 60)).is_empty());
+}
+
+#[test]
+fn members_are_compared_by_events_with_the_same_tag() {
+    let rules = "
+rules:
+  - id: r
+    events:
+      - as: x
+        tag: disk
+        value: { used: { peers: { group: pool, ratio: { gte: 3 }, count: { gte: 2 }, within: 1m } } }
+    emit: { kind: outlier, entity: x }
+";
+    let events = |tag: &str| {
+        let last = format!("3 5 usage c used=1 {tag}");
+        let events = [
+            "1 5 usage a used=9 #disk",
+            "2 5 usage b used=1 #disk",
+            &last,
+        ];
+        found(&run_in(POOL, rules, &events, 60))
+    };
+    assert_eq!(events("#disk"), ["a@6: 1"]);
+    assert!(events("#memory").is_empty());
+}
+
+/// Compares the result with a direct calculation over all events.
+#[test]
+fn comparisons_with_a_group_agree_with_a_direct_calculation() {
+    let mut seed: u64 = 9;
+    let mut random = |limit: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % limit
+    };
+    let groups = [vec!["a", "b", "c", "d"], vec!["d", "e"]];
+    let mut selected = 0;
+    for _ in 0..300 {
+        let events: Vec<(i64, &str, i64)> = (0..10)
+            .map(|_| {
+                (
+                    random(10),
+                    ["a", "b", "c", "d", "e"][random(5) as usize],
+                    random(12),
+                )
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for (i, &(at, entity, load)) in events.iter().enumerate() {
+            let mut numbers: Vec<i64> = Vec::new();
+            for other in ["a", "b", "c", "d", "e"] {
+                let is_shared =
+                    |group: &Vec<&str>| group.contains(&entity) && group.contains(&other);
+                if other == entity || !groups.iter().any(is_shared) {
+                    continue;
+                }
+                let of_other = events.iter().filter(|(_, of, _)| *of == other);
+                let near = of_other.filter(|(time, ..)| (time - at).abs() <= 2);
+                // `min_by_key` returns the first event with the lowest id.
+                if let Some(closest) = near.min_by_key(|(time, ..)| ((time - at).abs(), *time)) {
+                    numbers.push(closest.2);
+                }
+            }
+            numbers.sort_unstable();
+            let n = numbers.len();
+            if n < 2 {
+                continue;
+            }
+            let twice = numbers[(n - 1) / 2] + numbers[n / 2];
+            if load > 0 && load * 2 >= 3 * twice {
+                expected.push(format!("{entity}@{}: e{i}", at + 2));
+            }
+        }
+        selected += expected.len();
+        let lines: Vec<String> = events
+            .iter()
+            .enumerate()
+            .map(|(i, (at, entity, load))| format!("e{i} {at} load {entity} load={load}"))
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut result = outliers(&peers("gte: 3"), &lines, 60);
+        result.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(result, expected, "{lines:?}");
+    }
+    assert!(selected > 100, "{selected}");
+}

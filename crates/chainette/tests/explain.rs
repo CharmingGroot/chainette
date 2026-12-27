@@ -32,6 +32,9 @@ rules:
   - id: loaded
     events: [{ as: h, kind: hot, value: { load: { gte: 1, lt: 5 } } }]
     emit: { kind: loaded, entity: h }
+  - id: stands-out
+    events: [{ as: t, kind: warm, value: { load: { gte: 5, peers: { group: line, ratio: { gte: 2 }, count: { gte: 2 }, within: 2m } } } }]
+    emit: { kind: stands_out, entity: t }
   - id: chain
     events: [{ as: f, kind: step }, { as: g, kind: step }, { as: h, kind: end }]
     time: [{ from: f, to: g, max: 5m }, { from: g, to: h, max: 5m }]
@@ -47,6 +50,7 @@ const TOPOLOGY: &str = "
 undirected: [on]
 origins: [o]
 links: [[o, on, a], [a, on, b], [o, on, c], [w, uses, x], [x, uses, y], [y, uses, z]]
+groups: { line: { one: [a, b, c] } }
 ";
 
 /// `id minute kind entity [user=text | load=number | tag=text | source=text]`.
@@ -90,7 +94,7 @@ type SilentCase<'a> = (
 
 #[test]
 fn the_failed_condition_contains_the_reason() {
-    let cases: [Case<'_>; 19] = [
+    let cases: [Case<'_>; 24] = [
         (
             &["o1 0 order s user=u", "p1 4 paid t user=u"],
             "unpaid",
@@ -232,6 +236,55 @@ fn the_failed_condition_contains_the_reason() {
             &["r1"],
             "the sum of `load` of `r` is at least 10 within 5m",
             "at most 4",
+        ),
+        (
+            &[
+                "t1 0 warm a load=9",
+                "t2 0 warm b load=4",
+                "t3 0 warm c load=6",
+            ],
+            "stands-out",
+            &["t1"],
+            "the entries of the rule select all given events",
+            "no entry selects t1 (`load` is 9, and the median of 2 other members is 5)",
+        ),
+        (
+            &[
+                "t1 0 warm a load=9",
+                "t2 3 warm b load=4",
+                "t3 0 warm c load=1",
+            ],
+            "stands-out",
+            &["t1"],
+            "the entries of the rule select all given events",
+            "no entry selects t1 (the number of other members with `load` is 1)",
+        ),
+        (
+            &["t1 29 warm a load=9"],
+            "stands-out",
+            &["t1"],
+            "the entries of the rule select all given events",
+            "no entry selects t1 (the comparison of `load` ends at 1970-01-01T00:31:00Z, after \
+             the end of the events at 1970-01-01T00:30:00Z)",
+        ),
+        (
+            &[
+                "t1 0 warm a load=4",
+                "t2 0 warm b load=1",
+                "t3 0 warm c load=1",
+            ],
+            "stands-out",
+            &["t1"],
+            "the entries of the rule select all given events",
+            "no entry selects t1 (kind `warm`)",
+        ),
+        (
+            &[],
+            "stands-out",
+            &[],
+            "`t` selects events with kind `warm`, `load` >= 5, `load` >= 2 times the median of \
+             at least 2 other members of its group `line` within 2m",
+            "no event",
         ),
         (
             &[],

@@ -4,7 +4,8 @@ use std::fmt;
 
 use crate::correlate::Applied;
 use crate::matching::{self, Given, Match, SilentMatch};
-use crate::rules::Sum;
+use crate::rules::{Range, Sum};
+use crate::select::{Comparison, Selection};
 use crate::{
     Correlator, Count, Errors, Event, EventError, Field, Pattern, Quantity, Relation, Rule,
     TimeLimit, Timestamp,
@@ -112,9 +113,15 @@ impl Explainer<'_> {
             explainer: self,
             rule,
             silent,
+            selections: rule.patterns.iter().map(|of| self.selection(of)).collect(),
             events: self.applied.events.iter().chain(&assumed).collect(),
         };
         Ok(case.explanation(&wanted))
+    }
+
+    fn selection<'s>(&'s self, pattern: &'s Pattern) -> Selection<'s> {
+        let topology = &self.correlator.topology;
+        Selection::new(pattern, &self.applied.events, topology, self.as_of)
     }
 
     /// Returns a cause for each time at which it can explain a first event.
@@ -130,10 +137,11 @@ impl Explainer<'_> {
             };
             let other = rule.pattern(other);
             if let Some(other) = other.filter(|other| other.quantity != Quantity::None) {
+                let selection = self.selection(other);
                 let events = self.applied.events.iter();
                 times.extend(
                     events
-                        .filter(|event| matching::fits(other, event))
+                        .filter(|event| selection.contains(event))
                         .map(|event| matching::limit_of_cause(limit, &silent.name, event.at()).1),
                 );
             }
@@ -167,6 +175,8 @@ struct Case<'a> {
     explainer: &'a Explainer<'a>,
     rule: &'a Rule,
     silent: Option<(&'a Pattern, &'a str)>,
+    /// The selection of each pattern.
+    selections: Vec<Selection<'a>>,
     /// All events, followed by the assumed causes.
     events: Vec<&'a Event>,
 }
@@ -337,10 +347,10 @@ impl<'a> Case<'a> {
     /// Returns the absent and the other patterns that select the event.
     fn selecting(&self, event: usize) -> (Vec<&'a Pattern>, Vec<&'a Pattern>) {
         let is_silent = |pattern: &Pattern| self.silent.is_some() && pattern.silent;
-        self.rule
-            .patterns
-            .iter()
-            .filter(|pattern| !is_silent(pattern) && matching::fits(pattern, self.events[event]))
+        let patterns = self.rule.patterns.iter().zip(&self.selections);
+        patterns
+            .filter(|(pattern, of)| !is_silent(pattern) && of.contains(self.events[event]))
+            .map(|(pattern, _)| pattern)
             .partition(|pattern| pattern.quantity == Quantity::None)
     }
 
@@ -360,9 +370,11 @@ impl<'a> Case<'a> {
                     let origin = |(_, entity)| self.topology().is_origin(entity);
                     return (!self.silent.is_some_and(origin)).then_some(None);
                 }
+                let selected = self.rule.patterns.iter().zip(&self.selections);
+                let mut of_pattern = selected.filter(|(of, _)| of.name == pattern.name);
                 let mut events = self.explainer.applied.events.iter();
-                events
-                    .any(|event| matching::fits(pattern, event))
+                of_pattern
+                    .any(|(_, of)| events.any(|event| of.contains(event)))
                     .then_some(None)
             }
             Step::NotExplained => {
@@ -680,7 +692,8 @@ impl<'a> Case<'a> {
             .filter(is_unselected)
             .map(|&event| {
                 let event = self.events[event];
-                format!("{} (kind `{}`)", event.id(), event.kind())
+                self.compared(event)
+                    .unwrap_or_else(|| format!("{} (kind `{}`)", event.id(), event.kind()))
             })
             .collect();
         if unselected.is_empty() {
@@ -688,6 +701,34 @@ impl<'a> Case<'a> {
         } else {
             format!("no entry selects {}", unselected.join(", "))
         }
+    }
+
+    /// Describes the comparison with a group that excludes the event. Returns `None`
+    /// if the event is excluded by another condition.
+    fn compared(&self, event: &Event) -> Option<String> {
+        let mut selections = self.selections.iter();
+        let selection = selections.find(|of| of.contains_alone(event))?;
+        let reason = selection.comparisons(event).find_map(|(limit, found)| {
+            let value = &limit.value;
+            Some(match found {
+                Comparison::Median { is_met: true, .. } => return None,
+                Comparison::Median {
+                    median, members, ..
+                } => format!(
+                    "`{value}` is {}, and the median of {members} other members is {}",
+                    event.value(value)?,
+                    rounded(median)
+                ),
+                Comparison::TooFew(members) => {
+                    format!("the number of other members with `{value}` is {members}")
+                }
+                Comparison::Undecided(end) => format!(
+                    "the comparison of `{value}` ends at {end}, after the end of the events at {}",
+                    self.explainer.as_of
+                ),
+            })
+        })?;
+        Some(format!("{} ({reason})", event.id()))
     }
 
     /// Returns the smallest and the largest time between the events.
@@ -850,16 +891,29 @@ fn selection(pattern: &Pattern) -> String {
         parts.push(format!("tag {}", any(&pattern.tags)));
     }
     for limit in &pattern.limits {
-        let mut bound = |bound: Option<(f64, bool)>, sign: &str| {
-            if let Some((number, itself)) = bound {
-                let equal = if itself { "=" } else { "" };
-                parts.push(format!("`{}` {sign}{equal} {number}", limit.value));
-            }
-        };
-        bound(limit.above, ">");
-        bound(limit.below, "<");
+        let name = format!("`{}`", limit.value);
+        parts.extend(bounds(&name, limit.range));
+        if let Some(peers) = &limit.peers {
+            parts.push(format!(
+                "{} times the median of at least {} other members of its group `{}` within {}",
+                bounds(&name, peers.ratio).join(" and "),
+                peers.at_least,
+                peers.group,
+                peers.within
+            ));
+        }
     }
     parts.join(", ")
+}
+
+fn bounds(name: &str, range: Range) -> Vec<String> {
+    let bound = |bound: Option<(f64, bool)>, sign: &str| {
+        let (number, itself) = bound?;
+        let equal = if itself { "=" } else { "" };
+        Some(format!("{name} {sign}{equal} {number}"))
+    };
+    let bounds = [bound(range.above, ">"), bound(range.below, "<")];
+    bounds.into_iter().flatten().collect()
 }
 
 fn describe(relation: &Relation) -> String {
@@ -1074,6 +1128,14 @@ mod tests {
                         .kind("y"),
                 )
                 .relate(Relation::same(Field::Entity, ["z"])),
+            Rule::new("outlier", Outcome::emit("p", "c"))
+                .event(Pattern::one("c").kind("z").kind("y").limit(
+                    crate::Limit::on("v").peers(crate::Peers::new("g", 1, minutes(3)).gte(2.0)),
+                ))
+                .event(Pattern::none("no").kind("w").limit(
+                    crate::Limit::on("v").peers(crate::Peers::new("g", 1, minutes(2)).lt(1.0)),
+                ))
+                .time(TimeLimit::new("c", "no", minutes(4))),
             Rule::new("missing", Outcome::emit("n", "a"))
                 .event(Pattern::one("a").kind("m").kind("w"))
                 .event(Pattern::none("b").kind("y"))
@@ -1090,7 +1152,11 @@ mod tests {
             .link("o", "on", "b")
             .link("a", "on", "c")
             .link("b", "on", "c")
-            .link("c", "on", "d");
+            .link("c", "on", "d")
+            .member("g", "one", "a")
+            .member("g", "one", "b")
+            .member("g", "two", "b")
+            .member("g", "two", "c");
         Correlator::new(rules.build().unwrap(), topology.build().unwrap()).unwrap()
     }
 
@@ -1127,17 +1193,22 @@ mod tests {
                 events, ignored, ..
             } = &explainer.applied;
             for rule in correlator.rules.rules() {
+                let selections: Vec<Selection<'_>> = rule
+                    .patterns
+                    .iter()
+                    .map(|of| explainer.selection(of))
+                    .collect();
                 let topology = &correlator.topology;
                 let found = matching::matches(rule, events, ignored, topology, as_of);
                 let silent =
                     matching::silent_matches(rule, events, &found, ignored, topology, as_of);
                 let contains = |of: &[usize], event: usize, is_silent: bool| {
                     let selects = |is_absent: bool| {
-                        let mut patterns = rule.patterns.iter();
-                        patterns.any(|pattern| {
+                        let mut patterns = rule.patterns.iter().zip(&selections);
+                        patterns.any(|(pattern, selection)| {
                             (pattern.quantity == Quantity::None) == is_absent
                                 && !(is_silent && pattern.silent)
-                                && matching::fits(pattern, &events[event])
+                                && selection.contains(&events[event])
                         })
                     };
                     of.contains(&event) || (selects(true) && !selects(false))

@@ -14,7 +14,7 @@ chainette test --rules rules.yaml --topology topology.yaml events.jsonl expected
 | Directory | Features |
 |---|---|
 | [servers](servers) | absent events, a created event as a cause, links |
-| [factory](factory) | numeric limits, groups, a cause over two rules |
+| [factory](factory) | numeric limits, groups, comparison with a group, a cause over two rules |
 | [orders](orders) | relation by value, excluded values, pending time limits |
 | [network](network) | groups, causes without an event, a tie, clock differences |
 

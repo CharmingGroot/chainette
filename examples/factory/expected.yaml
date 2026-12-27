@@ -12,4 +12,7 @@ created:
   - rule: line-overheats
     event: { kind: line_hot, entity: press-2, at: 2026-01-05T08:05:00Z }
     from: { hot: [t2, t3] }
+  - rule: vibration-stands-out
+    event: { kind: vibration_outlier, entity: press-2, at: 2026-01-05T09:01:10Z }
+    from: { v: [v2] }
 unexplained: [d3, d4]

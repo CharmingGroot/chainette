@@ -28,6 +28,7 @@ mod file;
 mod matching;
 mod report;
 mod rules;
+mod select;
 mod topology;
 
 pub use correlate::{Correlator, EventError};
@@ -38,7 +39,7 @@ pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanatio
 pub use file::{FileError, FileProblem};
 pub use report::{Cause, Finding, IgnoredValue, Incident, Link, Report};
 pub use rules::{
-    Count, Field, Limit, Outcome, Pattern, Quantity, Relation, Rule, RuleError, RuleProblem,
+    Count, Field, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError, RuleProblem,
     RuleSet, RuleSetBuilder, TimeLimit,
 };
 pub use topology::{Topology, TopologyBuilder, TopologyError};

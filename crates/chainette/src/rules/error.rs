@@ -107,6 +107,14 @@ pub enum RuleProblem {
         /// The name of the value.
         value: String,
     },
+    /// A comparison with the members of a group has a number of members or a time
+    /// span that is not positive, or an invalid ratio.
+    InvalidPeers {
+        /// The pattern with the comparison.
+        event: String,
+        /// The name of the value.
+        value: String,
+    },
     /// The cause is not a pattern with a single event.
     CauseNotSingle(String),
     /// The rule contains no event besides the cause.
@@ -178,6 +186,11 @@ impl fmt::Display for RuleProblem {
             Self::ImpossibleLimit { event, value } => {
                 write!(f, "the limit for `{value}` of event `{event}` is invalid")
             }
+            Self::InvalidPeers { event, value } => write!(
+                f,
+                "`peers` for `{value}` of event `{event}` requires a positive count, time span \
+                 and ratio"
+            ),
             Self::CauseNotSingle(name) => write!(f, "the cause `{name}` has a count"),
             Self::NoEffect(name) => {
                 write!(f, "the rule contains no event besides the cause `{name}`")

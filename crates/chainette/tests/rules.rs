@@ -1,6 +1,6 @@
 use chainette::{
-    Count, Event, Field, Limit, Outcome, Pattern, Relation, Rule, RuleProblem, RuleSet, TimeLimit,
-    TimeSpan, Topology,
+    Count, Event, Field, Limit, Outcome, Pattern, Peers, Relation, Rule, RuleProblem, RuleSet,
+    TimeLimit, TimeSpan, Topology,
 };
 
 const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
@@ -198,8 +198,61 @@ fn each_invalid_rule_has_a_specific_problem() {
             value: "x".into(),
         }]
     };
+    let compared = |peers: Peers| limited(Limit::on("x").peers(peers));
+    let invalid_peers = || {
+        vec![InvalidPeers {
+            event: "a".into(),
+            value: "x".into(),
+        }]
+    };
     let cases = [
         ("valid", pair(a(), b()), vec![]),
+        ("peers", compared(Peers::new("g", 1, hour).gte(2.0)), vec![]),
+        (
+            "peers of an empty group",
+            compared(Peers::new("", 1, hour).gte(2.0)),
+            vec![EmptyName],
+        ),
+        (
+            "peers without a member",
+            compared(Peers::new("g", 0, hour).gte(2.0)),
+            invalid_peers(),
+        ),
+        (
+            "peers without a time",
+            compared(Peers::new("g", 1, TimeSpan::ZERO).gte(2.0)),
+            invalid_peers(),
+        ),
+        (
+            "peers without a ratio",
+            compared(Peers::new("g", 1, hour)),
+            invalid_peers(),
+        ),
+        (
+            "peers with a ratio of zero",
+            compared(Peers::new("g", 1, hour).gt(0.0)),
+            invalid_peers(),
+        ),
+        (
+            "peers with a negative ratio",
+            compared(Peers::new("g", 1, hour).gt(1.0).lt(-1.0)),
+            invalid_peers(),
+        ),
+        (
+            "peers with an infinite ratio",
+            compared(Peers::new("g", 1, hour).lt(f64::INFINITY)),
+            invalid_peers(),
+        ),
+        (
+            "peers and contradictory bounds",
+            limited(
+                Limit::on("x")
+                    .gt(2.0)
+                    .lt(1.0)
+                    .peers(Peers::new("g", 1, hour).gt(1.0)),
+            ),
+            impossible("x"),
+        ),
         ("empty kind", alone(a().kind("")), vec![EmptyName]),
         (
             "empty value name",
@@ -371,6 +424,9 @@ fn reports_missing_link_and_group_kinds() {
                 .relate(Relation::cut_off("uses", "a", "b"))
                 .relate(Relation::same(Field::group("site"), ["a", "b"])),
         )
+        .rule(Rule::new("s", Outcome::emit("k", "a")).event(
+            a().limit(Limit::on("x").peers(Peers::new("pool", 1, TimeSpan::from_mins(1)).gt(1.0))),
+        ))
         .build()
         .unwrap();
     let topology = Topology::builder()
@@ -386,6 +442,7 @@ fn reports_missing_link_and_group_kinds() {
             &RuleProblem::UnknownLinkKind("usess".into()),
             &RuleProblem::NoPaths("uses".into()),
             &RuleProblem::UnknownGroupKind("site".into()),
+            &RuleProblem::UnknownGroupKind("pool".into()),
         ]
     );
 }

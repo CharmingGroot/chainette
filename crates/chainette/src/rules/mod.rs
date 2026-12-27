@@ -50,13 +50,21 @@ impl fmt::Display for Field {
     }
 }
 
+/// The lower and the upper bound of a number. The second field is `true` if the
+/// range includes the bound.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Range {
+    pub(crate) above: Option<(f64, bool)>,
+    pub(crate) below: Option<(f64, bool)>,
+}
+
 /// Numeric bounds for the value with a given name. Events without a numeric
 /// value do not match.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limit {
     pub(crate) value: String,
-    pub(crate) above: Option<(f64, bool)>,
-    pub(crate) below: Option<(f64, bool)>,
+    pub(crate) range: Range,
+    pub(crate) peers: Option<Peers>,
 }
 
 impl Limit {
@@ -64,32 +72,90 @@ impl Limit {
     pub fn on(value: impl Into<String>) -> Self {
         Self {
             value: value.into(),
-            above: None,
-            below: None,
+            range: Range::default(),
+            peers: None,
         }
     }
 
     /// Requires a number greater than `bound`.
     pub fn gt(mut self, bound: f64) -> Self {
-        self.above = Some((bound, false));
+        self.range.above = Some((bound, false));
         self
     }
 
     /// Requires a number greater than or equal to `bound`.
     pub fn gte(mut self, bound: f64) -> Self {
-        self.above = Some((bound, true));
+        self.range.above = Some((bound, true));
         self
     }
 
     /// Requires a number less than `bound`.
     pub fn lt(mut self, bound: f64) -> Self {
-        self.below = Some((bound, false));
+        self.range.below = Some((bound, false));
         self
     }
 
     /// Requires a number less than or equal to `bound`.
     pub fn lte(mut self, bound: f64) -> Self {
-        self.below = Some((bound, true));
+        self.range.below = Some((bound, true));
+        self
+    }
+
+    /// Also compares the number with the median of the other members of a group.
+    pub fn peers(mut self, peers: Peers) -> Self {
+        self.peers = Some(peers);
+        self
+    }
+}
+
+/// A comparison of a number with the median of the other members of a group. The
+/// bounds apply to the ratio of the number to the median.
+///
+/// Each member is represented by its number that is closest in time to the event.
+/// The number is taken from an event of the same kind that has the tags of the
+/// pattern. The comparison is evaluated after the time span has passed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peers {
+    pub(crate) group: String,
+    pub(crate) at_least: u32,
+    pub(crate) within: TimeSpan,
+    pub(crate) ratio: Range,
+}
+
+impl Peers {
+    /// Creates a comparison with the members of a group of this kind. Requires
+    /// numbers of at least `at_least` other members, each at most `within` before
+    /// or after the event.
+    pub fn new(group: impl Into<String>, at_least: u32, within: TimeSpan) -> Self {
+        Self {
+            group: group.into(),
+            at_least,
+            within,
+            ratio: Range::default(),
+        }
+    }
+
+    /// Requires a ratio greater than `ratio`.
+    pub fn gt(mut self, ratio: f64) -> Self {
+        self.ratio.above = Some((ratio, false));
+        self
+    }
+
+    /// Requires a ratio greater than or equal to `ratio`.
+    pub fn gte(mut self, ratio: f64) -> Self {
+        self.ratio.above = Some((ratio, true));
+        self
+    }
+
+    /// Requires a ratio less than `ratio`.
+    pub fn lt(mut self, ratio: f64) -> Self {
+        self.ratio.below = Some((ratio, false));
+        self
+    }
+
+    /// Requires a ratio less than or equal to `ratio`.
+    pub fn lte(mut self, ratio: f64) -> Self {
+        self.ratio.below = Some((ratio, true));
         self
     }
 }

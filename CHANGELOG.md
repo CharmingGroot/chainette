@@ -16,6 +16,11 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `peers` in the limits of a value compares the value with the median
+  of the other members of a group (#20).
+
 ## 0.1.0 (2026-12-25)
 
 ### Added

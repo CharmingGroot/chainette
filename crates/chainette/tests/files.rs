@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use chainette::{
-    Count, Errors, Field, FileError, FileProblem, Limit, Outcome, Pattern, Relation, Rule,
+    Count, Errors, Field, FileError, FileProblem, Limit, Outcome, Pattern, Peers, Relation, Rule,
     RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
 };
 
@@ -47,6 +47,7 @@ rules:
       - { as: b, kinds: [slow, failed], tag: user, count: { gte: 3, distinct: { group: site } }, span: 5m }
       - { as: c, tags: [planned, manual], count: 0 }
       - { as: d, kind: load, value: { cpu: { gte: 80, lt: 95.5 }, disk: { gt: 1, lte: 2 } } }
+      - { as: e, kind: load, value: { cpu: { gt: 1, peers: { group: pool, ratio: { gt: 1.5, lte: 9 }, count: { gte: 3 }, within: 1m } } } }
     relate:
       - { linked: uses, from: b, to: a, hops: 3 }
       - { linked: uses, from: d, to: a }
@@ -58,6 +59,7 @@ rules:
       - { from: a, to: b, min: -1m, max: 2h }
       - { from: a, to: c, max: 1d }
       - { from: a, to: d, max: 30s }
+      - { from: a, to: e, max: 30s }
     cause: a
   - id: note
     events: [{ as: x, kind: login, count: { gte: 2, distinct: ip }, sum: { bytes: { gte: 0.5 } }, span: 500ms }]
@@ -87,6 +89,15 @@ rules:
                 .limit(Limit::on("cpu").gte(80.0).lt(95.5))
                 .limit(Limit::on("disk").gt(1.0).lte(2.0)),
         )
+        .event(
+            Pattern::one("e").kind("load").limit(
+                Limit::on("cpu").gt(1.0).peers(
+                    Peers::new("pool", 3, TimeSpan::from_mins(1))
+                        .gt(1.5)
+                        .lte(9.0),
+                ),
+            ),
+        )
         .relate(Relation::linked_within("uses", "b", "a", 3))
         .relate(Relation::linked("uses", "d", "a"))
         .relate(Relation::cut_off("connected", "a", "d"))
@@ -95,7 +106,8 @@ rules:
         .relate(Relation::same(Field::value("entity"), ["a", "d"]))
         .time(TimeLimit::new("a", "b", TimeSpan::from_hours(2)).min(TimeSpan::from_mins(-1)))
         .time(TimeLimit::new("a", "c", TimeSpan::from_days(1)))
-        .time(TimeLimit::new("a", "d", TimeSpan::from_secs(30)));
+        .time(TimeLimit::new("a", "d", TimeSpan::from_secs(30)))
+        .time(TimeLimit::new("a", "e", TimeSpan::from_secs(30)));
     let note = Rule::new(
         "note",
         Outcome::emit("spread", "x").keep("account").keep("ip"),
@@ -170,7 +182,7 @@ fn every_example_in_the_reference_is_accepted() {
             rules += read.rules().len();
         }
     }
-    assert_eq!(rules, 10);
+    assert_eq!(rules, 11);
 }
 
 #[test]
@@ -236,6 +248,11 @@ fn rejects_keys_that_contradict_each_other() {
             "kind: first",
             "kind: first, value: { x: { lt: 1, lte: 1 } }",
             both("lt", "lte"),
+        ),
+        (
+            "kind: first",
+            "kind: first, value: { x: { peers: { group: g, ratio: { gt: 1, gte: 1 }, count: { gte: 1 }, within: 1m } } }",
+            both("gt", "gte"),
         ),
         ("    cause: a\n", "", FileProblem::NoOutcome(rule())),
         (

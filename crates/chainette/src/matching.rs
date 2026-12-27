@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
+use crate::select::{self, Selection};
 use crate::{
-    Count, Event, Field, Limit, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
-    Timestamp, Topology, Value,
+    Count, Event, Field, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan, Timestamp,
+    Topology, Value,
 };
 
 /// Values excluded from [`Relation::Same`], by field.
@@ -156,7 +157,7 @@ pub(crate) fn silent_matches(
         }
     }
 
-    let assumed = assumed(rule, silent, events, topology);
+    let assumed = assumed(rule, silent, events, topology, as_of);
     if assumed.is_empty() {
         return Vec::new();
     }
@@ -209,11 +210,13 @@ fn assumed<'a>(
     silent: usize,
     events: &'a [Event],
     topology: &'a Topology,
+    as_of: Timestamp,
 ) -> BTreeMap<(Timestamp, &'a str), Vec<usize>> {
     let name = &rule.patterns[silent].name;
     let fitting = |pattern: &Pattern| -> Vec<usize> {
-        let fits = |&event: &usize| fits(pattern, &events[event]);
-        (0..events.len()).filter(fits).collect()
+        let selection = Selection::new(pattern, events, topology, as_of);
+        let selects = |&event: &usize| selection.contains(&events[event]);
+        (0..events.len()).filter(selects).collect()
     };
     let other_end = |from: &str, to: &str| {
         let other = if from == name { to } else { from };
@@ -414,9 +417,10 @@ impl<'a> Search<'a> {
                 Quantity::Many(count) => count.sums.iter().map(|_| Numbers::new()).collect(),
                 _ => Vec::new(),
             };
+            let selection = Selection::new(pattern, events.iter().copied(), topology, as_of);
             let mut of_pattern = Vec::new();
             for (index, &event) in events.iter().enumerate() {
-                if (index >= real) != is_assumed || !fits(pattern, event) {
+                if (index >= real) != is_assumed || !selection.contains(event) {
                     continue;
                 }
                 let related: Option<Vec<Vec<usize>>> = rule
@@ -618,10 +622,10 @@ impl<'a> Search<'a> {
                 })
                 .collect();
             for events in product(&events) {
-                let times = events
-                    .iter()
-                    .flatten()
-                    .map(|&event| self.events[event].at());
+                let times = patterns().zip(&events).flat_map(|((_, pattern), of)| {
+                    of.iter()
+                        .map(|&event| select::decided_at(pattern, self.events[event].at()))
+                });
                 let at = times.chain(absent.iter().copied()).max();
                 if let Some(at) = at {
                     found(Match { at, events })?;
@@ -684,7 +688,7 @@ impl<'a> Search<'a> {
             .any(|candidate| self.belongs(pattern, candidate, bound, chosen));
         let (first, last) = self.window(pattern, bound);
         let certain = if first <= last {
-            last
+            select::decided_at(&self.rule.patterns[pattern], last)
         } else {
             Timestamp::from_millis(i64::MIN)
         };
@@ -810,24 +814,6 @@ impl<'a> Search<'a> {
         let end = candidates.partition_point(|candidate| candidate.at <= last);
         candidates.get(start..end).unwrap_or_default()
     }
-}
-
-pub(crate) fn fits(pattern: &Pattern, event: &Event) -> bool {
-    (pattern.kinds.is_empty() || pattern.kinds.contains(event.kind()))
-        && (pattern.tags.is_empty() || !pattern.tags.is_disjoint(event.tags()))
-        && pattern.limits.iter().all(|limit| is_within(limit, event))
-}
-
-fn is_within(limit: &Limit, event: &Event) -> bool {
-    let Some(Value::Number(number)) = event.value(&limit.value) else {
-        return false;
-    };
-    let number = number.get();
-    let passes = |bound: Option<(f64, bool)>, is_past: fn(f64, f64) -> bool| {
-        bound.is_none_or(|(bound, itself)| is_past(number, bound) || (itself && number == bound))
-    };
-    passes(limit.above, |number, bound| number > bound)
-        && passes(limit.below, |number, bound| number < bound)
 }
 
 /// Returns `true` if the pattern lists the tag or lists no tags.

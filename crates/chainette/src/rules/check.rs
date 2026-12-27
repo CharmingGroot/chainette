@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Count, Field, Limit, Outcome, Pattern, Quantity, Relation, Rule, RuleError, RuleProblem,
+    Count, Field, Limit, Outcome, Pattern, Quantity, Range, Relation, Rule, RuleError, RuleProblem,
 };
 use crate::{TimeSpan, Topology, Value};
 
@@ -43,6 +43,13 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
         }) = &pattern.quantity
         {
             group_kind(field, topology, &mut found);
+        }
+        for peers in pattern
+            .limits
+            .iter()
+            .filter_map(|limit| limit.peers.as_ref())
+        {
+            group_kind(&Field::group(&peers.group), topology, &mut found);
         }
     }
     errors(rule, found)
@@ -105,7 +112,10 @@ fn has_empty_name(rule: &Rule) -> bool {
                 .chain(&pattern.tags)
                 .map(String::as_str),
         );
-        names.extend(pattern.limits.iter().map(|limit| limit.value.as_str()));
+        for limit in &pattern.limits {
+            names.push(&limit.value);
+            names.extend(limit.peers.iter().map(|peers| peers.group.as_str()));
+        }
         if let Quantity::Many(count) = &pattern.quantity {
             fields.extend(&count.distinct);
             names.extend(count.sums.iter().map(|sum| sum.value.as_str()));
@@ -144,8 +154,22 @@ fn patterns(rule: &Rule, found: &mut Vec<RuleProblem>) {
             found.push(RuleProblem::NoKindOrTag(name()));
         }
         for limit in &pattern.limits {
-            if !is_possible(limit) {
+            if !is_valid(limit) {
                 found.push(RuleProblem::ImpossibleLimit {
+                    event: name(),
+                    value: limit.value.clone(),
+                });
+            }
+            if limit.peers.as_ref().is_some_and(|peers| {
+                peers.at_least == 0
+                    || peers.within <= TimeSpan::ZERO
+                    || !is_possible(peers.ratio)
+                    || [peers.ratio.above, peers.ratio.below]
+                        .iter()
+                        .flatten()
+                        .any(|&(bound, _)| bound <= 0.0)
+            }) {
+                found.push(RuleProblem::InvalidPeers {
                     event: name(),
                     value: limit.value.clone(),
                 });
@@ -174,12 +198,17 @@ fn patterns(rule: &Rule, found: &mut Vec<RuleProblem>) {
     }
 }
 
-fn is_possible(limit: &Limit) -> bool {
+/// A limit with `peers` does not require bounds.
+fn is_valid(limit: &Limit) -> bool {
+    (limit.peers.is_some() && limit.range == Range::default()) || is_possible(limit.range)
+}
+
+fn is_possible(range: Range) -> bool {
     let finite = |bound: Option<(f64, bool)>| bound.is_none_or(|(bound, _)| bound.is_finite());
-    if !finite(limit.above) || !finite(limit.below) {
+    if !finite(range.above) || !finite(range.below) {
         return false;
     }
-    match (limit.above, limit.below) {
+    match (range.above, range.below) {
         (None, None) => false,
         (Some((above, above_itself)), Some((below, below_itself))) => {
             above < below || (above == below && above_itself && below_itself)

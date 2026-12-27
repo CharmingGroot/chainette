@@ -1,4 +1,4 @@
-context: [temperature, tool_change]
+context: [temperature, tool_change, vibration]
 
 rules:
   - id: line-overheats
@@ -38,3 +38,13 @@ rules:
     time:
       - { from: low, to: hot, max: 15m }
     cause: low
+
+  - id: vibration-stands-out
+    events:
+      - as: v
+        kind: vibration
+        value:
+          mm_per_s:
+            gte: 2
+            peers: { group: line, ratio: { gte: 2 }, count: { gte: 2 }, within: 1m }
+    emit: { kind: vibration_outlier, entity: v }
