@@ -3,7 +3,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::correlate::Applied;
-use crate::matching::{self, Given, Match, SilentMatch};
+use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::rules::{Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
@@ -271,7 +271,7 @@ impl<'a> Case<'a> {
         let times = self.rule.times.iter();
         steps.extend(
             times
-                .filter(|limit| !self.has_absent([&limit.from, &limit.to]))
+                .filter(|limit| !self.has_absent(&[&limit.from, &limit.to]))
                 .map(Step::Time),
         );
         let relations = self.rule.relations.iter();
@@ -298,20 +298,21 @@ impl<'a> Case<'a> {
         steps
     }
 
-    fn has_absent(&self, names: [&String; 2]) -> bool {
-        names.into_iter().any(|name| {
+    fn has_absent(&self, names: &[&String]) -> bool {
+        names.iter().any(|name| {
             let pattern = self.rule.pattern(name);
             pattern.is_some_and(|pattern| pattern.quantity == Quantity::None)
         })
     }
 
-    /// Returns `true` for a link relation of an absent event. The relation is
+    /// Returns `true` for a link relation or a function of an absent event. The relation is
     /// evaluated together with the absence.
     fn is_of_absent(&self, relation: &Relation) -> bool {
         match relation {
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
-                self.has_absent([from, to])
+                self.has_absent(&[from, to])
             }
+            Relation::Function { of, .. } => self.has_absent(&of.iter().collect::<Vec<_>>()),
             Relation::Same { .. } => false,
         }
     }
@@ -403,19 +404,24 @@ impl<'a> Case<'a> {
         Given {
             events: &self.events,
             real: self.explainer.applied.events.len(),
+            settings: self.settings(as_of),
+        }
+    }
+
+    fn settings(&self, as_of: Timestamp) -> Settings<'_> {
+        Settings {
             ignored: &self.explainer.applied.ignored,
+            functions: &self.explainer.correlator.rules.functions,
             topology: self.topology(),
             as_of,
         }
     }
 
     fn silent_matches(&self) -> Vec<SilentMatch> {
-        let Applied {
-            events, ignored, ..
-        } = &self.explainer.applied;
-        let (topology, as_of) = (self.topology(), self.explainer.as_of);
-        let found = matching::matches(self.rule, events, ignored, topology, as_of);
-        matching::silent_matches(self.rule, events, &found, ignored, topology, as_of)
+        let events = &self.explainer.applied.events;
+        let settings = self.settings(self.explainer.as_of);
+        let found = matching::matches(self.rule, events, settings);
+        matching::silent_matches(self.rule, events, &found, settings)
     }
 
     /// Returns the rule with only the conditions of `steps`.
@@ -427,7 +433,7 @@ impl<'a> Case<'a> {
                 _ => None,
             })
             .collect();
-        let has = |names: [&String; 2]| names.iter().any(|name| absent.contains(name.as_str()));
+        let has = |names: &[&String]| names.iter().any(|name| absent.contains(name.as_str()));
         let mut rule = self.rule.clone();
         rule.patterns.retain(|pattern| {
             pattern.quantity != Quantity::None || absent.contains(pattern.name.as_str())
@@ -451,17 +457,18 @@ impl<'a> Case<'a> {
             count.sums = sums;
         }
         rule.times.retain(|limit| {
-            has([&limit.from, &limit.to])
+            has(&[&limit.from, &limit.to])
                 || steps
                     .iter()
                     .any(|step| matches!(step, Step::Time(of) if *of == limit))
         });
         rule.relations.retain(|relation| match relation {
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. }
-                if has([from, to]) =>
+                if has(&[from, to]) =>
             {
                 true
             }
+            Relation::Function { of, .. } if has(&of.iter().collect::<Vec<_>>()) => true,
             _ => steps
                 .iter()
                 .any(|step| matches!(step, Step::Relation(of) if *of == relation)),
@@ -544,6 +551,7 @@ impl<'a> Case<'a> {
                     };
                     Some(format!("{} to {}", entities(from), entities(to)))
                 }
+                Relation::Function { .. } => None,
             },
             Step::Count(pattern, count) => {
                 let events = of(&pattern.name);
@@ -816,7 +824,7 @@ impl<'a> Case<'a> {
                         Relation::Linked { kind, hops, .. } => {
                             (self.topology().linked(from, kind, *hops), "has no path to")
                         }
-                        Relation::Same { .. } => return None,
+                        Relation::Same { .. } | Relation::Function { .. } => return None,
                     };
                     let missing: BTreeSet<&str> = to
                         .iter()
@@ -828,6 +836,26 @@ impl<'a> Case<'a> {
                     }
                 }
                 (!failed.is_empty()).then(|| failed.join(", "))
+            }
+            Relation::Function { name, of: names } => {
+                let mut given: Vec<Vec<&Event>> = vec![Vec::new()];
+                for events in names.iter().map(of) {
+                    let with = |given: &Vec<&'a Event>| -> Vec<Vec<&'a Event>> {
+                        let events = events.iter().map(|&event| self.events[event]);
+                        events
+                            .map(|event| [&given[..], &[event]].concat())
+                            .collect()
+                    };
+                    given = given.iter().flat_map(with).collect();
+                }
+                let functions = &self.explainer.correlator.rules.functions;
+                given.retain(|events| !functions.accepts(name, events));
+                let ids = |events: &Vec<&Event>| {
+                    let ids: Vec<&str> = events.iter().map(|event| event.id()).collect();
+                    format!("({})", ids.join(", "))
+                };
+                let rejected: Vec<String> = given.iter().map(ids).collect();
+                (!rejected.is_empty()).then(|| format!("`false` for {}", rejected.join(", ")))
             }
         }
     }
@@ -856,11 +884,9 @@ impl<'a> Case<'a> {
 
     /// Returns the ids of the events of the entity that explain a given event.
     fn explaining(&self, entity: &str, assigned: &[(usize, &str)]) -> Vec<&str> {
-        let Applied {
-            events, ignored, ..
-        } = &self.explainer.applied;
-        let as_of = self.explainer.as_of;
-        let found = matching::matches(self.rule, events, ignored, self.topology(), as_of);
+        let events = &self.explainer.applied.events;
+        let settings = self.settings(self.explainer.as_of);
+        let found = matching::matches(self.rule, events, settings);
         let silent = self.rule.patterns.iter().position(|pattern| pattern.silent);
         let mut causes: BTreeSet<usize> = BTreeSet::new();
         for found in found {
@@ -936,6 +962,10 @@ fn describe(relation: &Relation) -> String {
         } => format!("a path of at most {hops} links `{kind}` leads from `{from}` to `{to}`"),
         Relation::CutOff { kind, from, to } => {
             format!("a failure of `{from}` cuts off `{to}` over links `{kind}`")
+        }
+        Relation::Function { name, of } => {
+            let of: Vec<String> = of.iter().map(|name| format!("`{name}`")).collect();
+            format!("function `{name}` returns `true` for {}", of.join(", "))
         }
     }
 }
@@ -1141,10 +1171,21 @@ mod tests {
                 .event(Pattern::none("b").kind("y"))
                 .relate(Relation::linked("on", "a", "b"))
                 .time(TimeLimit::new("a", "b", minutes(4))),
+            Rule::new("tested", Outcome::emit("t", "a"))
+                .event(Pattern::one("a").kind("x").kind("w"))
+                .event(Pattern::many("b", Count::at_least(2)).kind("y").kind("z"))
+                .event(Pattern::none("c").kind("w"))
+                .relate(Relation::function("in_order", ["a", "b"]))
+                .relate(Relation::function("in_order", ["c", "a"]))
+                .time(TimeLimit::new("a", "b", minutes(7)))
+                .time(TimeLimit::new("a", "c", minutes(5)).min(minutes(-2))),
         ];
-        let rules = rules
-            .into_iter()
-            .fold(RuleSet::builder(), crate::RuleSetBuilder::rule);
+        let functions =
+            crate::Functions::new().with("in_order", |events| events[0].id() < events[1].id());
+        let rules = rules.into_iter().fold(
+            RuleSet::builder().functions(functions),
+            crate::RuleSetBuilder::rule,
+        );
         let topology = Topology::builder()
             .undirected("on")
             .origin("o")
@@ -1192,16 +1233,20 @@ mod tests {
             let Applied {
                 events, ignored, ..
             } = &explainer.applied;
+            let settings = Settings {
+                ignored,
+                functions: &correlator.rules.functions,
+                topology: &correlator.topology,
+                as_of,
+            };
             for rule in correlator.rules.rules() {
                 let selections: Vec<Selection<'_>> = rule
                     .patterns
                     .iter()
                     .map(|of| explainer.selection(of))
                     .collect();
-                let topology = &correlator.topology;
-                let found = matching::matches(rule, events, ignored, topology, as_of);
-                let silent =
-                    matching::silent_matches(rule, events, &found, ignored, topology, as_of);
+                let found = matching::matches(rule, events, settings);
+                let silent = matching::silent_matches(rule, events, &found, settings);
                 let contains = |of: &[usize], event: usize, is_silent: bool| {
                     let selects = |is_absent: bool| {
                         let mut patterns = rule.patterns.iter().zip(&selections);

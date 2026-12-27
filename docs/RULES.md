@@ -260,6 +260,55 @@ rules:
   not cut off. Each failure is evaluated separately, without the failures of
   other entities.
 
+### function
+
+A condition that the other relations do not support can be implemented as a Rust
+function. The rule refers to the function by name. The following rule matches if
+a refund exceeds the payment:
+
+```yaml
+rules:
+  - id: refund-exceeds-payment
+    events:
+      - { as: paid, kind: paid }
+      - { as: refund, kind: refund }
+    relate:
+      - { same: order_id, of: [paid, refund] }
+      - { function: exceeds, of: [refund, paid] }
+    time:
+      - { from: paid, to: refund, max: 30d }
+    emit: { kind: wrong_refund, entity: refund, keep: [order_id] }
+```
+
+The application registers the function before it reads the rules:
+
+```rust
+let functions = Functions::new().with("exceeds", |events| {
+    let amount = |event: &Event| event.value("amount").and_then(|value| value.as_number());
+    match (amount(events[0]), amount(events[1])) {
+        (Some(first), Some(second)) => first > second,
+        _ => false,
+    }
+});
+let rules = RuleSet::from_yaml_with(text, functions)?;
+```
+
+- The function receives one event for each name in `of`, in the same order, and
+  returns `true` if the condition is satisfied.
+- `of` with one name evaluates each event of that entry separately.
+- At most one entry in `of` can have `count` or `sum`, including `count: 0`. The
+  function is called for each event of this entry separately, and only events
+  with the result `true` are counted.
+- If no event of an entry with `count: 0` satisfies the other relations and time
+  limits, the event is absent, and the function is not called.
+- An entry with `silent: allowed` is not accepted, because its event can be
+  missing.
+- The function must return the same result for the same events. A function that
+  reads the current time or external data can change the result between two
+  evaluations of the same events.
+- A name without a registered function is an error. The `chainette` command
+  cannot register functions and rejects such rules.
+
 ## time
 
 `{ from: a, to: b, max: 10m }` requires `b` to occur between 0 and 10 minutes
@@ -450,16 +499,13 @@ Reading stops at an unknown key or a value of an invalid type.
 
 ## Limitations
 
-The following conditions are planned:
-
-- functions registered in Rust
-
-The following conditions are not supported:
+The following conditions have no key in the rule format:
 
 - the comparison of values between two events
 - the time between two events as a value, for example to compare two durations
 - the selection of the previous or next event of a kind
 - the simultaneous failure of several entities in `cut_off`
 
-Such a condition can be computed before the events are passed to chainette and
-represented by a separate event kind.
+A [function](#function) can compare the values or the times of the events of a
+rule. The other conditions can be computed before the events are passed to
+chainette and represented by a separate event kind.

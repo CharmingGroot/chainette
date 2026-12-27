@@ -22,6 +22,10 @@ chainette is at version 0.x.
   of the other members of a group (#20).
 - `chainette`: `Report::pending` returns the matches that a later event can still
   prevent or change, with the time of the decision (#21).
+- `chainette`: `Functions` contains conditions implemented in Rust. A rule refers
+  to a function with `Relation::Function`, or with the key `function` in a rule
+  file that is read with `RuleSet::from_yaml_with` (#22).
+- `chainette`: `Value::as_number` and `Value::as_text` (#22).
 - `chainette-cli`: `run` prints pending rules, and `run --json` has the key
   `pending` (#21).
 

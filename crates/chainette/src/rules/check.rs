@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Count, Field, Limit, Outcome, Pattern, Quantity, Range, Relation, Rule, RuleError, RuleProblem,
+    Count, Field, Functions, Limit, Outcome, Pattern, Quantity, Range, Relation, Rule, RuleError,
+    RuleProblem,
 };
 use crate::{TimeSpan, Topology, Value};
 
-pub(super) fn rule(rule: &Rule) -> Vec<RuleError> {
+pub(super) fn rule(rule: &Rule, functions: &Functions) -> Vec<RuleError> {
     let mut found = Vec::new();
     if has_empty_name(rule) {
         found.push(RuleProblem::EmptyName);
     }
     patterns(rule, &mut found);
-    relations(rule, &mut found);
+    relations(rule, functions, &mut found);
     times(rule, &mut found);
     outcome(rule, &mut found);
     silent(rule, &mut found);
@@ -28,7 +29,7 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
             {
                 found.push(RuleProblem::UnknownLinkKind(kind.clone()));
             }
-            Relation::Linked { .. } => {}
+            Relation::Linked { .. } | Relation::Function { .. } => {}
             Relation::CutOff { kind, .. } => {
                 if !topology.has_paths(kind) {
                     found.push(RuleProblem::NoPaths(kind.clone()));
@@ -65,7 +66,7 @@ pub(super) fn ignored(
         .flat_map(|rule| &rule.relations)
         .filter_map(|relation| match relation {
             Relation::Same { field, .. } => Some(field),
-            Relation::Linked { .. } | Relation::CutOff { .. } => None,
+            Relation::Linked { .. } | Relation::CutOff { .. } | Relation::Function { .. } => None,
         })
         .collect();
     let fields: BTreeSet<&Field> = values.keys().chain(above.keys()).collect();
@@ -125,6 +126,7 @@ fn has_empty_name(rule: &Rule) -> bool {
         match relation {
             Relation::Same { field, .. } => fields.push(field),
             Relation::Linked { kind, .. } | Relation::CutOff { kind, .. } => names.push(kind),
+            Relation::Function { name, .. } => names.push(name),
         }
     }
     if let Outcome::Emit { kind, keep, .. } = &rule.outcome {
@@ -217,7 +219,7 @@ fn is_possible(range: Range) -> bool {
     }
 }
 
-fn relations(rule: &Rule, found: &mut Vec<RuleProblem>) {
+fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
     for relation in &rule.relations {
         match relation {
             Relation::Same { of, .. } => {
@@ -240,6 +242,23 @@ fn relations(rule: &Rule, found: &mut Vec<RuleProblem>) {
             Relation::CutOff { from, to, .. } => {
                 compared(rule, &[from.clone(), to.clone()], found);
             }
+            Relation::Function { name, of } => {
+                if !functions.contains(name) {
+                    found.push(RuleProblem::UnknownFunction(name.clone()));
+                }
+                if of.is_empty() {
+                    found.push(RuleProblem::EmptyRelation);
+                }
+                let known = named(rule, of, found);
+                if known.iter().filter(|pattern| !is_single(pattern)).count() > 1 {
+                    found.push(RuleProblem::SeveralCounts(name.clone()));
+                }
+                let silent = known.iter().filter(|pattern| pattern.silent);
+                found.extend(silent.map(|pattern| RuleProblem::SilentInFunction {
+                    function: name.clone(),
+                    event: pattern.name.clone(),
+                }));
+            }
         }
     }
 }
@@ -247,6 +266,14 @@ fn relations(rule: &Rule, found: &mut Vec<RuleProblem>) {
 /// Reports a comparison that does not include a pattern with a single event.
 /// Counted and absent events are compared only with single events.
 fn compared(rule: &Rule, names: &[String], found: &mut Vec<RuleProblem>) {
+    let known = named(rule, names, found);
+    if known.len() > 1 && !known.iter().any(|pattern| is_single(pattern)) {
+        found.push(RuleProblem::NoSingleEvent(known[0].name.clone()));
+    }
+}
+
+/// Returns the patterns and reports unknown and repeated names.
+fn named<'a>(rule: &'a Rule, names: &[String], found: &mut Vec<RuleProblem>) -> Vec<&'a Pattern> {
     let mut seen = BTreeSet::new();
     for name in names {
         if rule.pattern(name).is_none() {
@@ -255,10 +282,7 @@ fn compared(rule: &Rule, names: &[String], found: &mut Vec<RuleProblem>) {
             found.push(RuleProblem::SameEvent(name.clone()));
         }
     }
-    let known: Vec<&Pattern> = seen.iter().filter_map(|name| rule.pattern(name)).collect();
-    if known.len() > 1 && !known.iter().any(|pattern| is_single(pattern)) {
-        found.push(RuleProblem::NoSingleEvent(known[0].name.clone()));
-    }
+    seen.iter().filter_map(|name| rule.pattern(name)).collect()
 }
 
 fn is_single(pattern: &Pattern) -> bool {
@@ -347,7 +371,7 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
                 .is_some_and(|other| other.quantity != Quantity::None)
         };
         let has_link = rule.relations.iter().any(|relation| match relation {
-            Relation::Same { .. } => false,
+            Relation::Same { .. } | Relation::Function { .. } => false,
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 (from == name && occurs(to)) || (to == name && occurs(from))
             }

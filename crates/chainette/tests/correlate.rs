@@ -1,7 +1,8 @@
 #![cfg(feature = "yaml")]
 
 use chainette::{
-    Cause, Correlator, Event, EventError, Incident, Number, Report, RuleSet, Timestamp, Topology,
+    Cause, Correlator, Event, EventError, Functions, Incident, Number, Report, RuleSet, Timestamp,
+    Topology,
 };
 
 fn minute(minute: i64) -> Timestamp {
@@ -31,7 +32,18 @@ fn event(line: &str) -> Event {
 }
 
 fn run_in(topology: &str, rules: &str, events: &[&str], as_of: i64) -> Report {
-    let rules = RuleSet::from_yaml(rules).unwrap_or_else(|errors| panic!("{errors}"));
+    run_with(Functions::new(), topology, rules, events, as_of)
+}
+
+fn run_with(
+    functions: Functions,
+    topology: &str,
+    rules: &str,
+    events: &[&str],
+    as_of: i64,
+) -> Report {
+    let rules =
+        RuleSet::from_yaml_with(rules, functions).unwrap_or_else(|errors| panic!("{errors}"));
     let topology = Topology::from_yaml(topology).unwrap_or_else(|errors| panic!("{errors}"));
     Correlator::new(rules, topology)
         .unwrap_or_else(|errors| panic!("{errors}"))
@@ -1500,5 +1512,139 @@ fn pending_matches_are_sorted_by_time() {
     assert_eq!(
         pending(&report),
         ["second@3: 1", "third@6: 1", "first@9: 1"]
+    );
+}
+
+#[test]
+fn a_function_receives_the_events_in_the_order_of_the_relation() {
+    let functions = Functions::new()
+        .with("exceeds", |events| {
+            let sum = |event: &Event| event.value("sum").and_then(|value| value.as_number());
+            sum(events[0]) > sum(events[1])
+        })
+        .with("three", |events| {
+            let ids: Vec<&str> = events.iter().map(|event| event.id()).collect();
+            ids == ["3", "1", "2"]
+        });
+    let run = |relation: &str, events: &[&str]| {
+        let rules = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: p, kind: paid }}, {{ as: q, kind: kept }}, {{ as: r, kind: refund }}]
+    relate: [{relation}]
+    time: [{{ from: p, to: r, max: 1h }}, {{ from: p, to: q, max: 1h }}]
+    emit: {{ kind: f, entity: r }}
+"
+        );
+        found(&run_with(functions.clone(), "{}", &rules, events, 100))
+    };
+    let events = ["1 0 paid a sum=5", "2 1 kept b sum=5", "3 2 refund c sum=8"];
+    let match_ = ["c@2: 1 2 3"];
+    let none: [&str; 0] = [];
+    assert_eq!(run("{ function: exceeds, of: [r, p] }", &events), match_);
+    assert_eq!(run("{ function: exceeds, of: [p, r] }", &events), none);
+    assert_eq!(run("{ function: exceeds, of: [p, q] }", &events), none);
+    assert_eq!(run("{ function: three, of: [r, p, q] }", &events), match_);
+    assert_eq!(run("{ function: three, of: [p, q, r] }", &events), none);
+}
+
+#[test]
+fn a_function_selects_counted_and_absent_events() {
+    let functions = Functions::new().with("late", |events| events[0].at() >= minute(10));
+    let run = |entry: &str, events: &[&str]| {
+        let rules = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b, {entry} }}]
+    relate: [{{ function: late, of: [b] }}]
+    time: [{{ from: a, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: a }}
+"
+        );
+        let report = run_with(functions.clone(), "{}", &rules, events, 100);
+        found(&report)
+    };
+    let events = ["1 0 a x", "2 5 b x", "3 11 b x", "4 12 b x"];
+    let none: [&str; 0] = [];
+    assert_eq!(run("count: { gte: 2 }", &events), ["x@12: 1 3 4"]);
+    assert_eq!(run("count: { gte: 3 }", &events), none);
+    assert_eq!(run("count: 0", &events), none);
+    assert_eq!(run("count: 0", &events[..2]), ["x@60: 1"]);
+
+    let alone = "
+rules:
+  - id: r
+    events: [{ as: b, kind: b, count: { gte: 2 }, span: 1h }]
+    relate: [{ function: late, of: [b] }]
+    emit: { kind: f, entity: b }
+";
+    let report = run_with(functions, "{}", alone, &events, 100);
+    assert_eq!(found(&report), ["x@12: 3 4"]);
+}
+
+/// A function that compares a value produces the same report as `same`. `same` also
+/// requires the value if no other event occurs, which is a second relation here.
+#[test]
+fn a_function_agrees_with_the_same_condition() {
+    let functions = Functions::new().with("same_v", |events| {
+        let first = events[0].value("v");
+        first.is_some() && events.iter().all(|event| event.value("v") == first)
+    });
+    let rules = |relation: &str| {
+        let of = |names: &str| format!("{{ {relation}, of: [{names}] }}");
+        format!(
+            "
+rules:
+  - id: pair
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b }}, {{ as: c, kind: a }}]
+    relate: [{}]
+    time: [{{ from: a, to: b, max: 6m }}, {{ from: b, to: c, min: -3m, max: 6m }}]
+    emit: {{ kind: pair, entity: b }}
+  - id: counted
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b, count: {{ gte: 2 }}, span: 4m }}]
+    relate: [{}]
+    time: [{{ from: a, to: b, max: 8m }}]
+    cause: a
+  - id: absent
+    events: [{{ as: a, kind: b }}, {{ as: b, kind: a, count: 0 }}]
+    relate: [{}]
+    time: [{{ from: a, to: b, min: -2m, max: 5m }}]
+    emit: {{ kind: missing, entity: a }}
+",
+            of("a, b, c"),
+            of("b, a"),
+            [of("a, b"), of("a")].join(", ")
+        )
+    };
+    let (with_function, with_same) = (rules("function: same_v"), rules("same: v"));
+    let mut seed: u64 = 5;
+    let mut random = |limit: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % limit
+    };
+    let mut created = [0; 2];
+    let (mut incidents, mut waiting) = (0, 0);
+    for _ in 0..300 {
+        let events: Vec<String> = (0..10)
+            .map(|i| {
+                let (at, kind) = (random(16), ["a", "b"][random(2) as usize]);
+                let value = ["", " v=1", " v=2", " v=x"][random(4) as usize];
+                format!("e{i} {at} {kind} n{}{value}", random(3))
+            })
+            .collect();
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
+        let report = run_with(functions.clone(), "{}", &with_function, &events, 17);
+        assert_eq!(report, run_in("{}", &with_same, &events, 17), "{events:?}");
+        for finding in report.created() {
+            created[usize::from(finding.rule() == "pair")] += 1;
+        }
+        incidents += report.incidents().len();
+        waiting += report.pending().len();
+    }
+    assert!(
+        created.iter().all(|&created| created > 50) && incidents > 50 && waiting > 20,
+        "{created:?} {incidents} {waiting}"
     );
 }

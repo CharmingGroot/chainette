@@ -128,6 +128,18 @@ pub enum RuleProblem {
     SilentKind(String),
     /// A pattern that accepts entities without an event has no link relation.
     SilentWithoutLink(String),
+    /// No function has this name. Functions are set with
+    /// [`RuleSetBuilder::functions`](crate::RuleSetBuilder::functions).
+    UnknownFunction(String),
+    /// A function refers to more than one pattern with a count or an absent event.
+    SeveralCounts(String),
+    /// A function refers to a pattern that accepts entities without an event.
+    SilentInFunction {
+        /// The name of the function.
+        function: String,
+        /// The pattern.
+        event: String,
+    },
     /// The topology does not contain a link of this kind.
     UnknownLinkKind(String),
     /// No origin has an outgoing link of this kind.
@@ -207,6 +219,16 @@ impl fmt::Display for RuleProblem {
             ),
             Self::SilentWithoutLink(name) => {
                 write!(f, "silent event `{name}` requires a link relation")
+            }
+            Self::UnknownFunction(name) => {
+                write!(f, "no function is registered with the name `{name}`")
+            }
+            Self::SeveralCounts(name) => write!(
+                f,
+                "function `{name}` refers to more than one event with `count` or `sum`"
+            ),
+            Self::SilentInFunction { function, event } => {
+                write!(f, "function `{function}` refers to silent event `{event}`")
             }
             Self::UnknownLinkKind(kind) => {
                 write!(f, "the topology does not contain a `{kind}` link")

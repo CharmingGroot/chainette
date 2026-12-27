@@ -259,6 +259,24 @@ pub enum Value {
     Number(Number),
 }
 
+impl Value {
+    /// Returns the number, or `None` for a text.
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(number) => Some(number.get()),
+            Self::Text(_) => None,
+        }
+    }
+
+    /// Returns the text, or `None` for a number.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Number(_) => None,
+        }
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

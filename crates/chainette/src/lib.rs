@@ -39,7 +39,7 @@ pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanatio
 pub use file::{FileError, FileProblem};
 pub use report::{Cause, Finding, IgnoredValue, Incident, Link, Pending, Report};
 pub use rules::{
-    Count, Field, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError, RuleProblem,
-    RuleSet, RuleSetBuilder, TimeLimit,
+    Count, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError,
+    RuleProblem, RuleSet, RuleSetBuilder, TimeLimit,
 };
 pub use topology::{Topology, TopologyBuilder, TopologyError};
