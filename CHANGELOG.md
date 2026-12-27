@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.2.0 (2026-12-27)
+
 ### Added
 
 - `chainette`: `peers` in the limits of a value compares the value with the median
@@ -28,6 +30,12 @@ chainette is at version 0.x.
 - `chainette`: `Value::as_number` and `Value::as_text` (#22).
 - `chainette-cli`: `run` prints pending rules, and `run --json` has the key
   `pending` (#21).
+
+### Changed
+
+- `chainette`: `RuleSet`, `RuleSetBuilder`, `Correlator` and `Explainer` no longer
+  implement `UnwindSafe` and `RefUnwindSafe`, because they can contain functions
+  (#22).
 
 ## 0.1.0 (2026-12-25)
 
