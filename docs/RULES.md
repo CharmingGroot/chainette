@@ -277,7 +277,7 @@ entries other than `count: 0`.
 The absence of an event is confirmed after the time limit has passed. Each
 evaluation receives the time up to which the events are complete. If a shipment
 is expected within 48 hours of a payment, the rule produces no result before the
-48 hours have passed.
+48 hours have passed. Until then, the rule is reported as [pending](#result).
 
 An absent event can also precede another event. The following rule matches a disk
 peak without a backup in the previous 30 minutes:
@@ -394,6 +394,7 @@ The result of a run contains:
 |---|---|
 | incidents | events with a common cause |
 | findings | events created with `emit` that no other rule uses |
+| pending rules | matches that depend on events after the time of the evaluation |
 | unexplained events | input events that are not part of an incident or a created event, except for `context` kinds |
 | ignored values | values excluded by `above` |
 
@@ -421,6 +422,19 @@ A failure without an event often results in a tie. If only one device is
 unreachable, a failure of the device and a failure of each device on its only path
 explain the event equally well. Additional rules, such as a rule for events of
 neighboring devices, resolve the tie.
+
+### Pending rules
+
+A rule is pending if it would match without further events, but a later event can
+still prevent or change the match. This applies to a rule with `count: 0` before the end of
+its time limit, and to a rule with `peers` before the end of `within`. Each entry
+contains the rule, the events found so far and the time at which the match is
+decided.
+
+- Pending rules create no event and no causal link. Their events are listed as
+  unexplained unless another rule explains them.
+- A rule that uses the event of a pending rule is not listed.
+- A cause without an event (`silent: allowed`) is not listed.
 
 ## Errors
 

@@ -20,6 +20,10 @@ chainette is at version 0.x.
 
 - `chainette`: `peers` in the limits of a value compares the value with the median
   of the other members of a group (#20).
+- `chainette`: `Report::pending` returns the matches that a later event can still
+  prevent or change, with the time of the decision (#21).
+- `chainette-cli`: `run` prints pending rules, and `run --json` has the key
+  `pending` (#21).
 
 ## 0.1.0 (2026-12-25)
 

@@ -37,7 +37,7 @@ pub use event::{Event, Number, TimeSpan, Timestamp, TimestampError, Value};
 pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanation};
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem};
-pub use report::{Cause, Finding, IgnoredValue, Incident, Link, Report};
+pub use report::{Cause, Finding, IgnoredValue, Incident, Link, Pending, Report};
 pub use rules::{
     Count, Field, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError, RuleProblem,
     RuleSet, RuleSetBuilder, TimeLimit,

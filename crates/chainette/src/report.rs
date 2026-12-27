@@ -8,6 +8,7 @@ pub struct Report {
     pub(crate) incidents: Vec<Incident>,
     pub(crate) unexplained: Vec<String>,
     pub(crate) created: Vec<Finding>,
+    pub(crate) pending: Vec<Pending>,
     pub(crate) ignored: Vec<IgnoredValue>,
 }
 
@@ -33,6 +34,12 @@ impl Report {
     /// of application, and sorted by time within each rule.
     pub fn created(&self) -> &[Finding] {
         &self.created
+    }
+
+    /// Returns the matches that are not decided yet, sorted by the time of the
+    /// decision.
+    pub fn pending(&self) -> &[Pending] {
+        &self.pending
     }
 
     /// Returns the values excluded by
@@ -80,6 +87,43 @@ impl Finding {
     /// Returns `true` if another rule uses the created event.
     pub fn is_used(&self) -> bool {
         self.is_used
+    }
+}
+
+/// A match of a rule that depends on events after the time of the evaluation.
+///
+/// The rule matches at [`Pending::until`] if no other events occur. A later event can
+/// prevent the match or become part of it. Examples are the occurrence of an absent
+/// event, and a value that changes the comparison with a group.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pending {
+    pub(crate) until: Timestamp,
+    pub(crate) rule: String,
+    pub(crate) version: u32,
+    pub(crate) events: BTreeMap<String, Vec<String>>,
+}
+
+impl Pending {
+    /// Returns the time at which the match is decided. An evaluation decides the
+    /// match if its events are complete up to this time.
+    pub fn until(&self) -> Timestamp {
+        self.until
+    }
+
+    /// Returns the id of the rule.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// Returns the version of the rule.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// Returns the ids of the matched events for each pattern name, sorted by
+    /// time. The list is empty for an absent event.
+    pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.events
     }
 }
 

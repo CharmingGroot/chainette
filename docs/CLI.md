@@ -22,7 +22,8 @@ chainette explain --rules <file> [options] <events> [id]...
 [RULES.md](RULES.md) describes the rule file and the topology file.
 
 The absence of an event is confirmed only if its time limit ends at or before the
-time given by `--as-of`. The default is the time of the latest event.
+time given by `--as-of`. The default is the time of the latest event. Rules that wait
+for the end of a time limit are listed as pending.
 
 ## Events
 
@@ -53,8 +54,8 @@ Without `--topology`, link kinds and group kinds are not verified.
 
 ## run
 
-`run` prints the incidents, the findings, the unexplained events and the ignored
-values. `--json` prints an object with the following keys:
+`run` prints the incidents, the findings, the pending rules, the unexplained events
+and the ignored values. `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
@@ -67,6 +68,8 @@ values. `--json` prints an object with the following keys:
 | `created` | events created with `emit`, with `rule`, `version`, `event`, `from` and `used` |
 | `created[].from` | ids of the matched events for each entry of the rule |
 | `created[].used` | `true` if another rule uses the event |
+| `pending` | rules that are not decided yet, sorted by time, with `rule`, `version`, `until` and `from` |
+| `pending[].until` | time at which the rule is decided |
 | `unexplained` | ids of the unexplained events |
 | `ignored` | values excluded by `above`, with `field`, `value` and `events` |
 

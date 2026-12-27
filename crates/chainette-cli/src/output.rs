@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use chainette::{
-    Cause, Event, Explanation, Finding, IgnoredValue, Incident, Link, Report, Timestamp, Value,
+    Cause, Event, Explanation, Finding, IgnoredValue, Incident, Link, Pending, Report, Timestamp,
+    Value,
 };
 use serde::Serialize;
 
@@ -12,6 +13,7 @@ pub struct ReportEntry<'a> {
     as_of: String,
     incidents: Vec<IncidentEntry<'a>>,
     created: Vec<FindingEntry<'a>>,
+    pending: Vec<PendingEntry<'a>>,
     unexplained: &'a [String],
     ignored: Vec<IgnoredEntry<'a>>,
 }
@@ -60,6 +62,14 @@ struct CreatedEntry<'a> {
 }
 
 #[derive(Serialize)]
+struct PendingEntry<'a> {
+    rule: &'a str,
+    version: u32,
+    until: String,
+    from: &'a BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Serialize)]
 struct IgnoredEntry<'a> {
     field: String,
     value: ValueEntry<'a>,
@@ -88,6 +98,7 @@ impl<'a> ReportEntry<'a> {
             as_of: as_of.to_string(),
             incidents: report.incidents().iter().map(incident_entry).collect(),
             created: report.created().iter().map(finding_entry).collect(),
+            pending: report.pending().iter().map(pending_entry).collect(),
             unexplained: report.unexplained(),
             ignored: report.ignored().iter().map(ignored_entry).collect(),
         }
@@ -142,6 +153,15 @@ fn finding_entry(finding: &Finding) -> FindingEntry<'_> {
     }
 }
 
+fn pending_entry(pending: &Pending) -> PendingEntry<'_> {
+    PendingEntry {
+        rule: pending.rule(),
+        version: pending.version(),
+        until: pending.until().to_string(),
+        from: pending.events(),
+    }
+}
+
 fn ignored_entry(ignored: &IgnoredValue) -> IgnoredEntry<'_> {
     IgnoredEntry {
         field: ignored.field().to_string(),
@@ -178,14 +198,14 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
         }
     }
     for finding in report.findings() {
-        let from: Vec<&str> = finding
-            .events()
-            .values()
-            .flatten()
-            .map(String::as_str)
-            .collect();
         let event = event_text(finding.event());
-        lines.push(format!("finding: {event}, from {}", from.join(", ")));
+        let from = ids_text(finding.events());
+        lines.push(format!("finding: {event}, from {from}"));
+    }
+    for pending in report.pending() {
+        let (rule, until) = (pending.rule(), pending.until());
+        let from = ids_text(pending.events());
+        lines.push(format!("pending: rule {rule}, until {until}, from {from}"));
     }
     for id in report.unexplained() {
         let event = events.get(id.as_str());
@@ -200,6 +220,11 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
         lines.push("no results".to_owned());
     }
     lines.join("\n") + "\n"
+}
+
+fn ids_text(events: &BTreeMap<String, Vec<String>>) -> String {
+    let ids: Vec<&str> = events.values().flatten().map(String::as_str).collect();
+    ids.join(", ")
 }
 
 fn event_text(event: &Event) -> String {
