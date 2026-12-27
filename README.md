@@ -72,6 +72,9 @@ rules:
 The feature `yaml` reads rules and topologies from YAML. Without it, the library
 has no dependencies, and rules are created with `Rule::new`.
 
+A condition that the rule format does not support can be registered as a Rust
+[function](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#function).
+
 ## Command line
 
 ```sh
