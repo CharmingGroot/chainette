@@ -53,6 +53,28 @@ pub(crate) fn matches(
     found
 }
 
+/// Returns the matches that are undecided at `as_of`. They are found if no other
+/// events occur. `found` contains the matches at `as_of`.
+pub(crate) fn undecided_matches(
+    rule: &Rule,
+    events: &[Event],
+    found: &BTreeSet<Match>,
+    ignored: &Ignored,
+    topology: &Topology,
+) -> BTreeSet<Match> {
+    let is_undecided = |pattern: &Pattern| {
+        pattern.quantity == Quantity::None
+            || pattern.limits.iter().any(|limit| limit.peers.is_some())
+    };
+    if !rule.patterns.iter().any(is_undecided) {
+        return BTreeSet::new();
+    }
+    let end_of_time = Timestamp::from_millis(i64::MAX);
+    let mut all = matches(rule, events, ignored, topology, end_of_time);
+    all.retain(|one| !found.contains(one));
+    all
+}
+
 /// The events and the settings for [`first_match`].
 pub(crate) struct Given<'a> {
     /// The events, followed by the assumed causes of a silent pattern.

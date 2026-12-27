@@ -5,8 +5,8 @@ use std::fmt;
 use crate::causes::{Graph, Group};
 use crate::matching::{self, Ignored, Match, SilentMatch};
 use crate::{
-    Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Report, Rule, RuleError,
-    RuleSet, Timestamp, Topology, Value,
+    Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Report, Rule,
+    RuleError, RuleSet, Timestamp, Topology, Value,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -52,6 +52,7 @@ pub(crate) struct Applied {
     pub(crate) ignored: Ignored,
     reported: Vec<IgnoredValue>,
     created: Vec<Finding>,
+    pending: Vec<Pending>,
     /// The events of each created event.
     sources: Vec<BTreeSet<usize>>,
     /// The cause, the effect and the position of the rule.
@@ -90,6 +91,7 @@ impl Correlator {
             given,
             reported,
             mut created,
+            pending,
             sources,
             mut links,
             silent,
@@ -115,6 +117,7 @@ impl Correlator {
             unexplained: self.unexplained(&events, &graph, &groups),
             incidents: self.incidents(&events, &silent, groups, &links),
             created,
+            pending,
             ignored: reported,
         })
     }
@@ -130,12 +133,16 @@ impl Correlator {
         let mut ids: BTreeSet<String> = events.iter().map(|event| event.id().to_owned()).collect();
         let given = events.len();
         let mut created: Vec<Finding> = Vec::new();
+        let mut pending: Vec<Pending> = Vec::new();
         let mut sources: Vec<BTreeSet<usize>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
         for (position, rule) in self.rules.rules().iter().enumerate() {
             let found = matching::matches(rule, &events, &ignored, &self.topology, as_of);
+            let undecided =
+                matching::undecided_matches(rule, &events, &found, &ignored, &self.topology);
             let Outcome::Emit { kind, entity, keep } = &rule.outcome else {
+                pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
                 silent.extend(
                     matching::silent_matches(
                         rule,
@@ -154,17 +161,15 @@ impl Correlator {
                 continue;
             };
             let mut seen = BTreeSet::new();
+            let mut is_new = |place: usize, all: &[usize], events: &[Event]| {
+                seen.insert((events[place].entity().to_owned(), all.to_vec()))
+            };
             let mut numbers = 1..;
             for Match { at, events: of } in found {
-                let place = rule
-                    .patterns
-                    .iter()
-                    .position(|pattern| pattern.name == *entity)
-                    .and_then(|pattern| of[pattern].last());
-                let Some(&place) = place else { continue };
-                let mut all: Vec<usize> = of.iter().flatten().copied().collect();
-                all.sort_unstable_by_key(|&event| (events[event].at(), event));
-                if !seen.insert((events[place].entity().to_owned(), all.clone())) {
+                let Some((place, all)) = placed(rule, entity, &of, &events) else {
+                    continue;
+                };
+                if !is_new(place, &all, &events) {
                     continue;
                 }
                 for used in all.iter().filter_map(|event| event.checked_sub(given)) {
@@ -188,7 +193,14 @@ impl Correlator {
                 sources.push(all.into_iter().collect());
                 events.push(event);
             }
+            for found in &undecided {
+                let placed = placed(rule, entity, &found.events, &events);
+                if placed.is_some_and(|(place, all)| is_new(place, &all, &events)) {
+                    pending.push(waiting(rule, found, &events));
+                }
+            }
         }
+        pending.sort_unstable();
 
         Ok(Applied {
             events,
@@ -196,6 +208,7 @@ impl Correlator {
             ignored,
             reported,
             created,
+            pending,
             sources,
             links,
             silent,
@@ -373,20 +386,51 @@ fn silent_causes(
     causes
 }
 
+/// Returns the event that provides the entity of the created event, and all events
+/// of the match sorted by time.
+fn placed(
+    rule: &Rule,
+    entity: &str,
+    of: &[Vec<usize>],
+    events: &[Event],
+) -> Option<(usize, Vec<usize>)> {
+    let mut patterns = rule.patterns.iter();
+    let pattern = patterns.position(|pattern| pattern.name == entity)?;
+    let place = *of[pattern].last()?;
+    let mut all: Vec<usize> = of.concat();
+    all.sort_unstable_by_key(|&event| (events[event].at(), event));
+    Some((place, all))
+}
+
 fn finding(rule: &Rule, event: Event, of: &[Vec<usize>], events: &[Event]) -> Finding {
-    let ids = |of: &Vec<usize>| of.iter().map(|&i| events[i].id().to_owned()).collect();
     Finding {
         event,
         rule: rule.id.clone(),
         version: rule.version,
-        events: rule
-            .patterns
-            .iter()
-            .zip(of)
-            .map(|(pattern, of)| (pattern.name.clone(), ids(of)))
-            .collect(),
+        events: ids_by_pattern(rule, of, events),
         is_used: false,
     }
+}
+
+fn waiting(rule: &Rule, found: &Match, events: &[Event]) -> Pending {
+    Pending {
+        until: found.at,
+        rule: rule.id.clone(),
+        version: rule.version,
+        events: ids_by_pattern(rule, &found.events, events),
+    }
+}
+
+fn ids_by_pattern(
+    rule: &Rule,
+    of: &[Vec<usize>],
+    events: &[Event],
+) -> BTreeMap<String, Vec<String>> {
+    let ids = |of: &Vec<usize>| of.iter().map(|&i| events[i].id().to_owned()).collect();
+    let of_patterns = rule.patterns.iter().zip(of);
+    of_patterns
+        .map(|(pattern, of)| (pattern.name.clone(), ids(of)))
+        .collect()
 }
 
 /// Sorts the events by id, which makes the result independent of the input order.

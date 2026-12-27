@@ -1307,3 +1307,198 @@ fn comparisons_with_a_group_agree_with_a_direct_calculation() {
     }
     assert!(selected > 100, "{selected}");
 }
+
+/// Each pending match as `rule@minute: ids`.
+fn pending(report: &Report) -> Vec<String> {
+    let pending = report.pending().iter().map(|pending| {
+        let ids: Vec<&str> = pending
+            .events()
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let until = pending.until().as_millis() / 60_000;
+        format!("{}@{until}: {}", pending.rule(), ids.join(" "))
+    });
+    pending.collect()
+}
+
+#[test]
+fn a_rule_is_pending_until_the_absence_is_decided() {
+    let rules = "
+rules:
+  - id: no-reply
+    events: [{ as: ask, kind: ask }, { as: reply, kind: reply, count: 0 }]
+    relate: [{ same: entity, of: [ask, reply] }]
+    time: [{ from: ask, to: reply, max: 10m }]
+    emit: { kind: no_reply, entity: ask }
+  - id: ignored
+    events: [{ as: n, kind: no_reply }, { as: call, kind: call, count: 0 }]
+    time: [{ from: n, to: call, max: 5m }]
+    emit: { kind: ignored, entity: n }
+";
+    let run = |events: &[&str], as_of| {
+        let report = run_in("{}", rules, events, as_of);
+        (found(&report), pending(&report))
+    };
+    let none = Vec::<String>::new;
+    let list = |all: &[&str]| -> Vec<String> { all.iter().map(ToString::to_string).collect() };
+    let asked = ["a1 5 ask x", "a2 3 ask y"];
+    let both = list(&["no-reply@13: a2", "no-reply@15: a1"]);
+    assert_eq!(run(&asked, 5), (none(), both));
+    assert_eq!(
+        run(&asked, 13),
+        (
+            list(&["y@13: a2"]),
+            list(&["no-reply@15: a1", "ignored@18: no-reply#1"])
+        )
+    );
+    assert_eq!(run(&asked, 20).1, none());
+    assert_eq!(
+        run(&["a1 5 ask x", "r1 6 reply x"], 7),
+        (none(), none()),
+        "a reply decides the rule"
+    );
+    let report = run_in("{}", rules, &asked, 13);
+    assert_eq!(report.pending()[0].events()["reply"], none());
+    assert_eq!(report.unexplained(), ["a1"]);
+}
+
+#[test]
+fn rules_with_a_cause_and_comparisons_can_be_pending() {
+    let rules = "
+rules:
+  - id: caused
+    events:
+      - { as: c, kind: peak }
+      - { as: e, kind: slow, count: { gte: 1 } }
+      - { as: end, kind: ended, count: 0 }
+    time: [{ from: c, to: e, max: 5m }, { from: c, to: end, max: 9m }]
+    cause: c
+";
+    let events = ["c1 1 peak x", "e1 2 slow y"];
+    let report = run_in("{}", rules, &events, 9);
+    assert_eq!(pending(&report), ["caused@10: c1 e1"]);
+    assert!(report.incidents().is_empty());
+    let report = run_in("{}", rules, &events, 10);
+    assert!(pending(&report).is_empty());
+    assert_eq!(report.incidents().len(), 1);
+
+    let rules = format!(
+        "rules: [{{ id: r, events: [{{ as: x, kind: load, value: {{ load: {} }} }}], emit: {{ kind: o, entity: x }} }}]",
+        peers("gte: 3")
+    );
+    let events = [
+        "1 5 load a load=9",
+        "2 5 load b load=1",
+        "3 5 load c load=1",
+    ];
+    assert_eq!(pending(&run_in(POOL, &rules, &events, 6)), ["r@7: 1"]);
+    assert!(pending(&run_in(POOL, &rules, &events, 7)).is_empty());
+    let few = &events[..2];
+    assert!(pending(&run_in(POOL, &rules, few, 6)).is_empty());
+}
+
+#[test]
+fn equal_events_are_pending_once() {
+    let rules = "
+rules:
+  - id: pair
+    events: [{ as: a, kind: x }, { as: b, kind: x }, { as: c, kind: y, count: 0 }]
+    relate: [{ same: entity, of: [a, b] }]
+    time: [{ from: a, to: b, min: -5m, max: 5m }, { from: a, to: c, max: 10m }]
+    emit: { kind: pair, entity: a }
+";
+    let events = ["1 0 x s", "2 2 x s"];
+    assert_eq!(pending(&run_in("{}", rules, &events, 5)), ["pair@10: 1 2"]);
+    let report = run_in("{}", rules, &events, 11);
+    assert_eq!(found(&report), ["s@10: 1 2"]);
+    assert!(pending(&report).is_empty());
+}
+
+/// The pending matches are the additional results of a later evaluation of the same
+/// events. A pending match without a result was changed by a later event.
+#[test]
+fn pending_matches_agree_with_a_later_evaluation() {
+    let rules = "
+rules:
+  - id: r
+    events:
+      - { as: a, kind: a }
+      - { as: b, kind: b, count: { gte: 2 } }
+      - { as: c, kind: c, count: 0 }
+    relate: [{ same: entity, of: [a, c] }]
+    time: [{ from: a, to: b, max: 6m }, { from: a, to: c, min: -1m, max: 8m }]
+    emit: { kind: r, entity: a }
+";
+    let mut seed: u64 = 3;
+    let mut random = |limit: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % limit
+    };
+    let (mut confirmed, mut prevented) = (0, 0);
+    for _ in 0..500 {
+        let events: Vec<(i64, String)> = (0..8)
+            .map(|i| {
+                let at = random(16);
+                let kind = ["a", "b", "b", "c"][random(4) as usize];
+                let entity = ["x", "y", "z"][random(3) as usize];
+                (at, format!("e{i} {at} {kind} {entity}"))
+            })
+            .collect();
+        let as_of = 4 + random(10);
+        let until = |end: i64| -> Vec<&str> {
+            let known = events.iter().filter(|(at, _)| *at <= end);
+            known.map(|(_, line)| line.as_str()).collect()
+        };
+        let early = run_in("{}", rules, &until(as_of), as_of);
+        let mut expected: Vec<String> = found(&run_in("{}", rules, &until(as_of), 60))
+            .into_iter()
+            .filter(|one| !found(&early).contains(one))
+            .map(|one| format!("r@{}", one.split_once('@').unwrap().1))
+            .collect();
+        expected.sort_unstable();
+        let mut listed = pending(&early);
+        listed.sort_unstable();
+        assert_eq!(listed, expected, "{events:?} {as_of}");
+
+        let late = found(&run_in("{}", rules, &until(60), 60));
+        let late: Vec<&str> = late
+            .iter()
+            .map(|one| one.split_once('@').unwrap().1)
+            .collect();
+        for one in &listed {
+            if late.contains(&one.split_once('@').unwrap().1) {
+                confirmed += 1;
+            } else {
+                assert!(events.iter().any(|(at, _)| *at > as_of), "{one}");
+                prevented += 1;
+            }
+        }
+    }
+    assert!(confirmed > 50 && prevented > 20, "{confirmed} {prevented}");
+}
+
+#[test]
+fn pending_matches_are_sorted_by_time() {
+    let rule = |id: &str, max: &str| {
+        format!(
+            "
+  - id: {id}
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b, count: 0 }}]
+    time: [{{ from: a, to: b, max: {max} }}]
+    emit: {{ kind: {id}, entity: a }}"
+        )
+    };
+    let rules = format!(
+        "rules:{}{}{}",
+        rule("first", "9m"),
+        rule("second", "3m"),
+        rule("third", "6m")
+    );
+    let report = run_in("{}", &rules, &["1 0 a x"], 1);
+    assert_eq!(
+        pending(&report),
+        ["second@3: 1", "third@6: 1", "first@9: 1"]
+    );
+}

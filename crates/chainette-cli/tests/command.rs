@@ -140,6 +140,7 @@ rules:
             "links": [{ "cause": "1", "effect": "2", "rule": "slow", "version": 4 }],
         }],
         "created": [],
+        "pending": [],
         "unexplained": ["3", "4"],
         "ignored": [],
     });
@@ -218,6 +219,17 @@ fn every_example_gives_the_report_of_the_library() {
             assert_eq!(found["events"], serde_json::json!(incident.events()));
             let effects: Vec<&str> = incident.links().iter().map(|link| link.effect()).collect();
             assert_eq!(texts(&found["links"], "effect"), effects);
+        }
+        let pending = found["pending"].as_array().unwrap();
+        assert_eq!(pending.len(), report.pending().len());
+        for (found, pending) in pending.iter().zip(report.pending()) {
+            let expected = serde_json::json!({
+                "rule": pending.rule(),
+                "version": pending.version(),
+                "until": pending.until().to_string(),
+                "from": pending.events(),
+            });
+            assert_eq!(*found, expected);
         }
         let created = found["created"].as_array().unwrap();
         assert_eq!(created.len(), report.created().len());
@@ -454,4 +466,16 @@ rules:
     let found = "finding: twice#1 (double at e, 2026-01-05T10:00:00Z), from 1, 2, 3\n";
     assert_eq!(run(&format!("{first}{same}{other}")), found);
     assert_eq!(run(""), "no results\n");
+}
+
+#[test]
+fn the_text_output_lists_pending_rules() {
+    let output = run(&with_options(
+        "run",
+        &options("orders"),
+        &["orders/events.jsonl"],
+    ));
+    let (code, text, _) = result(&output);
+    let line = "pending: rule paid-not-shipped, until 2026-01-09T09:00:00Z, from p6\n";
+    assert!(code == 0 && text.ends_with(line), "{text}");
 }
