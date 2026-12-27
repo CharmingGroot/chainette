@@ -136,6 +136,7 @@ enum Silent {
 #[serde(deny_unknown_fields)]
 struct RelationEntry {
     same: Option<FieldEntry>,
+    function: Option<String>,
     of: Option<Vec<String>>,
     linked: Option<String>,
     hops: Option<u32>,
@@ -329,6 +330,7 @@ impl RelationEntry {
         match self {
             Self {
                 same: Some(FieldEntry(field)),
+                function: None,
                 of: Some(of),
                 linked: None,
                 hops: None,
@@ -338,6 +340,17 @@ impl RelationEntry {
             } => Some(Relation::same(field, of)),
             Self {
                 same: None,
+                function: Some(name),
+                of: Some(of),
+                linked: None,
+                hops: None,
+                cut_off: None,
+                from: None,
+                to: None,
+            } => Some(Relation::function(name, of)),
+            Self {
+                same: None,
+                function: None,
                 of: None,
                 linked: Some(kind),
                 hops,
@@ -347,6 +360,7 @@ impl RelationEntry {
             } => Some(Relation::linked_within(kind, from, to, hops.unwrap_or(1))),
             Self {
                 same: None,
+                function: None,
                 of: None,
                 linked: None,
                 hops: None,

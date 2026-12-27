@@ -417,3 +417,53 @@ fn a_match_lists_its_events() {
         explanation.clone()
     });
 }
+
+#[test]
+fn an_explanation_lists_the_events_that_a_function_rejects() {
+    let functions = chainette::Functions::new().with("in_order", |events| {
+        events.windows(2).all(|pair| pair[0].id() < pair[1].id())
+    });
+    let rules = "
+rules:
+  - id: r
+    events:
+      - { as: a, kind: a }
+      - { as: b, kind: b, count: { gte: 1 } }
+      - { as: c, kind: c, count: 0 }
+    relate: [{ function: in_order, of: [a, b] }, { function: in_order, of: [a, c] }]
+    time: [{ from: a, to: b, max: 5m }, { from: a, to: c, max: 5m }]
+    emit: { kind: d, entity: a }
+";
+    let rules = RuleSet::from_yaml_with(rules, functions).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let lines = [
+        "3 0 a x", "1 1 b x", "2 1 b x", "4 1 b x", "5 2 c x", "6 90 a x", "7 91 b x",
+    ];
+    let as_of = Timestamp::from_millis(200 * 60_000);
+    let explainer = correlator.explainer(lines.map(event), as_of).unwrap();
+    let explain = |events: &[&str]| -> Vec<(String, Option<String>)> {
+        let explanation = explainer.explain("r", events).unwrap();
+        let conditions = explanation.conditions().iter();
+        conditions
+            .filter(|condition| condition.state() != ConditionState::NotEvaluated)
+            .map(|condition| {
+                let found = condition.found().map(str::to_owned);
+                (condition.requirement().to_owned(), found)
+            })
+            .collect()
+    };
+    let requirement = "function `in_order` returns `true` for `a`, `b`".to_owned();
+    let rejected = |events: &str| Some(format!("`false` for {events}"));
+    let failed = explain(&["3", "1", "2", "4"]).pop().unwrap();
+    assert_eq!(failed, (requirement.clone(), rejected("(3, 1), (3, 2)")));
+    let absent = "no event matches `c` with its relations and time limits".to_owned();
+    let failed = explain(&["3", "4"]).pop().unwrap();
+    assert_eq!(failed, (absent, Some("5".to_owned())));
+    let conditions = explain(&["6", "7"]);
+    assert!(conditions.contains(&(requirement, None)));
+    let functions = conditions
+        .iter()
+        .filter(|(text, _)| text.starts_with("function"));
+    assert_eq!(functions.count(), 1, "the absence includes its function");
+    assert!(explainer.explain("r", &["6", "7"]).unwrap().is_match());
+}

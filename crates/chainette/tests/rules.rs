@@ -1,6 +1,6 @@
 use chainette::{
-    Count, Event, Field, Limit, Outcome, Pattern, Peers, Relation, Rule, RuleProblem, RuleSet,
-    TimeLimit, TimeSpan, Topology,
+    Count, Event, Field, Functions, Limit, Number, Outcome, Pattern, Peers, Relation, Rule,
+    RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value,
 };
 
 const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
@@ -452,5 +452,72 @@ fn shared_types_are_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Event>();
     assert_send_sync::<RuleSet>();
+    assert_send_sync::<Functions>();
     assert_send_sync::<Topology>();
+}
+
+#[test]
+fn rejects_unsuitable_functions() {
+    let found = |rule: Rule| -> Vec<RuleProblem> {
+        let functions = Functions::new().with("f", |_| true).with(" ", |_| true);
+        match RuleSet::builder().functions(functions).rule(rule).build() {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors
+                .into_iter()
+                .map(|error| error.problem().clone())
+                .collect(),
+        }
+    };
+    let f = |of: &[&str]| Relation::function("f", of.iter().copied());
+    let many = |name: &str| Pattern::many(name, Count::at_least(1)).kind("k");
+    assert_eq!(found(pair(a(), b()).relate(f(&["b", "a"]))), []);
+    assert_eq!(found(pair(a(), many("b")).relate(f(&["a", "b"]))), []);
+    assert_eq!(found(pair(a(), many("b")).relate(f(&["b"]))), []);
+    let absent = Pattern::none("c").kind("k");
+    let three = pair(a(), many("b"))
+        .event(absent)
+        .time(TimeLimit::new("a", "c", TEN_MINUTES));
+    assert_eq!(found(three.clone().relate(f(&["c", "a"]))), []);
+    for of in [&["a", "b", "c"][..], &["b", "c"]] {
+        assert_eq!(
+            found(three.clone().relate(f(of))),
+            [RuleProblem::SeveralCounts("f".to_owned())]
+        );
+    }
+    assert_eq!(
+        found(pair(a(), b()).relate(f(&[]))),
+        [RuleProblem::EmptyRelation]
+    );
+    assert_eq!(
+        found(pair(a(), b()).relate(f(&["a", "a", "z"]))),
+        [
+            RuleProblem::SameEvent("a".to_owned()),
+            RuleProblem::UnknownEvent("z".to_owned())
+        ]
+    );
+    assert_eq!(
+        found(pair(a(), b()).relate(Relation::function("g", ["a"]))),
+        [RuleProblem::UnknownFunction("g".to_owned())]
+    );
+    assert_eq!(
+        found(pair(a(), b()).relate(Relation::function(" ", ["a"]))),
+        [RuleProblem::EmptyName]
+    );
+    let silent = pair(a().or_silent(), b()).relate(Relation::linked("on", "a", "b"));
+    assert_eq!(found(silent.clone().relate(f(&["b"]))), []);
+    assert_eq!(
+        found(silent.relate(f(&["b", "a"]))),
+        [RuleProblem::SilentInFunction {
+            function: "f".to_owned(),
+            event: "a".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn a_value_is_a_number_or_a_text() {
+    let number = Value::from(Number::new(2.5).unwrap());
+    assert_eq!((number.as_number(), number.as_text()), (Some(2.5), None));
+    let text = Value::from("2.5");
+    assert_eq!((text.as_number(), text.as_text()), (None, Some("2.5")));
 }

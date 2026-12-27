@@ -3,12 +3,22 @@ use std::ops::ControlFlow;
 
 use crate::select::{self, Selection};
 use crate::{
-    Count, Event, Field, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan, Timestamp,
-    Topology, Value,
+    Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
+    Timestamp, Topology, Value,
 };
 
 /// Values excluded from [`Relation::Same`], by field.
 pub(crate) type Ignored = BTreeMap<Field, BTreeSet<Value>>;
+
+/// The settings that apply to all rules of an evaluation.
+#[derive(Clone, Copy)]
+pub(crate) struct Settings<'a> {
+    pub(crate) ignored: &'a Ignored,
+    pub(crate) functions: &'a Functions,
+    pub(crate) topology: &'a Topology,
+    /// The time up to which the events are complete.
+    pub(crate) as_of: Timestamp,
+}
 
 /// A set of events that satisfies a rule.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,16 +44,10 @@ pub(crate) fn values(event: &Event, field: &Field, topology: &Topology) -> BTree
 }
 
 /// Returns all matches of the rule. The order depends only on the order of `events`.
-pub(crate) fn matches(
-    rule: &Rule,
-    events: &[Event],
-    ignored: &Ignored,
-    topology: &Topology,
-    as_of: Timestamp,
-) -> BTreeSet<Match> {
+pub(crate) fn matches(rule: &Rule, events: &[Event], settings: Settings<'_>) -> BTreeSet<Match> {
     let mut found = BTreeSet::new();
     let events: Vec<&Event> = events.iter().collect();
-    let search = Search::new(rule, &events, events.len(), ignored, topology, as_of);
+    let search = Search::new(rule, &events, events.len(), settings);
     if search.is_possible() {
         let _ = search.bind(0, &mut vec![None; rule.patterns.len()], &mut |one| {
             found.insert(one);
@@ -53,14 +57,13 @@ pub(crate) fn matches(
     found
 }
 
-/// Returns the matches that are undecided at `as_of`. They are found if no other
-/// events occur. `found` contains the matches at `as_of`.
+/// Returns the matches that are undecided at the time of the evaluation. They are
+/// found if no other events occur. `found` contains the decided matches.
 pub(crate) fn undecided_matches(
     rule: &Rule,
     events: &[Event],
     found: &BTreeSet<Match>,
-    ignored: &Ignored,
-    topology: &Topology,
+    settings: Settings<'_>,
 ) -> BTreeSet<Match> {
     let is_undecided = |pattern: &Pattern| {
         pattern.quantity == Quantity::None
@@ -69,8 +72,11 @@ pub(crate) fn undecided_matches(
     if !rule.patterns.iter().any(is_undecided) {
         return BTreeSet::new();
     }
-    let end_of_time = Timestamp::from_millis(i64::MAX);
-    let mut all = matches(rule, events, ignored, topology, end_of_time);
+    let end_of_time = Settings {
+        as_of: Timestamp::from_millis(i64::MAX),
+        ..settings
+    };
+    let mut all = matches(rule, events, end_of_time);
     all.retain(|one| !found.contains(one));
     all
 }
@@ -81,9 +87,7 @@ pub(crate) struct Given<'a> {
     pub(crate) events: &'a [&'a Event],
     /// The number of events before the assumed causes.
     pub(crate) real: usize,
-    pub(crate) ignored: &'a Ignored,
-    pub(crate) topology: &'a Topology,
-    pub(crate) as_of: Timestamp,
+    pub(crate) settings: Settings<'a>,
 }
 
 /// Returns a match that contains each event of `wanted`, which lists the index of
@@ -96,11 +100,9 @@ pub(crate) fn first_match(
     let Given {
         events,
         real,
-        ignored,
-        topology,
-        as_of,
+        settings,
     } = *given;
-    let mut search = Search::new(rule, events, real, ignored, topology, as_of);
+    let mut search = Search::new(rule, events, real, settings);
     for &(event, name) in wanted {
         let pattern = search.position(name)?;
         if search.is_single(pattern) {
@@ -161,9 +163,7 @@ pub(crate) fn silent_matches(
     rule: &Rule,
     events: &[Event],
     found: &BTreeSet<Match>,
-    ignored: &Ignored,
-    topology: &Topology,
-    as_of: Timestamp,
+    settings: Settings<'_>,
 ) -> Vec<SilentMatch> {
     let Some(silent) = rule.patterns.iter().position(|pattern| pattern.silent) else {
         return Vec::new();
@@ -179,7 +179,7 @@ pub(crate) fn silent_matches(
         }
     }
 
-    let assumed = assumed(rule, silent, events, topology, as_of);
+    let assumed = assumed(rule, silent, events, settings.topology, settings.as_of);
     if assumed.is_empty() {
         return Vec::new();
     }
@@ -189,7 +189,7 @@ pub(crate) fn silent_matches(
         .collect();
     let explained_by: Vec<&Vec<usize>> = assumed.values().collect();
     let all: Vec<&Event> = events.iter().chain(&causes).collect();
-    let search = Search::new(rule, &all, events.len(), ignored, topology, as_of);
+    let search = Search::new(rule, &all, events.len(), settings);
     let mut silent_matches = Vec::new();
     if !search.is_possible() {
         return silent_matches;
@@ -300,14 +300,14 @@ fn related_entities<'a>(
     let reached = |entity: &str| match relation {
         Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
         Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
-        Relation::Same { .. } => Vec::new(),
+        Relation::Same { .. } | Relation::Function { .. } => Vec::new(),
     };
     let mut related: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     if is_from {
         let entities = match relation {
             Relation::Linked { kind, hops, .. } => topology.linked_to(others, kind, *hops),
             Relation::CutOff { kind, .. } => topology.on_paths_to(others, kind),
-            Relation::Same { .. } => BTreeSet::new(),
+            Relation::Same { .. } | Relation::Function { .. } => BTreeSet::new(),
         };
         for entity in entities {
             related.insert(entity, reached(entity).into_iter().collect());
@@ -402,6 +402,7 @@ impl<T: Ord> Numbers<T> {
 struct Search<'a> {
     rule: &'a Rule,
     events: &'a [&'a Event],
+    functions: &'a Functions,
     as_of: Timestamp,
     /// The candidates of each pattern, sorted by time.
     candidates: Vec<Vec<Candidate>>,
@@ -419,14 +420,13 @@ type Bound<'s> = Vec<Option<&'s Candidate>>;
 impl<'a> Search<'a> {
     /// The events after the first `real` events are assumed causes. If there are
     /// any, only they are candidates for the silent pattern.
-    fn new(
-        rule: &'a Rule,
-        events: &'a [&'a Event],
-        real: usize,
-        ignored: &Ignored,
-        topology: &'a Topology,
-        as_of: Timestamp,
-    ) -> Self {
+    fn new(rule: &'a Rule, events: &'a [&'a Event], real: usize, settings: Settings<'a>) -> Self {
+        let Settings {
+            ignored,
+            functions,
+            topology,
+            as_of,
+        } = settings;
         let mut records = Numbers::new();
         let mut entities = Numbers::new();
         let mut shared: Vec<Numbers<Value>> =
@@ -498,6 +498,7 @@ impl<'a> Search<'a> {
         let mut search = Self {
             rule,
             events,
+            functions,
             as_of,
             candidates,
             reached: Vec::new(),
@@ -538,7 +539,7 @@ impl<'a> Search<'a> {
                 let reached = match relation {
                     Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
                     Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
-                    Relation::Same { .. } => Vec::new(),
+                    Relation::Same { .. } | Relation::Function { .. } => Vec::new(),
                 };
                 let reached = reached.into_iter().map(|entity| numbers.of(entity));
                 let reached = reached.collect();
@@ -608,6 +609,7 @@ impl<'a> Search<'a> {
             if self.is_other_record(candidate, bound)
                 && self.is_linked(pattern, candidate, bound)
                 && self.agrees(pattern, candidate, bound)
+                && self.is_accepted(pattern, candidate, bound)
             {
                 bound[pattern] = Some(candidate);
                 self.bind(depth + 1, bound, found)?;
@@ -732,6 +734,32 @@ impl<'a> Search<'a> {
                     !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
                 })
             })
+            && self.is_accepted(pattern, candidate, bound)
+    }
+
+    /// Calls each function that refers to the pattern, unless the event of another
+    /// pattern is not assigned yet.
+    fn is_accepted(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
+        let is_accepted = |relation: &Relation| {
+            let Relation::Function { name, of } = relation else {
+                return true;
+            };
+            if !of.contains(&self.rule.patterns[pattern].name) {
+                return true;
+            }
+            let event = |name: &String| {
+                let position = self.position(name)?;
+                let candidate = if position == pattern {
+                    candidate
+                } else {
+                    bound[position]?
+                };
+                Some(self.events[candidate.index])
+            };
+            let events: Option<Vec<&Event>> = of.iter().map(event).collect();
+            events.is_none_or(|events| self.functions.accepts(name, &events))
+        };
+        self.rule.relations.iter().all(is_accepted)
     }
 
     fn compares(&self, relation: usize, pattern: usize) -> bool {

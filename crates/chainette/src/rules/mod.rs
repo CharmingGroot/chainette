@@ -1,11 +1,13 @@
 mod check;
 mod error;
+mod functions;
 mod order;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub use error::{RuleError, RuleProblem};
+pub use functions::Functions;
 
 use crate::{Errors, TimeSpan, Topology, Value};
 
@@ -323,6 +325,14 @@ pub enum Relation {
         /// The pattern at the unreachable entity.
         to: String,
     },
+    /// A function of [`Functions`] returns `true` for the events.
+    Function {
+        /// The name of the function.
+        name: String,
+        /// The pattern names, in the order in which the function receives the
+        /// events. At most one pattern can have a count or be absent.
+        of: Vec<String>,
+    },
 }
 
 impl Relation {
@@ -330,6 +340,19 @@ impl Relation {
     pub fn same<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
         Self::Same {
             field,
+            of: of.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Requires that the function `name` returns `true` for the events of the
+    /// patterns in `of`. For a pattern with a count or an absent event, the function
+    /// is called for each event separately and selects the events of the pattern.
+    pub fn function<S: Into<String>>(
+        name: impl Into<String>,
+        of: impl IntoIterator<Item = S>,
+    ) -> Self {
+        Self::Function {
+            name: name.into(),
             of: of.into_iter().map(Into::into).collect(),
         }
     }
@@ -532,6 +555,7 @@ pub struct RuleSet {
     context: BTreeSet<String>,
     pub(crate) ignored: BTreeMap<Field, BTreeSet<Value>>,
     pub(crate) ignored_above: BTreeMap<Field, u32>,
+    pub(crate) functions: Functions,
 }
 
 impl RuleSet {
@@ -570,9 +594,16 @@ pub struct RuleSetBuilder {
     context: BTreeSet<String>,
     ignored: BTreeMap<Field, BTreeSet<Value>>,
     ignored_above: BTreeMap<Field, u32>,
+    functions: Functions,
 }
 
 impl RuleSetBuilder {
+    /// Sets the functions for [`Relation::Function`].
+    pub fn functions(mut self, functions: Functions) -> Self {
+        self.functions = functions;
+        self
+    }
+
     /// Adds a rule.
     pub fn rule(mut self, rule: Rule) -> Self {
         self.rules.push(rule);
@@ -605,7 +636,8 @@ impl RuleSetBuilder {
     /// Validates the rules and creates the rule set. All errors are returned
     /// together.
     pub fn build(self) -> Result<RuleSet, Errors<RuleError>> {
-        let mut errors: Vec<RuleError> = self.rules.iter().flat_map(check::rule).collect();
+        let checked = |rule| check::rule(rule, &self.functions);
+        let mut errors: Vec<RuleError> = self.rules.iter().flat_map(checked).collect();
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
             if !ids.insert(rule.id.as_str()) {
@@ -625,6 +657,7 @@ impl RuleSetBuilder {
             context: self.context,
             ignored: self.ignored,
             ignored_above: self.ignored_above,
+            functions: self.functions,
         })
     }
 }

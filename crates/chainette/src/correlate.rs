@@ -3,7 +3,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::causes::{Graph, Group};
-use crate::matching::{self, Ignored, Match, SilentMatch};
+use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
     Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Report, Rule,
     RuleError, RuleSet, Timestamp, Topology, Value,
@@ -137,23 +137,21 @@ impl Correlator {
         let mut sources: Vec<BTreeSet<usize>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
+        let settings = Settings {
+            ignored: &ignored,
+            functions: &self.rules.functions,
+            topology: &self.topology,
+            as_of,
+        };
         for (position, rule) in self.rules.rules().iter().enumerate() {
-            let found = matching::matches(rule, &events, &ignored, &self.topology, as_of);
-            let undecided =
-                matching::undecided_matches(rule, &events, &found, &ignored, &self.topology);
+            let found = matching::matches(rule, &events, settings);
+            let undecided = matching::undecided_matches(rule, &events, &found, settings);
             let Outcome::Emit { kind, entity, keep } = &rule.outcome else {
                 pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
                 silent.extend(
-                    matching::silent_matches(
-                        rule,
-                        &events,
-                        &found,
-                        &ignored,
-                        &self.topology,
-                        as_of,
-                    )
-                    .into_iter()
-                    .map(|found| (found, position)),
+                    matching::silent_matches(rule, &events, &found, settings)
+                        .into_iter()
+                        .map(|found| (found, position)),
                 );
                 for Match { events: of, .. } in found {
                     links.extend(causal_links(rule, &of).map(|(from, to)| (from, to, position)));

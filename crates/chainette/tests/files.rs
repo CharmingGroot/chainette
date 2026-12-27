@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use chainette::{
-    Count, Errors, Field, FileError, FileProblem, Limit, Outcome, Pattern, Peers, Relation, Rule,
-    RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
+    Count, Errors, Field, FileError, FileProblem, Functions, Limit, Outcome, Pattern, Peers,
+    Relation, Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
 };
 
 fn text(path: &str) -> String {
@@ -177,12 +177,14 @@ fn every_example_in_the_reference_is_accepted() {
     let mut rules = 0;
     for example in examples {
         if example.contains("rules:") {
-            let read = RuleSet::from_yaml(example).unwrap_or_else(|e| panic!("{e}\n{example}"));
+            let functions = Functions::new().with("exceeds", |_| true);
+            let read = RuleSet::from_yaml_with(example, functions)
+                .unwrap_or_else(|e| panic!("{e}\n{example}"));
             assert_eq!(read.check_topology(&topology), Ok(()), "{example}");
             rules += read.rules().len();
         }
     }
-    assert_eq!(rules, 11);
+    assert_eq!(rules, 12);
 }
 
 #[test]
@@ -269,6 +271,16 @@ fn rejects_keys_that_contradict_each_other() {
             both("count: 0", "sum"),
         ),
         ("linked: uses, ", "", FileProblem::RelationForm(rule())),
+        (
+            "linked: uses, ",
+            "function: f, ",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, ",
+            "function: f, of: [a, b], ",
+            FileProblem::RelationForm(rule()),
+        ),
         (
             "linked: uses, ",
             "linked: uses, same: entity, ",
@@ -409,4 +421,30 @@ rules:
     let text = format!("ignore:\n  - {{ same: account, values: [true] }}\n{rules}");
     let message = RuleSet::from_yaml(&text).unwrap_err().to_string();
     assert!(message.contains("a text or a number"), "{message}");
+}
+
+#[test]
+fn a_rule_file_refers_to_functions_by_name() {
+    let text = "
+rules:
+  - id: r
+    events: [{ as: a, kind: x }, { as: b, kind: y }]
+    relate: [{ function: fits, of: [b, a] }]
+    time: [{ from: a, to: b, max: 1m }]
+    emit: { kind: z, entity: a }
+";
+    let functions = Functions::new().with("fits", |_| true);
+    let read = RuleSet::from_yaml_with(text, functions.clone()).unwrap();
+    let rule = Rule::new("r", Outcome::emit("z", "a"))
+        .event(Pattern::one("a").kind("x"))
+        .event(Pattern::one("b").kind("y"))
+        .relate(Relation::function("fits", ["b", "a"]))
+        .time(TimeLimit::new("a", "b", TimeSpan::from_mins(1)));
+    assert_eq!(read.rules(), [rule]);
+
+    let errors = RuleSet::from_yaml(text).unwrap_err();
+    let expected = "line 3: rule `r`: no function is registered with the name `fits`";
+    assert_eq!(errors.to_string(), expected);
+    let errors = RuleSet::from_yaml_with(&text.replace("fits", "Fits"), functions).unwrap_err();
+    assert_eq!(errors.as_slice().len(), 1);
 }

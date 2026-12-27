@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::{Errors, Field, RuleError, RuleProblem, RuleSet, Topology, TopologyError};
+use crate::{Errors, Field, Functions, RuleError, RuleProblem, RuleSet, Topology, TopologyError};
 use format::{RulesFile, TopologyFile};
 
 impl RuleSet {
@@ -33,8 +33,34 @@ impl RuleSet {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_yaml(text: &str) -> Result<Self, Errors<FileError>> {
+        Self::from_yaml_with(text, Functions::new())
+    }
+
+    /// Reads and validates rules in YAML format that use functions.
+    ///
+    /// ```
+    /// use chainette::{Functions, RuleSet};
+    ///
+    /// let functions = Functions::new().with("in_order_of_id", |events| {
+    ///     events[0].id() < events[1].id()
+    /// });
+    /// let rules = RuleSet::from_yaml_with(
+    ///     "
+    /// rules:
+    ///   - id: restarted
+    ///     events: [{ as: stop, kind: stopped }, { as: start, kind: started }]
+    ///     relate: [{ function: in_order_of_id, of: [stop, start] }]
+    ///     time: [{ from: stop, to: start, max: 15m }]
+    ///     emit: { kind: restarted, entity: start }
+    /// ",
+    ///     functions,
+    /// )?;
+    /// assert_eq!(rules.rules()[0].id(), "restarted");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_yaml_with(text: &str, functions: Functions) -> Result<Self, Errors<FileError>> {
         let file: RulesFile = read(text)?;
-        let mut rules = Self::builder();
+        let mut rules = Self::builder().functions(functions.clone());
         for kind in file.context {
             rules = rules.context(kind);
         }
@@ -58,7 +84,8 @@ impl RuleSet {
             let id = entry.value.id.clone();
             match entry.value.into_rule() {
                 Ok(rule) => {
-                    if let Err(found) = Self::builder().rule(rule.clone()).build() {
+                    let alone = Self::builder().functions(functions.clone());
+                    if let Err(found) = alone.rule(rule.clone()).build() {
                         errors.extend(found.map(|error| FileError::rule(Some(line), error)));
                     }
                     rules = rules.rule(rule);
@@ -220,8 +247,8 @@ impl fmt::Display for FileProblem {
             }
             Self::RelationForm(rule) => write!(
                 f,
-                "rule `{rule}`: a relation has `same` and `of`, or `linked` or `cut_off` with \
-                 `from` and `to`"
+                "rule `{rule}`: a relation has `same` or `function` with `of`, or `linked` or \
+                 `cut_off` with `from` and `to`"
             ),
             Self::SpanWithoutCount { rule, event } => {
                 write!(
