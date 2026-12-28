@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+mod explained;
+
 /// The causal links between events, which are represented by their indices. The
 /// input events come first, followed by the created events and the silent causes.
 #[derive(Debug, Default)]
@@ -24,14 +26,6 @@ pub(crate) struct Group {
 
 type Explained = BTreeMap<usize, BTreeSet<usize>>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reach {
-    Start,
-    /// All events of a created event are reached.
-    Created,
-    Effect,
-}
-
 impl Graph {
     fn is_silent(&self, event: usize) -> bool {
         event >= self.input + self.created.len()
@@ -48,57 +42,11 @@ impl Graph {
 
     /// Divides all explained events into groups. Each event belongs to one group.
     pub(crate) fn groups(&self) -> Vec<Group> {
-        let mut used_by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (created, sources) in self.created.iter().enumerate() {
-            for &source in sources {
-                let users = used_by.entry(source).or_default();
-                users.push(self.input + created);
-            }
-        }
-        let explained: Explained = self
-            .effects
-            .keys()
-            .map(|&cause| (cause, self.explained_by(cause, &used_by)))
-            .collect();
         let mut groups = Vec::new();
-        for connected in connected(first_causes(explained)) {
+        for connected in connected(explained::first_causes(self)) {
             self.divide(&connected, &mut groups);
         }
         groups
-    }
-
-    /// Returns the events that are explained by `cause`, directly or over other
-    /// events. A created event is explained if all its events are explained, and
-    /// an explained created event explains its events.
-    fn explained_by(&self, cause: usize, used_by: &BTreeMap<usize, Vec<usize>>) -> BTreeSet<usize> {
-        let mut explained = BTreeSet::new();
-        let mut reached = BTreeSet::new();
-        let mut expanded = BTreeSet::new();
-        let mut missing: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut waiting = vec![(cause, Reach::Start)];
-        while let Some((event, reach)) = waiting.pop() {
-            if reach != Reach::Start {
-                explained.insert(event);
-            }
-            if reach == Reach::Effect && expanded.insert(event) {
-                waiting.extend(self.sources(event).map(|source| (source, Reach::Effect)));
-            }
-            if !reached.insert(event) {
-                continue;
-            }
-            let effects = self.effects.get(&event).into_iter().flatten();
-            waiting.extend(effects.map(|&effect| (effect, Reach::Effect)));
-            for &created in used_by.get(&event).into_iter().flatten() {
-                let missing = missing
-                    .entry(created)
-                    .or_insert_with(|| self.sources(created).count());
-                *missing -= 1;
-                if *missing == 0 {
-                    waiting.push((created, Reach::Created));
-                }
-            }
-        }
-        explained
     }
 
     /// Selects the cause that explains the most events, and repeats the
@@ -170,29 +118,6 @@ impl Group {
     pub(crate) fn contains(&self, event: usize) -> bool {
         self.events.contains(&event) || self.created.contains(&event)
     }
-}
-
-/// Excludes the causes that are explained by another cause. Causes that explain
-/// each other are kept.
-fn first_causes(mut explained: Explained) -> Explained {
-    let mut explained_by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (&cause, events) in &explained {
-        for &event in events.iter().filter(|event| explained.contains_key(event)) {
-            explained_by.entry(event).or_default().push(cause);
-        }
-    }
-    let first: BTreeSet<usize> = explained
-        .iter()
-        .filter(|(cause, events)| {
-            let others = explained_by.get(cause).into_iter().flatten();
-            others
-                .into_iter()
-                .all(|other| other == *cause || events.contains(other))
-        })
-        .map(|(&cause, _)| cause)
-        .collect();
-    explained.retain(|cause, _| first.contains(cause));
-    explained
 }
 
 /// Divides the causes into sets that have no common events.

@@ -231,13 +231,19 @@ impl Correlator {
             of.sort_unstable_by_key(|&event| (events[event].at(), event));
             of.into_iter().map(&id).collect()
         };
+        let mut links_to: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for &(cause, effect, rule) in links {
+            links_to.entry(effect).or_default().push((cause, rule));
+        }
         let mut incidents: Vec<(Option<Timestamp>, Incident)> = Vec::new();
         for group in groups {
-            let of_group = links
-                .iter()
-                .filter(|(_, effect, _)| group.contains(*effect));
+            let effects = group.events.iter().chain(&group.created);
+            let of_group = effects.flat_map(|&effect| {
+                let links = links_to.get(&effect).into_iter().flatten();
+                links.map(move |&(cause, rule)| (cause, effect, rule))
+            });
             let mut links: Vec<(Timestamp, Link)> = of_group
-                .map(|&(cause, effect, rule)| {
+                .map(|(cause, effect, rule)| {
                     let rule = &self.rules.rules()[rule];
                     let link = Link {
                         cause: id(cause),
