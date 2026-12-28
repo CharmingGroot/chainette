@@ -20,9 +20,9 @@ correct the rules, and to confirm the result with the command.
 
 Run `chainette --version`. If the command is not installed, tell the user that
 `cargo install chainette-cli` installs it, and do not install it without their
-consent. This skill describes version 0.3. Version 0.2 does not support `different`,
-`dependent`, `at` in `emit`, `impacts`, `skipped`, `--max-comparisons`, `--html`, `meta` and
-a directory for `--rules`.
+consent. This skill describes version 0.4. Version 0.3 does not support
+`--skip-invalid` and warnings, and the ids of created events contain numbers. If the
+installed version is older than 0.4, tell the user that an update is available.
 
 Read [references/RULES.md](references/RULES.md) before writing a rule. The format has a
 fixed set of keys, and an unknown key is an error. Read
