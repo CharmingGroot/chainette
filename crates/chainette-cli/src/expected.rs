@@ -14,6 +14,14 @@ pub fn as_of(expected: &Value) -> Result<Option<Timestamp>, String> {
     }
 }
 
+/// Adds an empty list of skipped rules, unless the expected result contains a list.
+pub fn require_no_skipped_rule(expected: &mut Value) {
+    if let Some(expected) = expected.as_object_mut() {
+        let skipped = expected.entry("skipped");
+        skipped.or_insert_with(|| Value::Array(Vec::new()));
+    }
+}
+
 /// Returns one line for each difference. Keys that are missing in `expected` are
 /// not compared. Lists are compared completely.
 pub fn differences(expected: &Value, found: &Value) -> Vec<String> {

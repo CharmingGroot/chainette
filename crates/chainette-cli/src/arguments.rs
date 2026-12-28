@@ -27,6 +27,9 @@ Options:
   --as-of <time>      Time up to which the events are complete, such as
                       2026-01-05T10:00:00Z. The default is `as_of` of the
                       expected result, or the time of the latest event
+  --max-comparisons <number>
+                      Skip each rule that requires more comparisons. The default
+                      is 1000000
   --json              Print the result of `run` as JSON
   --rule <id>         Explain only this rule. The default is every rule that
                       selects all given events
@@ -57,6 +60,7 @@ pub struct Arguments {
     pub rules: String,
     pub topology: Option<String>,
     pub as_of: Option<Timestamp>,
+    pub max_comparisons: Option<u64>,
     pub json: bool,
     pub rule: Option<String>,
     pub silent: Option<String>,
@@ -75,6 +79,7 @@ impl Arguments {
             rules: String::new(),
             topology: None,
             as_of: None,
+            max_comparisons: None,
             json: false,
             rule: None,
             silent: None,
@@ -130,6 +135,12 @@ impl Arguments {
                 "--topology" => read.topology.replace(value).is_some(),
                 "--rule" => read.rule.replace(value).is_some(),
                 "--silent" => read.silent.replace(value).is_some(),
+                "--max-comparisons" => {
+                    let number = value.parse().map_err(|_| {
+                        format!("`--max-comparisons {value}`: expected a whole number")
+                    })?;
+                    read.max_comparisons.replace(number).is_some()
+                }
                 _ => {
                     let time = value.parse();
                     let time = time.map_err(|error| format!("`--as-of {value}`: {error}"))?;
@@ -175,7 +186,7 @@ impl Command {
     fn accepts(self, option: &str) -> bool {
         match option {
             "--rules" | "--topology" => true,
-            "--as-of" => self != Self::Check,
+            "--as-of" | "--max-comparisons" => self != Self::Check,
             "--json" => self == Self::Run,
             "--rule" | "--silent" => self == Self::Explain,
             _ => false,

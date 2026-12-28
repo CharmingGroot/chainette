@@ -2,18 +2,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
+use crate::budget::Budget;
 use crate::correlate::Applied;
 use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::rules::{Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
     Correlator, Count, Errors, Event, EventError, Field, Pattern, Quantity, Relation, Rule,
-    TimeLimit, Timestamp,
+    Skipped, TimeLimit, Timestamp,
 };
 
 impl Correlator {
     /// Applies the rules and returns an [`Explainer`] for the same events. The
-    /// parameters are described in [`Correlator::run`].
+    /// parameters are described in [`Correlator::run`]. The number of comparisons for an
+    /// explanation is not limited.
     pub fn explainer(
         &self,
         events: impl IntoIterator<Item = Event>,
@@ -88,6 +90,10 @@ impl Explainer<'_> {
     }
 
     fn rule(&self, id: &str) -> Result<&Rule, ExplainError> {
+        let mut skipped = self.applied.skipped.iter();
+        if let Some(skipped) = skipped.find(|skipped| skipped.rule == id) {
+            return Err(ExplainError::Skipped(skipped.clone()));
+        }
         let rules = self.correlator.rules.rules();
         rules
             .iter()
@@ -115,6 +121,7 @@ impl Explainer<'_> {
             silent,
             selections: rule.patterns.iter().map(|of| self.selection(of)).collect(),
             events: self.applied.events.iter().chain(&assumed).collect(),
+            budget: Budget::unlimited(),
         };
         Ok(case.explanation(&wanted))
     }
@@ -179,6 +186,7 @@ struct Case<'a> {
     selections: Vec<Selection<'a>>,
     /// All events, followed by the assumed causes.
     events: Vec<&'a Event>,
+    budget: Budget,
 }
 
 type Assigned<'a> = Vec<(usize, &'a str)>;
@@ -414,6 +422,7 @@ impl<'a> Case<'a> {
             functions: &self.explainer.correlator.rules.functions,
             topology: self.topology(),
             as_of,
+            budget: &self.budget,
         }
     }
 
@@ -1140,6 +1149,8 @@ pub enum ExplainError {
     UnknownEvent(String),
     /// The rule does not accept a cause without an event.
     NotSilent(String),
+    /// The rule was skipped.
+    Skipped(Skipped),
 }
 
 impl fmt::Display for ExplainError {
@@ -1150,6 +1161,7 @@ impl fmt::Display for ExplainError {
             Self::NotSilent(id) => {
                 write!(f, "rule `{id}` does not accept a cause without an event")
             }
+            Self::Skipped(skipped) => skipped.fmt(f),
         }
     }
 }
@@ -1283,6 +1295,7 @@ mod tests {
                 functions: &correlator.rules.functions,
                 topology: &correlator.topology,
                 as_of,
+                budget: &Budget::unlimited(),
             };
             for rule in correlator.rules.rules() {
                 let selections: Vec<Selection<'_>> = rule

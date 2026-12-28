@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use chainette::{
-    Cause, Event, Explanation, Finding, IgnoredValue, Incident, Link, Pending, Report, Timestamp,
-    Value,
+    Cause, Event, Explanation, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason,
+    Skipped, Timestamp, Value,
 };
 use serde::Serialize;
 
@@ -16,6 +16,7 @@ pub struct ReportEntry<'a> {
     pending: Vec<PendingEntry<'a>>,
     unexplained: &'a [String],
     ignored: Vec<IgnoredEntry<'a>>,
+    skipped: Vec<SkippedEntry<'a>>,
 }
 
 #[derive(Serialize)]
@@ -77,6 +78,14 @@ struct IgnoredEntry<'a> {
 }
 
 #[derive(Serialize)]
+struct SkippedEntry<'a> {
+    rule: &'a str,
+    version: u32,
+    max_comparisons: Option<u64>,
+    skipped_rules: &'a [String],
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 enum ValueEntry<'a> {
     Text(&'a str),
@@ -101,6 +110,7 @@ impl<'a> ReportEntry<'a> {
             pending: report.pending().iter().map(pending_entry).collect(),
             unexplained: report.unexplained(),
             ignored: report.ignored().iter().map(ignored_entry).collect(),
+            skipped: report.skipped().iter().map(skipped_entry).collect(),
         }
     }
 }
@@ -170,6 +180,20 @@ fn ignored_entry(ignored: &IgnoredValue) -> IgnoredEntry<'_> {
     }
 }
 
+fn skipped_entry(skipped: &Skipped) -> SkippedEntry<'_> {
+    let (max_comparisons, skipped_rules) = match skipped.reason() {
+        SkipReason::MaxComparisons(limit) => (Some(*limit), Default::default()),
+        SkipReason::SkippedRules(rules) => (None, rules.as_slice()),
+        _ => (None, Default::default()),
+    };
+    SkippedEntry {
+        rule: skipped.rule(),
+        version: skipped.version(),
+        max_comparisons,
+        skipped_rules,
+    }
+}
+
 /// Returns the report as text. `events` contains the input events.
 pub fn report_text(report: &Report, events: &[Event]) -> String {
     let events: BTreeMap<&str, &Event> = events.iter().map(|event| (event.id(), event)).collect();
@@ -215,6 +239,9 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     for ignored in report.ignored() {
         let (field, value, events) = (ignored.field(), ignored.value(), ignored.events());
         lines.push(format!("ignored: {field} = {value}, {events} events"));
+    }
+    for skipped in report.skipped() {
+        lines.push(format!("skipped: {skipped}"));
     }
     if lines.is_empty() {
         lines.push("no results".to_owned());

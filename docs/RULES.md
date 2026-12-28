@@ -481,6 +481,7 @@ The result of a run contains:
 | pending rules | matches that depend on events after the time of the evaluation |
 | unexplained events | input events that are not part of an incident or a created event, except for `context` kinds |
 | ignored values | values excluded by `above` |
+| skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
 
 An incident contains the explained events, the possible causes and the links
 between them. Each link includes the id and the version of the rule.
@@ -519,6 +520,25 @@ decided.
   unexplained unless another rule explains them.
 - A rule that uses the event of a pending rule is not listed.
 - A cause without an event (`silent: allowed`) is not listed.
+
+### Skipped rules
+
+A rule compares events with the events that are already assigned to its entries.
+The number of comparisons determines the time and the memory that the rule requires.
+The limit is 1,000,000 comparisons for each rule and can be changed with
+`Correlator::with_max_comparisons` or `--max-comparisons`.
+
+- A rule above the limit has no result. Partial results are not reported.
+- A rule that uses the events of a skipped rule is skipped as well. Otherwise, a rule
+  with `count: 0` would treat the missing events as absent.
+- All other rules have the same results as in a rule set without the skipped rules.
+  Events that only a skipped rule explains are listed as unexplained.
+
+If a rule relates `n` events of one entity to each other, the number of comparisons
+grows with the square of `n`. A shorter time limit, a relation with a more specific
+field or an additional `value` limit reduces the number. Rules with `count: 0` or
+`peers` are evaluated a second time to find pending matches, and both evaluations
+are counted. The comparison with the median of a group is not counted.
 
 ## Errors
 

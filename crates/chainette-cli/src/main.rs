@@ -11,7 +11,7 @@ use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
 use arguments::{Arguments, Command};
-use chainette::{Event, Explanation, Report, Rule, Timestamp};
+use chainette::{Correlator, Event, ExplainError, Explanation, Report, Rule, Timestamp};
 use output::ReportEntry;
 
 const FAILED: u8 = 1;
@@ -82,9 +82,10 @@ fn test(arguments: &Arguments) -> Result {
     let [events, path] = arguments.files.as_slice() else {
         return Err("`test` requires an event file and a file with the expected result".to_owned());
     };
-    let expected: serde_json::Value = serde_saphyr::from_str(&input::text(path)?)
+    let mut expected: serde_json::Value = serde_saphyr::from_str(&input::text(path)?)
         .map_err(|error| format!("{path}: {}", error.without_snippet()))?;
     let as_of = expected::as_of(&expected).map_err(|error| format!("{path}: {error}"))?;
+    expected::require_no_skipped_rule(&mut expected);
     let (report, _, as_of) = report(arguments, events, arguments.as_of.or(as_of))?;
     let found = serde_json::to_value(ReportEntry::new(&report, as_of))
         .map_err(|error| error.to_string())?;
@@ -101,26 +102,24 @@ fn explain(arguments: &Arguments) -> Result {
         return Err("`explain` requires an event file".to_owned());
     };
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let correlator = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
+    let correlator = correlator(arguments)?;
     let events = input::events(path)?;
     let as_of = arguments.as_of.unwrap_or_else(|| last(&events));
     let explainer = correlator
         .explainer(events, as_of)
         .map_err(|errors| input::located(path, &errors))?;
-    let explain = |rule: &str| {
-        match &arguments.silent {
-            Some(entity) => explainer.explain_silent(rule, entity, &ids),
-            None => explainer.explain(rule, &ids),
-        }
-        .map_err(|error| error.to_string())
+    let explain = |rule: &str| match &arguments.silent {
+        Some(entity) => explainer.explain_silent(rule, entity, &ids),
+        None => explainer.explain(rule, &ids),
     };
     let text = |rule: &Rule, explanation: &Explanation| {
         let can_be_silent = rule.accepts_silent_cause() && arguments.silent.is_none();
         output::explanation_text(explanation, can_be_silent && !explanation.is_match())
     };
     let mut texts = Vec::new();
+    let mut skipped = Vec::new();
     if let Some(rule) = &arguments.rule {
-        let explanation = explain(rule)?;
+        let explanation = explain(rule).map_err(|error| error.to_string())?;
         let mut rules = correlator.rules().rules().iter();
         let rule = rules.find(|known| known.id() == rule);
         texts.extend(rule.map(|rule| text(rule, &explanation)));
@@ -130,7 +129,14 @@ fn explain(arguments: &Arguments) -> Result {
         if arguments.silent.is_some() && !rule.accepts_silent_cause() {
             continue;
         }
-        let explanation = explain(rule.id())?;
+        let explanation = match explain(rule.id()) {
+            Ok(explanation) => explanation,
+            Err(ExplainError::Skipped(rule)) => {
+                skipped.push(format!("skipped: {rule}\n"));
+                continue;
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         if explanation.selects_events() {
             texts.push(text(rule, &explanation));
         }
@@ -138,6 +144,7 @@ fn explain(arguments: &Arguments) -> Result {
     if texts.is_empty() {
         texts.push("no rule selects all given events\n".to_owned());
     }
+    texts.extend(skipped);
     Ok((texts.concat(), ExitCode::SUCCESS))
 }
 
@@ -146,13 +153,21 @@ fn report(
     path: &str,
     as_of: Option<Timestamp>,
 ) -> std::result::Result<(Report, Vec<Event>, Timestamp), String> {
-    let correlator = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
+    let correlator = correlator(arguments)?;
     let events = input::events(path)?;
     let as_of = as_of.unwrap_or_else(|| last(&events));
     let report = correlator
         .run(events.iter().cloned(), as_of)
         .map_err(|errors| input::located(path, &errors))?;
     Ok((report, events, as_of))
+}
+
+fn correlator(arguments: &Arguments) -> std::result::Result<Correlator, String> {
+    let correlator = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
+    Ok(match arguments.max_comparisons {
+        Some(comparisons) => correlator.with_max_comparisons(comparisons),
+        None => correlator,
+    })
 }
 
 /// Returns the time of the latest event.

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::{Event, Field, Timestamp, Value};
 
@@ -10,6 +11,7 @@ pub struct Report {
     pub(crate) created: Vec<Finding>,
     pub(crate) pending: Vec<Pending>,
     pub(crate) ignored: Vec<IgnoredValue>,
+    pub(crate) skipped: Vec<Skipped>,
 }
 
 impl Report {
@@ -46,6 +48,13 @@ impl Report {
     /// [`RuleSetBuilder::ignore_above`](crate::RuleSetBuilder::ignore_above).
     pub fn ignored(&self) -> &[IgnoredValue] {
         &self.ignored
+    }
+
+    /// Returns the rules without a result, in the order of application. The other
+    /// parts of the report contain no events, links or pending matches of these
+    /// rules.
+    pub fn skipped(&self) -> &[Skipped] {
+        &self.skipped
     }
 }
 
@@ -301,5 +310,80 @@ impl IgnoredValue {
     /// Returns the number of input events with this value.
     pub fn events(&self) -> usize {
         self.events
+    }
+}
+
+/// A rule without a result, because its evaluation was not completed.
+///
+/// ```
+/// use chainette::{
+///     Correlator, Count, Event, Field, Outcome, Pattern, Relation, Rule, RuleSet, SkipReason,
+///     TimeSpan, Timestamp, Topology,
+/// };
+///
+/// let paid_twice = Rule::new("paid-twice", Outcome::emit("double_charge", "p"))
+///     .event(
+///         Pattern::many("p", Count::at_least(2).within(TimeSpan::from_mins(10))).kind("paid"),
+///     )
+///     .relate(Relation::same(Field::value("order"), ["p"]));
+/// let rules = RuleSet::builder().rule(paid_twice).build()?;
+/// let correlator = Correlator::new(rules, Topology::default())?.with_max_comparisons(2);
+///
+/// let events = ["p1", "p2", "p3"].map(|id| {
+///     Event::new(id, "paid", "shop", Timestamp::from_millis(0)).with_value("order", "A7")
+/// });
+/// let report = correlator.run(events, Timestamp::from_millis(60_000))?;
+///
+/// assert_eq!(report.created(), []);
+/// assert_eq!(report.skipped()[0].rule(), "paid-twice");
+/// assert_eq!(report.skipped()[0].reason(), &SkipReason::MaxComparisons(2));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub(crate) rule: String,
+    pub(crate) version: u32,
+    pub(crate) reason: SkipReason,
+}
+
+/// The reason why a rule was skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SkipReason {
+    /// The rule requires more comparisons than this limit, which is set by
+    /// [`Correlator::with_max_comparisons`](crate::Correlator::with_max_comparisons).
+    MaxComparisons(u64),
+    /// The rule uses the events of these skipped rules.
+    SkippedRules(Vec<String>),
+}
+
+impl Skipped {
+    /// Returns the id of the rule.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// Returns the version of the rule.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// Returns the reason.
+    pub fn reason(&self) -> &SkipReason {
+        &self.reason
+    }
+}
+
+impl fmt::Display for Skipped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "rule `{}` ", self.rule)?;
+        match &self.reason {
+            SkipReason::MaxComparisons(limit) => {
+                write!(f, "requires more than {limit} comparisons")
+            }
+            SkipReason::SkippedRules(rules) => {
+                write!(f, "depends on skipped rules: `{}`", rules.join("`, `"))
+            }
+        }
     }
 }

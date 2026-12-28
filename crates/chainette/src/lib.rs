@@ -18,6 +18,7 @@
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
+mod budget;
 mod causes;
 mod correlate;
 mod errors;
@@ -37,7 +38,9 @@ pub use event::{Event, Number, TimeSpan, Timestamp, TimestampError, Value};
 pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanation};
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem};
-pub use report::{Cause, Finding, IgnoredValue, Incident, Link, Pending, Report};
+pub use report::{
+    Cause, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped,
+};
 pub use rules::{
     Count, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError,
     RuleProblem, RuleSet, RuleSetBuilder, TimeLimit,

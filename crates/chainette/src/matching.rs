@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
+use crate::budget::Budget;
 use crate::select::{self, Selection};
 use crate::{
     Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
@@ -10,7 +11,7 @@ use crate::{
 /// Values excluded from [`Relation::Same`], by field.
 pub(crate) type Ignored = BTreeMap<Field, BTreeSet<Value>>;
 
-/// The settings that apply to all rules of an evaluation.
+/// The settings for the evaluation of a rule.
 #[derive(Clone, Copy)]
 pub(crate) struct Settings<'a> {
     pub(crate) ignored: &'a Ignored,
@@ -18,6 +19,7 @@ pub(crate) struct Settings<'a> {
     pub(crate) topology: &'a Topology,
     /// The time up to which the events are complete.
     pub(crate) as_of: Timestamp,
+    pub(crate) budget: &'a Budget,
 }
 
 /// A set of events that satisfies a rule.
@@ -44,6 +46,7 @@ pub(crate) fn values(event: &Event, field: &Field, topology: &Topology) -> BTree
 }
 
 /// Returns all matches of the rule. The order depends only on the order of `events`.
+/// The result is incomplete if the budget is exceeded.
 pub(crate) fn matches(rule: &Rule, events: &[Event], settings: Settings<'_>) -> BTreeSet<Match> {
     let mut found = BTreeSet::new();
     let events: Vec<&Event> = events.iter().collect();
@@ -179,7 +182,7 @@ pub(crate) fn silent_matches(
         }
     }
 
-    let assumed = assumed(rule, silent, events, settings.topology, settings.as_of);
+    let assumed = assumed(rule, silent, events, settings);
     if assumed.is_empty() {
         return Vec::new();
     }
@@ -231,9 +234,14 @@ fn assumed<'a>(
     rule: &Rule,
     silent: usize,
     events: &'a [Event],
-    topology: &'a Topology,
-    as_of: Timestamp,
+    settings: Settings<'a>,
 ) -> BTreeMap<(Timestamp, &'a str), Vec<usize>> {
+    let Settings {
+        topology,
+        as_of,
+        budget,
+        ..
+    } = settings;
     let name = &rule.patterns[silent].name;
     let fitting = |pattern: &Pattern| -> Vec<usize> {
         let selection = Selection::new(pattern, events, topology, as_of);
@@ -280,6 +288,9 @@ fn assumed<'a>(
             } else {
                 of_entity.values().flatten().copied().collect()
             };
+            if !budget.take(starts.len() as u64) {
+                return BTreeMap::new();
+            }
             for start in starts {
                 let (_, last) = limit_of_cause(limit, name, events[start].at());
                 assumed.entry((last, entity)).or_default().push(start);
@@ -408,6 +419,7 @@ struct Search<'a> {
     events: &'a [&'a Event],
     functions: &'a Functions,
     as_of: Timestamp,
+    budget: &'a Budget,
     /// The candidates of each pattern, sorted by time.
     candidates: Vec<Vec<Candidate>>,
     /// The reachable entities for each link relation and entity.
@@ -430,6 +442,7 @@ impl<'a> Search<'a> {
             functions,
             topology,
             as_of,
+            budget,
         } = settings;
         let mut records = Numbers::new();
         let mut entities = Numbers::new();
@@ -509,6 +522,7 @@ impl<'a> Search<'a> {
             events,
             functions,
             as_of,
+            budget,
             candidates,
             reached: Vec::new(),
             singles: Vec::new(),
@@ -617,6 +631,9 @@ impl<'a> Search<'a> {
             return self.complete(bound, found);
         };
         for candidate in self.in_time(pattern, bound) {
+            if !self.budget.take(1) {
+                return ControlFlow::Break(());
+            }
             if self.is_other_record(candidate, bound)
                 && self.is_linked(pattern, candidate, bound)
                 && self.agrees(pattern, candidate, bound)
@@ -645,7 +662,7 @@ impl<'a> Search<'a> {
                 }
             })
             .collect();
-        for chosen in product(&choices) {
+        for chosen in self.product(&choices) {
             let absent: Option<Vec<Timestamp>> = patterns()
                 .filter(|(_, of)| of.quantity == Quantity::None)
                 .map(|(pattern, _)| self.absent_until(pattern, bound, &chosen))
@@ -657,7 +674,7 @@ impl<'a> Search<'a> {
                     (_, single) => vec![single.iter().map(|candidate| candidate.index).collect()],
                 })
                 .collect();
-            for events in product(&events) {
+            for events in self.product(&events) {
                 let times = patterns().zip(&events).flat_map(|((_, pattern), of)| {
                     of.iter()
                         .map(|&event| select::decided_at(pattern, self.events[event].at()))
@@ -666,6 +683,9 @@ impl<'a> Search<'a> {
                 if let Some(at) = at {
                     found(Match { at, events })?;
                 }
+            }
+            if self.budget.is_exceeded() {
+                return ControlFlow::Break(());
             }
         }
         ControlFlow::Continue(())
@@ -687,6 +707,9 @@ impl<'a> Search<'a> {
             .collect();
         let mut groups: BTreeMap<Vec<usize>, Vec<&Candidate>> = BTreeMap::new();
         for candidate in self.in_time(pattern, bound) {
+            if !self.budget.take(1) {
+                return Vec::new();
+            }
             if !self.belongs(pattern, candidate, bound, chosen) {
                 continue;
             }
@@ -694,7 +717,7 @@ impl<'a> Search<'a> {
                 .iter()
                 .map(|&relation| candidate.shared[relation].clone())
                 .collect();
-            for group in product(&values) {
+            for group in self.product(&values) {
                 groups.entry(group).or_default().push(candidate);
             }
         }
@@ -718,10 +741,9 @@ impl<'a> Search<'a> {
         bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> Option<Timestamp> {
-        let is_present = self
-            .in_time(pattern, bound)
-            .iter()
-            .any(|candidate| self.belongs(pattern, candidate, bound, chosen));
+        let is_present = self.in_time(pattern, bound).iter().any(|candidate| {
+            !self.budget.take(1) || self.belongs(pattern, candidate, bound, chosen)
+        });
         let (first, last) = self.window(pattern, bound);
         let certain = if first <= last {
             select::decided_at(&self.rule.patterns[pattern], last)
@@ -862,6 +884,28 @@ impl<'a> Search<'a> {
                     _ => true,
                 }
             })
+    }
+
+    /// Returns the Cartesian product of the lists. The result is empty if the budget
+    /// is exceeded.
+    fn product<T: Clone>(&self, lists: &[Vec<T>]) -> Vec<Vec<T>> {
+        let sizes = lists.iter().map(|list| list.len().max(1) as u64);
+        let combinations = sizes.fold(1, u64::saturating_mul);
+        if !self.budget.take(combinations - 1) {
+            return Vec::new();
+        }
+        lists.iter().fold(vec![Vec::new()], |taken, list| {
+            taken
+                .iter()
+                .flat_map(|taken| {
+                    list.iter().map(move |item| {
+                        let mut next = taken.clone();
+                        next.push(item.clone());
+                        next
+                    })
+                })
+                .collect()
+        })
     }
 
     /// Returns the earliest and the latest time for an event of the pattern.
@@ -1090,20 +1134,4 @@ pub(crate) fn sums(
 fn record(event: &Event) -> (bool, &str) {
     let source = event.source();
     (source.is_some(), source.unwrap_or(event.id()))
-}
-
-/// Returns the Cartesian product of the lists.
-fn product<T: Clone>(lists: &[Vec<T>]) -> Vec<Vec<T>> {
-    lists.iter().fold(vec![Vec::new()], |taken, list| {
-        taken
-            .iter()
-            .flat_map(|taken| {
-                list.iter().map(move |item| {
-                    let mut next = taken.clone();
-                    next.push(item.clone());
-                    next
-                })
-            })
-            .collect()
-    })
 }

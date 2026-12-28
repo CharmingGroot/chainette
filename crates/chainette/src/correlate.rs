@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
+use crate::budget::Budget;
 use crate::causes::{Graph, Group};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
     Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Quantity,
-    Report, Rule, RuleError, RuleSet, Timestamp, Topology, Value,
+    Report, Rule, RuleError, RuleSet, SkipReason, Skipped, Timestamp, Topology, Value,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -41,6 +42,7 @@ use crate::{
 pub struct Correlator {
     pub(crate) rules: RuleSet,
     pub(crate) topology: Topology,
+    max_comparisons: u64,
 }
 
 /// The input events and the created events, with the links between them. Events
@@ -53,6 +55,7 @@ pub(crate) struct Applied {
     reported: Vec<IgnoredValue>,
     created: Vec<Finding>,
     pending: Vec<Pending>,
+    pub(crate) skipped: Vec<Skipped>,
     /// The events of each created event.
     sources: Vec<BTreeSet<usize>>,
     /// The cause, the effect and the position of the rule.
@@ -62,11 +65,34 @@ pub(crate) struct Applied {
 }
 
 impl Correlator {
+    /// The default for [`Correlator::with_max_comparisons`].
+    pub const DEFAULT_MAX_COMPARISONS: u64 = 1_000_000;
+
     /// Creates a correlator. Returns an error if the rules refer to link kinds
     /// or group kinds that the topology does not contain.
     pub fn new(rules: RuleSet, topology: Topology) -> Result<Self, Errors<RuleError>> {
         rules.check_topology(&topology)?;
-        Ok(Self { rules, topology })
+        Ok(Self {
+            rules,
+            topology,
+            max_comparisons: Self::DEFAULT_MAX_COMPARISONS,
+        })
+    }
+
+    /// Sets the limit for the number of comparisons of each rule in one run.
+    ///
+    /// The number of comparisons determines the time and the memory that a rule
+    /// requires. It grows with the square of the number of events that a rule relates
+    /// to each other. A rule that requires more comparisons has no result and is listed
+    /// in [`Report::skipped`], together with the rules that use its events. The other
+    /// rules are not affected.
+    ///
+    /// The same rules and events always require the same number of comparisons in one
+    /// version of chainette. The number can change between versions. Comparisons with a
+    /// group by [`Limit::peers`](crate::Limit::peers) are not counted.
+    pub fn with_max_comparisons(mut self, comparisons: u64) -> Self {
+        self.max_comparisons = comparisons;
+        self
     }
 
     /// Returns the rules.
@@ -92,6 +118,7 @@ impl Correlator {
             reported,
             mut created,
             pending,
+            skipped,
             sources,
             mut links,
             silent,
@@ -119,6 +146,7 @@ impl Correlator {
             created,
             pending,
             ignored: reported,
+            skipped,
         })
     }
 
@@ -134,25 +162,41 @@ impl Correlator {
         let given = events.len();
         let mut created: Vec<Finding> = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
+        let mut skipped: Vec<Skipped> = Vec::new();
         let mut sources: Vec<BTreeSet<usize>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
-        let settings = Settings {
-            ignored: &ignored,
-            functions: &self.rules.functions,
-            topology: &self.topology,
-            as_of,
-        };
         for (position, rule) in self.rules.rules().iter().enumerate() {
+            let sources_skipped = self.skipped_sources(rule, &skipped);
+            let budget = Budget::new(self.max_comparisons);
+            let settings = Settings {
+                ignored: &ignored,
+                functions: &self.rules.functions,
+                topology: &self.topology,
+                as_of,
+                budget: &budget,
+            };
+            let mut skip = |reason| {
+                skipped.push(Skipped {
+                    rule: rule.id.clone(),
+                    version: rule.version,
+                    reason,
+                });
+            };
+            if !sources_skipped.is_empty() {
+                skip(SkipReason::SkippedRules(sources_skipped));
+                continue;
+            }
             let found = matching::matches(rule, &events, settings);
             let undecided = matching::undecided_matches(rule, &events, &found, settings);
+            let without_event = matching::silent_matches(rule, &events, &found, settings);
+            if budget.is_exceeded() {
+                skip(SkipReason::MaxComparisons(self.max_comparisons));
+                continue;
+            }
             let Outcome::Emit { kind, entity, keep } = &rule.outcome else {
                 pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
-                silent.extend(
-                    matching::silent_matches(rule, &events, &found, settings)
-                        .into_iter()
-                        .map(|found| (found, position)),
-                );
+                silent.extend(without_event.into_iter().map(|found| (found, position)));
                 for Match { events: of, .. } in found {
                     links.extend(causal_links(rule, &of).map(|(from, to)| (from, to, position)));
                 }
@@ -208,11 +252,22 @@ impl Correlator {
             reported,
             created,
             pending,
+            skipped,
             sources,
             links,
             silent,
             ids,
         })
+    }
+
+    /// Returns the ids of the skipped rules that create events for the rule.
+    fn skipped_sources(&self, rule: &Rule, skipped: &[Skipped]) -> Vec<String> {
+        let is_skipped = |other: &&Rule| skipped.iter().any(|one| one.rule == other.id);
+        let sources = self.rules.rules().iter().filter(is_skipped);
+        sources
+            .filter(|other| other.creates_for(rule))
+            .map(|other| other.id.clone())
+            .collect()
     }
 
     fn incidents(

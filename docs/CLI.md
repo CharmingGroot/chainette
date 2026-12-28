@@ -15,6 +15,7 @@ chainette explain --rules <file> [options] <events> [id]...
 | `--rules <file>` | all | rule file, required |
 | `--topology <file>` | all | topology file, required if the rules use links or groups |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
+| `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--json` | `run` | prints the result as JSON |
 | `--rule <id>` | `explain` | explains only this rule |
 | `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
@@ -54,8 +55,8 @@ Without `--topology`, link kinds and group kinds are not verified.
 
 ## run
 
-`run` prints the incidents, the findings, the pending rules, the unexplained events
-and the ignored values. `--json` prints an object with the following keys:
+`run` prints the incidents, the findings, the pending rules, the unexplained events,
+the ignored values and the skipped rules. `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
@@ -72,8 +73,12 @@ and the ignored values. `--json` prints an object with the following keys:
 | `pending[].until` | time at which the rule is decided |
 | `unexplained` | ids of the unexplained events |
 | `ignored` | values excluded by `above`, with `field`, `value` and `events` |
+| `skipped` | rules without a result, with `rule`, `version`, `max_comparisons` and `skipped_rules` |
+| `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
+| `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
 
-[Result](RULES.md#result) describes the meaning of these parts. The text output
+[Result](RULES.md#result) describes the meaning of these parts. Skipped rules do not
+change the exit status. The text output
 omits created events that another rule uses.
 
 ## test
@@ -92,6 +97,7 @@ unexplained: [p3]
 
 - Only the given keys are compared. A file without `created` accepts any created
   events, and `created: []` requires that no event is created.
+- A file without `skipped` requires that no rule is skipped.
 - Lists are compared completely and in order.
 - `as_of` is used for the evaluation, unless `--as-of` is given.
 
@@ -129,6 +135,7 @@ rule fault-cuts-off does not match
 - `--silent switch-c` evaluates whether a failure of `switch-c` without an event
   explains the given events.
 - The ids of created events, such as `line-down#1`, are accepted.
+- [Skipped rules](RULES.md#skipped-rules) have no explanation and are listed as skipped.
 
 A rule that matches does not always determine the cause of an incident. If several
 causes explain the same event, `run` lists all of them by rank.

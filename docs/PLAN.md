@@ -113,6 +113,7 @@ A module depends only on modules in the rows above.
 | `errors` | list of errors returned by a check |
 | `event` | events, kinds, tags, values, entity ids, timestamps |
 | `topology` | entities, links, groups, reachability |
+| `budget` | limit for the comparisons of a rule |
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
 | `report` | incidents, findings, pending rules, unexplained events |
