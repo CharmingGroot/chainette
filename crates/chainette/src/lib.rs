@@ -37,6 +37,7 @@ mod report;
 mod rules;
 mod select;
 mod topology;
+mod warnings;
 
 pub use correlate::Correlator;
 pub use errors::Errors;
@@ -46,7 +47,8 @@ pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanatio
 pub use file::{FileError, FileProblem, RuleFile};
 pub use impact::Impact;
 pub use report::{
-    Cause, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped,
+    Cause, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped, Warning,
+    WarningKind,
 };
 pub use rules::{
     Count, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError,

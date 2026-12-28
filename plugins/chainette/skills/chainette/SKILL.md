@@ -117,6 +117,10 @@ process the result with a program.
 
 ### 5. Explain unexpected results
 
+Read the lines that start with `warning:` first. They name entities that the topology
+does not contain, numbers that are given as texts, and values that no event has. Tell the
+user about each warning that remains.
+
 Do not change a rule before the reason is known:
 
 ```sh

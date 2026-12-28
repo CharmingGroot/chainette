@@ -101,6 +101,10 @@ fn examples_give_their_expected_results() {
         for key in ["incidents:", "created:", "unexplained:"] {
             assert!(text.contains(key), "{expected}: {key}");
         }
+
+        let output = run(&with_options("run", &options, &[&events]));
+        let (_, text, _) = result(&output);
+        assert!(!text.contains("warning:"), "{text}");
     }
 }
 
@@ -160,6 +164,7 @@ rules:
         "ignored": [],
         "skipped": [],
         "invalid_events": [],
+        "warnings": [],
     });
     assert_eq!(found, expected);
 
@@ -1064,4 +1069,60 @@ rules:
     let (code, _, errors) = run(&[]);
     assert_eq!((code, errors.lines().count()), (1, 101));
     assert!(errors.ends_with(&format!("{path}: 150 further errors\n")));
+}
+
+#[test]
+fn warnings_name_conditions_that_events_cannot_satisfy() {
+    let rules = file(
+        "warnings.yaml",
+        "
+rules:
+  - id: slow
+    version: 2
+    events:
+      - { as: d, kind: down }
+      - { as: s, kind: slow, value: { ms: { gt: 5 } }, count: { gte: 1 } }
+    relate: [{ linked: uses, from: s, to: d }]
+    time: [{ from: d, to: s, max: 10m }]
+    cause: d
+",
+    );
+    let topology = file("warnings-topology.yaml", "links: [[web, uses, db]]");
+    let events = r#"
+{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "down", "entity": "<DB>"}
+{"id": "2", "at": "2026-01-05T10:01:00Z", "kind": "slow", "entity": "web", "values": {"ms": "9"}}
+{"id": "3", "at": "2026-01-05T10:02:00Z", "kind": "slow", "entity": "web", "values": {"ms": "8"}}
+"#;
+    let run = |options: &[&str]| {
+        let mut arguments = vec!["run", "--rules", &rules, "--topology", &topology];
+        arguments.extend(options);
+        result(&run_with_input(&arguments, events))
+    };
+    let unknown =
+        "rule `slow`, entry `d`: the topology does not contain the entity `<DB>` (event `1`)";
+    let text_value = "rule `slow`, entry `s`: the value `ms` is a text instead of a number \
+                      (2 events, first `2`)";
+    let page = directory("warnings").join("report.html");
+    let html = format!("--html={}", page.display());
+    let (code, text, errors) = run(&[&html]);
+    assert_eq!((code, errors), (0, String::new()));
+    let expected = format!("warning: {unknown}\nwarning: {text_value}\n");
+    assert!(text.ends_with(&expected), "{text}");
+    let page = fs::read_to_string(page).unwrap();
+    assert!(page.contains("<a href=\"#warnings\">2 warnings</a>"));
+    assert!(page.contains("the entity `&lt;DB&gt;`"));
+
+    let (_, text, _) = run(&["--json"]);
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!([
+        {
+            "rule": "slow", "version": 2, "entry": "d", "kind": "unknown_entity",
+            "events": 1, "first_event": "1", "warning": unknown,
+        },
+        {
+            "rule": "slow", "version": 2, "entry": "s", "kind": "text_value",
+            "events": 2, "first_event": "2", "warning": text_value,
+        },
+    ]);
+    assert_eq!(found["warnings"], expected);
 }

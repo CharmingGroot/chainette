@@ -576,6 +576,7 @@ The result of a run contains:
 | unexplained events | input events that are not part of an incident or a created event, except for `context` kinds |
 | ignored values | values excluded by `above` |
 | skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
+| warnings | conditions that events cannot satisfy because of their data or their entity |
 
 An incident contains the explained events, the possible causes and the links
 between them. Each link includes the id and the version of the rule.
@@ -707,6 +708,34 @@ grows with the square of `n`. A shorter time limit, a relation with a more speci
 field or an additional `value` limit reduces the number. Rules with `count: 0` or
 `peers` are evaluated a second time to find pending matches, and both evaluations
 are counted. The comparison with the median of a group is not counted.
+
+### Warnings
+
+An error in a rule, in the topology or in the events can have the effect that events do not
+match, without an error message. The result contains a warning in the following cases:
+
+| Warning | Reported if |
+|---|---|
+| unknown entity | an entry in `linked` or `cut_off` has an event at an entity that the topology does not contain |
+| text instead of a number | an event has a text for a value in `value` or `sum` |
+| missing field | none of the events of an entry has the value or the tag of a relation, a limit or `distinct`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
+| mixed types | `same` or `different` compares a number with a text of the same form, such as `7` and `"7"` |
+
+```text
+warning: rule `overload-slows-users`, entry `slow`: the topology does not contain the entity `Web-1` (3 events, first `e2`)
+```
+
+- Warnings do not change the result or the exit status.
+- A warning is not always an error. For example, the few events of a short period can lack
+  an optional value.
+- Each warning contains the number of affected events and the first of them. The number of
+  warnings depends on the rules and does not grow with the number of events.
+- An unknown entity is reported even if other events of the entry match. An entity without
+  a group is reported only if no event of the entry has such a group.
+- The names of entities and values are case-sensitive.
+- Skipped rules have no warnings. The values that a [function](#function) reads are not
+  checked.
+- An entry without events has no warning, because the absence of a kind can be normal.
 
 ## Errors
 

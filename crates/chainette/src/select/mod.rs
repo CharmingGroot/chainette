@@ -68,10 +68,7 @@ impl<'a> Selection<'a> {
     /// Returns `true` if the event satisfies all conditions that do not depend on
     /// other events.
     pub(crate) fn contains_alone(&self, event: &Event) -> bool {
-        has_kind_and_tag(self.pattern, event)
-            && self.pattern.limits.iter().all(|limit| {
-                number(limit, event).is_some_and(|number| is_within(limit.range, number, 1.0, 0.0))
-            })
+        contains_alone(self.pattern, event)
     }
 
     /// Returns the comparison for each limit with `peers`.
@@ -115,7 +112,16 @@ impl<'a> Selection<'a> {
     }
 }
 
-fn has_kind_and_tag(pattern: &Pattern, event: &Event) -> bool {
+/// Returns `true` if the event satisfies all conditions of the pattern that do not depend
+/// on other events.
+pub(crate) fn contains_alone(pattern: &Pattern, event: &Event) -> bool {
+    has_kind_and_tag(pattern, event)
+        && pattern.limits.iter().all(|limit| {
+            number(limit, event).is_some_and(|number| is_within(limit.range, number, 1.0, 0.0))
+        })
+}
+
+pub(crate) fn has_kind_and_tag(pattern: &Pattern, event: &Event) -> bool {
     (pattern.kinds.is_empty() || pattern.kinds.contains(event.kind()))
         && (pattern.tags.is_empty() || !pattern.tags.is_disjoint(event.tags()))
 }

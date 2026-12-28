@@ -74,6 +74,7 @@ pub fn page(input: &Input<'_>) -> String {
     pending(&mut body, report);
     unexplained(&mut body, report, &items);
     ignored(&mut body, report);
+    warnings(&mut body, report);
     body += "</main>\n";
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -150,6 +151,7 @@ fn head(input: &Input<'_>) -> String {
             "unexplained event",
             report.unexplained().len(),
         ),
+        ("warnings", "warning", report.warnings().len()),
     ];
     let links = counts.iter().filter(|(.., number)| *number > 0);
     let links: String = links
@@ -452,6 +454,17 @@ fn unexplained(body: &mut String, report: &Report, items: &Items<'_>) {
         [time_cell(item.and_then(|item| item.at)), kind, entity]
     });
     table(body, ["Time", "Event", "Entity"], rows);
+    body.push_str("</section>\n");
+}
+
+fn warnings(body: &mut String, report: &Report) {
+    if report.warnings().is_empty() {
+        return;
+    }
+    body.push_str("<section id=\"warnings\"><h2>Possible errors in the rules or the input</h2>\n");
+    let rows = report.warnings().iter();
+    let rows = rows.map(|warning| [escaped(&warning.to_string())]);
+    table(body, ["Warning"], rows);
     body.push_str("</section>\n");
 }
 

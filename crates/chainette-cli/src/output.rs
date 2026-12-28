@@ -68,6 +68,9 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     for skipped in report.skipped() {
         lines.push(format!("skipped: {skipped}"));
     }
+    for warning in report.warnings() {
+        lines.push(format!("warning: {warning}"));
+    }
     if lines.is_empty() {
         lines.push("no results".to_owned());
     }

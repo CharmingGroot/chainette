@@ -2295,7 +2295,11 @@ rules:
             .collect();
         let events: Vec<&str> = events.iter().map(String::as_str).collect();
         let report = run_with(functions.clone(), "{}", &first, &events, 17);
-        assert_eq!(report, run_in("{}", &second, &events, 17), "{events:?}");
+        let other = run_in("{}", &second, &events, 17);
+        assert_eq!(report.incidents(), other.incidents(), "{events:?}");
+        assert_eq!(report.created(), other.created(), "{events:?}");
+        assert_eq!(report.pending(), other.pending(), "{events:?}");
+        assert_eq!(report.unexplained(), other.unexplained(), "{events:?}");
         for finding in report.created() {
             created[usize::from(finding.rule() == "pair")] += 1;
         }

@@ -19,6 +19,7 @@ pub struct Report {
     pub(crate) ignored: Vec<IgnoredValue>,
     pub(crate) skipped: Vec<Skipped>,
     pub(crate) invalid_events: Vec<EventError>,
+    pub(crate) warnings: Vec<Warning>,
     pub(crate) impacts: BTreeMap<String, Impact>,
 }
 
@@ -98,6 +99,16 @@ impl Report {
     /// [`Correlator::skip_invalid_events`](crate::Correlator::skip_invalid_events).
     pub fn invalid_events(&self) -> &[EventError] {
         &self.invalid_events
+    }
+
+    /// Returns conditions of rules that events cannot satisfy because of their data or
+    /// their entity, in the order of application.
+    ///
+    /// A warning does not change the result. It can indicate an error in a rule, in the
+    /// topology or in the events, for which the result only contains fewer matches.
+    /// Skipped rules have no warnings.
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
     }
 }
 
@@ -440,6 +451,132 @@ impl fmt::Display for Skipped {
             SkipReason::SkippedRules(rules) => {
                 write!(f, "depends on skipped rules: `{}`", rules.join("`, `"))
             }
+        }
+    }
+}
+
+/// A possible error that causes a rule to have fewer matches than expected.
+///
+/// A rule has at most one warning of the same kind for each pattern and field,
+/// independent of the number of events.
+///
+/// ```
+/// use chainette::{
+///     Correlator, Event, Outcome, Pattern, Limit, Rule, RuleSet, Timestamp, Topology,
+///     WarningKind,
+/// };
+///
+/// let slow = Rule::new("too-slow", Outcome::emit("too_slow", "r"))
+///     .event(Pattern::one("r").kind("response").limit(Limit::on("ms").gt(500.0)));
+/// let rules = RuleSet::builder().rule(slow).build()?;
+/// let correlator = Correlator::new(rules, Topology::default())?;
+///
+/// let response = Event::new("e1", "response", "web", Timestamp::from_millis(0));
+/// let report = correlator.run([response.with_value("ms", "900")], Timestamp::from_millis(0))?;
+///
+/// assert_eq!(report.created(), []);
+/// assert_eq!(report.warnings()[0].kind(), &WarningKind::TextValue("ms".to_owned()));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub(crate) rule: String,
+    pub(crate) version: u32,
+    pub(crate) pattern: Option<String>,
+    pub(crate) kind: WarningKind,
+    pub(crate) events: usize,
+    pub(crate) first_event: String,
+}
+
+/// The kind of a [`Warning`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WarningKind {
+    /// The rule requires a link of the entity, and the topology does not contain the entity.
+    /// The variant contains the entity of the first event.
+    UnknownEntity(String),
+    /// The rule requires a number for the value with this name, and the events contain a
+    /// text.
+    TextValue(String),
+    /// None of the events has a value for this field, or none of their entities belongs to a
+    /// group of this kind. For a value of
+    /// [`Outcome::keep`](crate::Outcome::keep), the events are the created events.
+    MissingField(Field),
+    /// A relation compares a number with a text of the same form, such as `7` and `"7"`.
+    /// They are not equal.
+    MixedTypes {
+        /// The name of the value.
+        name: String,
+        /// The value of the first event with a number.
+        value: String,
+    },
+}
+
+impl Warning {
+    /// Returns the id of the rule.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// Returns the version of the rule.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// Returns the name of the pattern, or `None` if the warning refers to a relation or
+    /// to the created event.
+    pub fn pattern(&self) -> Option<&str> {
+        self.pattern.as_deref()
+    }
+
+    /// Returns the kind of the warning.
+    pub fn kind(&self) -> &WarningKind {
+        &self.kind
+    }
+
+    /// Returns the number of affected events.
+    pub fn events(&self) -> usize {
+        self.events
+    }
+
+    /// Returns the id of the first affected event.
+    pub fn first_event(&self) -> &str {
+        &self.first_event
+    }
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "rule `{}`", self.rule)?;
+        if let Some(pattern) = &self.pattern {
+            write!(f, ", entry `{pattern}`")?;
+        }
+        f.write_str(": ")?;
+        match &self.kind {
+            WarningKind::UnknownEntity(entity) => {
+                write!(f, "the topology does not contain the entity `{entity}`")
+            }
+            WarningKind::TextValue(name) => {
+                write!(f, "the value `{name}` is a text instead of a number")
+            }
+            WarningKind::MissingField(Field::Group(kind)) => {
+                write!(f, "no entity belongs to a group of kind `{kind}`")
+            }
+            WarningKind::MissingField(field) if self.pattern.is_none() => {
+                write!(f, "no matched event has the {field}, which `keep` contains")
+            }
+            WarningKind::MissingField(Field::Tag) => f.write_str("no event has a tag"),
+            WarningKind::MissingField(field) => write!(f, "no event has the {field}"),
+            WarningKind::MixedTypes { name, value } => {
+                write!(
+                    f,
+                    "the value `{name}` contains `{value}` as a number and as a text"
+                )
+            }
+        }?;
+        match self.events {
+            1 => write!(f, " (event `{}`)", self.first_event),
+            events => write!(f, " ({events} events, first `{}`)", self.first_event),
         }
     }
 }

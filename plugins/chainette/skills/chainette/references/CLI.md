@@ -115,7 +115,7 @@ rules: 1 rule in 2 files
 ## run
 
 `run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings, the pending rules, the unexplained events,
-the ignored values and the skipped rules. `--json` prints an object with the following keys:
+the ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
@@ -138,12 +138,17 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
 | `invalid_events` | events excluded by `--skip-invalid`, with `id` and `error`. `id` is `null` if it is empty. Lines that cannot be read are only printed to the standard error |
+| `warnings` | possible errors, with `rule`, `version`, `entry`, `kind`, `events`, `first_event` and `warning` |
+| `warnings[].entry` | name of the entry, or `null` if the warning refers to a relation between entries or to `keep` |
+| `warnings[].kind` | `unknown_entity`, `text_value`, `missing_field` or `mixed_types` |
+| `warnings[].events` | number of affected events |
+| `warnings[].warning` | warning as text |
 
 In the library, the feature `serde` provides the same output. `Report::with_impacts` adds
 the list `impacts`.
 
-[Result](RULES.md#result) describes the meaning of these parts. Skipped rules do not
-change the exit status. The text output omits created events that another rule uses
+[Result](RULES.md#result) describes the meaning of these parts. Skipped rules and
+warnings do not change the exit status. The text output omits created events that another rule uses
 and the values of created events, and prints at most 10 entities for each part of an
 impact.
 

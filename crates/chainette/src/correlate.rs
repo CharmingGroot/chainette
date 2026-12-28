@@ -8,6 +8,7 @@ use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
     Cause, Errors, Event, EventError, Finding, IgnoredValue, Incident, Link, Outcome, Pending,
     Quantity, Report, Rule, RuleError, RuleSet, SkipReason, Skipped, Timestamp, Topology, Value,
+    Warning, warnings,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -58,6 +59,7 @@ pub(crate) struct Applied {
     created: Vec<Finding>,
     pending: Vec<Pending>,
     pub(crate) skipped: Vec<Skipped>,
+    warnings: Vec<Warning>,
     /// The events of each created event.
     sources: Vec<BTreeSet<usize>>,
     /// The cause, the effect and the position of the rule.
@@ -141,6 +143,7 @@ impl Correlator {
             mut created,
             pending,
             skipped,
+            warnings,
             sources,
             mut links,
             silent,
@@ -171,6 +174,7 @@ impl Correlator {
             ignored: reported,
             skipped,
             invalid_events: invalid,
+            warnings,
             impacts: BTreeMap::new(),
         })
     }
@@ -191,6 +195,7 @@ impl Correlator {
         let mut created: Vec<Finding> = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
         let mut skipped: Vec<Skipped> = Vec::new();
+        let mut warnings: Vec<Warning> = Vec::new();
         let mut sources: Vec<BTreeSet<usize>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
@@ -236,8 +241,10 @@ impl Correlator {
                 for Match { events: of, .. } in found {
                     links.extend(causal_links(rule, &of).map(|(from, to)| (from, to, position)));
                 }
+                warnings.extend(warnings::warnings(rule, &events, &[], &self.topology));
                 continue;
             };
+            let applied_to = events.len();
             let mut seen = BTreeSet::new();
             let mut is_new = |place: usize, all: &[usize], of: &[Vec<usize>], events: &[Event]| {
                 let entity = events[place].entity().to_owned();
@@ -288,6 +295,8 @@ impl Correlator {
                     pending.push(waiting(rule, found, &events));
                 }
             }
+            let (events, created) = events.split_at(applied_to);
+            warnings.extend(warnings::warnings(rule, events, created, &self.topology));
         }
         pending.sort_unstable();
 
@@ -300,6 +309,7 @@ impl Correlator {
             created,
             pending,
             skipped,
+            warnings,
             sources,
             links,
             silent,
