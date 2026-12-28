@@ -44,6 +44,16 @@ rules:
     relate: [{ linked: uses, from: a, to: b, hops: 2 }]
     time: [{ from: b, to: a, max: 5m }]
     cause: b
+  - id: spreads
+    events: [{ as: c, kind: leak, silent: allowed }, { as: e, kind: wet }]
+    relate: [{ linked: uses, from: c, to: e }, { different: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 5m }]
+    cause: c
+  - id: moved
+    events: [{ as: a, kind: login }, { as: b, kind: visit, count: { gte: 1 } }]
+    relate: [{ different: user, of: [a, b] }]
+    time: [{ from: a, to: b, max: 5m }]
+    emit: { kind: moved, entity: a }
 ";
 
 const TOPOLOGY: &str = "
@@ -94,7 +104,32 @@ type SilentCase<'a> = (
 
 #[test]
 fn the_failed_condition_contains_the_reason() {
-    let cases: [Case<'_>; 24] = [
+    let cases: [Case<'_>; 27] = [
+        (
+            &[
+                "a1 0 login s user=u",
+                "b1 1 visit s user=v",
+                "b2 1 visit s user=u",
+            ],
+            "moved",
+            &["a1", "b1", "b2"],
+            "`a`, `b` have different values (value `user`)",
+            "a1: `u`, b1: `v`, b2: `u`",
+        ),
+        (
+            &["a1 0 login s user=u", "b1 1 visit s"],
+            "moved",
+            &["a1", "b1"],
+            "`a`, `b` have different values (value `user`)",
+            "a1: `u`, b1: none",
+        ),
+        (
+            &["a1 0 login s user=u", "b1 1 visit s user=u"],
+            "moved",
+            &["b1"],
+            "`a`, `b` have different values (value `user`)",
+            "no other events satisfy this and the previous conditions",
+        ),
         (
             &["o1 0 order s user=u", "p1 4 paid t user=u"],
             "unpaid",
@@ -416,6 +451,34 @@ fn a_match_lists_its_events() {
         assert_eq!(error(of.explain_silent("uses", "x", &[])), not_silent);
         explanation.clone()
     });
+}
+
+#[test]
+fn an_explanation_lists_different_values() {
+    let events = [
+        "a1 0 login s user=u",
+        "b1 1 visit s user=v",
+        "b2 1 visit s user=guest",
+    ];
+    let explanation = explain(&events, |of| of.explain("moved", &["a1"]).unwrap());
+    assert!(explanation.is_match());
+    let found: Vec<_> = explanation
+        .conditions()
+        .iter()
+        .map(|of| of.found())
+        .collect();
+    assert_eq!(
+        *found.last().unwrap(),
+        Some("a1: `u`, b1: `v`, b2: `guest`")
+    );
+
+    let explanation = explain(&["e1 1 wet x"], |of| {
+        of.explain_silent("spreads", "w", &["e1"]).unwrap()
+    });
+    assert!(explanation.is_match());
+    let mut conditions = explanation.conditions().iter();
+    let different = conditions.find(|of| of.requirement().contains("different values"));
+    assert_eq!(different.unwrap().found(), Some("e1: `x`"));
 }
 
 #[test]

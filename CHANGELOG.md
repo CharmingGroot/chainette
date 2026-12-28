@@ -16,6 +16,11 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `Relation::Different`, or the key `different` in a rule file, requires
+  events with different values, for example at different entities of one group (#27).
+
 ### Fixed
 
 - `chainette`: a rule produces one result for each matching event of an entry

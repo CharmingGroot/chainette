@@ -245,6 +245,7 @@ rules:
 | `{ same: kind, of: [a, b] }` | the events have the same kind |
 | `{ same: tag, of: [a, b] }` | the events have a common tag |
 | `{ same: order_id, of: [a, b] }` | the values of `order_id` are equal |
+| `{ different: entity, of: [a, b] }` | the events occurred at different entities |
 | `{ linked: uses, from: a, to: b }` | one `uses` link leads from the entity of `a` to the entity of `b` |
 | `{ linked: uses, from: a, to: b, hops: 3 }` | at most 3 `uses` links lead from the entity of `a` to the entity of `b` |
 | `{ cut_off: connected, from: a, to: b }` | no origin reaches the entity of `b` if the entity of `a` fails |
@@ -253,12 +254,44 @@ rules:
   value for the field do not match.
 - `of` with one name groups the events of that entry. For example,
   `{ same: order_id, of: [x] }` evaluates `count` separately for each order.
+- `different` accepts the same names as `same` and requires that the events have no
+  common value. The section [different](#different) contains an example.
 - A relation between two or more entries requires at least one entry without
   `count`.
 - If a value is named `entity`, `kind` or `tag`, use `{ value: entity }`.
 - `cut_off` considers all paths. An entity with a remaining path to an origin is
   not cut off. Each failure is evaluated separately, without the failures of
   other entities.
+
+### different
+
+`{ same: { group: line }, of: [a, b] }` also matches two events at the same machine.
+Add `different` if the events must occur at different machines of the line:
+
+```yaml
+rules:
+  - id: jam-spreads
+    events:
+      - { as: first, kind: jam }
+      - { as: next, kind: jam, count: { gte: 1 } }
+    relate:
+      - { same: { group: line }, of: [first, next] }
+      - { different: entity, of: [first, next] }
+    time:
+      - { from: first, to: next, max: 5m }
+    emit: { kind: line_jam, entity: first }
+```
+
+- `of` contains at least two entries, and at most one of them can have `count` or
+  `sum`, including `count: 0`. Each event of this entry is compared with the events
+  of the other entries. The events of this entry are not compared with each other.
+  `distinct` counts the different values among them.
+- Three entries without `count` must have three different values.
+- Events with several values, such as tags or groups, must not have any of these
+  values in common.
+- Events without a value for the field do not match. With `count: 0`, such an event
+  does not prevent the result.
+- `ignore` does not affect `different`.
 
 ### function
 

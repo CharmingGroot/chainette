@@ -1568,6 +1568,87 @@ fn pending_matches_are_sorted_by_time() {
 }
 
 #[test]
+fn another_member_of_a_group_is_at_a_different_entity() {
+    let topology = "groups: { pool: { one: [a, b, c], two: [c, d] } }";
+    let rules = "
+rules:
+  - id: spread
+    events: [{ as: x, kind: slow }, { as: y, kind: slow, count: { gte: 1 } }]
+    relate: [{ same: { group: pool }, of: [x, y] }, { different: entity, of: [x, y] }]
+    time: [{ from: x, to: y, max: 5m }]
+    emit: { kind: spread, entity: x }
+  - id: alone
+    events: [{ as: x, kind: slow }, { as: y, kind: slow, count: 0 }]
+    relate: [{ same: { group: pool }, of: [x, y] }, { different: entity, of: [x, y] }]
+    time: [{ from: x, to: y, min: -5m, max: 5m }]
+    emit: { kind: alone, entity: x }
+";
+    let run = |events: &[&str]| found(&run_in(topology, rules, events, 60));
+    assert_eq!(run(&["1 0 slow a", "2 1 slow a"]), ["a@5: 1", "a@6: 2"]);
+    let events = ["1 0 slow a", "2 1 slow a", "3 2 slow b", "4 3 slow d"];
+    assert_eq!(run(&events), ["d@8: 4", "a@2: 1 3", "a@2: 2 3"]);
+
+    let rules = "
+rules:
+  - id: other-group
+    events: [{ as: x, kind: slow }, { as: y, kind: slow }]
+    relate: [{ different: { group: pool }, of: [x, y] }]
+    time: [{ from: x, to: y, max: 5m }]
+    emit: { kind: other_group, entity: x }
+";
+    let run = |events: &[&str]| found(&run_in(topology, rules, events, 60));
+    assert_eq!(run(&["1 0 slow a", "2 1 slow d"]), ["a@1: 1 2"]);
+    assert!(run(&["1 0 slow a", "2 1 slow c"]).is_empty(), "group one");
+    assert!(run(&["1 0 slow c", "2 1 slow a"]).is_empty(), "group one");
+    assert!(run(&["1 0 slow a", "2 1 slow e"]).is_empty(), "no group");
+}
+
+#[test]
+fn different_values_can_belong_to_one_customer() {
+    let rules = "
+ignore: [{ same: address, values: [q] }]
+rules:
+  - id: moved
+    events: [{ as: a, kind: login }, { as: b, kind: login }]
+    relate: [{ same: customer, of: [a, b] }, { different: address, of: [a, b] }]
+    time: [{ from: a, to: b, max: 10m }]
+    emit: { kind: moved, entity: b }
+  - id: series
+    events: [{ as: s, kind: login, count: { gte: 9 }, span: 1m }]
+    relate: [{ same: address, of: [s] }]
+    emit: { kind: series, entity: s }
+";
+    let run = |events: &[&str]| run(rules, events);
+    let first = "1 0 login s customer=c address=p";
+    let moved = ["s@4: 1 2"];
+    assert_eq!(run(&[first, "2 4 login s customer=c address=q"]), moved);
+    for other in [
+        "2 4 login s customer=c address=p",
+        "2 4 login s customer=d address=q",
+        "2 4 login s customer=c",
+    ] {
+        assert!(run(&[first, other]).is_empty(), "{other}");
+    }
+}
+
+#[test]
+fn a_cause_without_an_event_can_be_at_a_different_entity() {
+    let rules = silent(
+        "linked: uses, from: e, to: c }, { different: { group: pool }, of: [c, e]",
+        "from: c, to: e, max: 10m",
+    );
+    let run = |groups: &str| {
+        let topology = format!("links: [[x, uses, h]]\ngroups: {{ pool: {{ {groups} }} }}");
+        run_in(&topology, &rules, &["l1 1 lost x"], 60)
+            .incidents()
+            .len()
+    };
+    assert_eq!(run("one: [x], two: [h]"), 1);
+    assert_eq!(run("one: [x, h]"), 0);
+    assert_eq!(run("one: [x]"), 0);
+}
+
+#[test]
 fn a_function_receives_the_events_in_the_order_of_the_relation() {
     let functions = Functions::new()
         .with("exceeds", |events| {
@@ -1640,10 +1721,22 @@ rules:
 /// requires the value if no other event occurs, which is a second relation here.
 #[test]
 fn a_function_agrees_with_the_same_condition() {
-    let functions = Functions::new().with("same_v", |events| {
-        let first = events[0].value("v");
-        first.is_some() && events.iter().all(|event| event.value("v") == first)
-    });
+    let functions = Functions::new()
+        .with("same_v", |events| {
+            let first = events[0].value("v");
+            first.is_some() && events.iter().all(|event| event.value("v") == first)
+        })
+        .with("different_v", |events| {
+            let values: Vec<_> = events.iter().map(|event| event.value("v")).collect();
+            let is_new = |(i, value): (usize, _)| !values[..i].contains(value);
+            values.iter().all(Option::is_some) && values.iter().enumerate().all(is_new)
+        });
+    agree(&functions, "function: same_v", "same: v");
+    agree(&functions, "function: different_v", "different: v");
+}
+
+/// Compares the results of two relations for random events.
+fn agree(functions: &Functions, first: &str, second: &str) {
     let rules = |relation: &str| {
         let of = |names: &str| format!("{{ {relation}, of: [{names}] }}");
         format!(
@@ -1667,10 +1760,10 @@ rules:
 ",
             of("a, b, c"),
             of("b, a"),
-            [of("a, b"), of("a")].join(", ")
+            [of("a, b"), "{ same: v, of: [a] }".to_owned()].join(", ")
         )
     };
-    let (with_function, with_same) = (rules("function: same_v"), rules("same: v"));
+    let (first, second) = (rules(first), rules(second));
     let mut seed: u64 = 5;
     let mut random = |limit: i64| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -1687,8 +1780,8 @@ rules:
             })
             .collect();
         let events: Vec<&str> = events.iter().map(String::as_str).collect();
-        let report = run_with(functions.clone(), "{}", &with_function, &events, 17);
-        assert_eq!(report, run_in("{}", &with_same, &events, 17), "{events:?}");
+        let report = run_with(functions.clone(), "{}", &first, &events, 17);
+        assert_eq!(report, run_in("{}", &second, &events, 17), "{events:?}");
         for finding in report.created() {
             created[usize::from(finding.rule() == "pair")] += 1;
         }

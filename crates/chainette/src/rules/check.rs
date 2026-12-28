@@ -23,7 +23,9 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
     let mut found = Vec::new();
     for relation in &rule.relations {
         match relation {
-            Relation::Same { field, .. } => group_kind(field, topology, &mut found),
+            Relation::Same { field, .. } | Relation::Different { field, .. } => {
+                group_kind(field, topology, &mut found);
+            }
             Relation::Linked { kind, .. } | Relation::CutOff { kind, .. }
                 if !topology.has_link_kind(kind) =>
             {
@@ -66,7 +68,7 @@ pub(super) fn ignored(
         .flat_map(|rule| &rule.relations)
         .filter_map(|relation| match relation {
             Relation::Same { field, .. } => Some(field),
-            Relation::Linked { .. } | Relation::CutOff { .. } | Relation::Function { .. } => None,
+            _ => None,
         })
         .collect();
     let fields: BTreeSet<&Field> = values.keys().chain(above.keys()).collect();
@@ -124,7 +126,9 @@ fn has_empty_name(rule: &Rule) -> bool {
     }
     for relation in &rule.relations {
         match relation {
-            Relation::Same { field, .. } => fields.push(field),
+            Relation::Same { field, .. } | Relation::Different { field, .. } => {
+                fields.push(field);
+            }
             Relation::Linked { kind, .. } | Relation::CutOff { kind, .. } => names.push(kind),
             Relation::Function { name, .. } => names.push(name),
         }
@@ -227,6 +231,17 @@ fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
                     found.push(RuleProblem::EmptyRelation);
                 }
                 compared(rule, of, found);
+            }
+            Relation::Different { field, of } => {
+                match of.as_slice() {
+                    [] => found.push(RuleProblem::EmptyRelation),
+                    [one] => found.push(RuleProblem::DifferentAlone(one.clone())),
+                    _ => {}
+                }
+                let known = named(rule, of, found);
+                if known.iter().filter(|pattern| !is_single(pattern)).count() > 1 {
+                    found.push(RuleProblem::DifferentCounts(field.clone()));
+                }
             }
             Relation::Linked {
                 kind,
@@ -371,7 +386,7 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
                 .is_some_and(|other| other.quantity != Quantity::None)
         };
         let has_link = rule.relations.iter().any(|relation| match relation {
-            Relation::Same { .. } | Relation::Function { .. } => false,
+            Relation::Same { .. } | Relation::Different { .. } | Relation::Function { .. } => false,
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 (from == name && occurs(to)) || (to == name && occurs(from))
             }

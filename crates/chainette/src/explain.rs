@@ -313,7 +313,7 @@ impl<'a> Case<'a> {
                 self.has_absent(&[from, to])
             }
             Relation::Function { of, .. } => self.has_absent(&of.iter().collect::<Vec<_>>()),
-            Relation::Same { .. } => false,
+            Relation::Same { .. } | Relation::Different { .. } => false,
         }
     }
 
@@ -544,6 +544,11 @@ impl<'a> Case<'a> {
                     let all: Vec<usize> = names.iter().flat_map(of).copied().collect();
                     Some(self.common_values(field, &all))
                 }
+                Relation::Different { field, of: names } => {
+                    let events = names.iter().flat_map(of).copied();
+                    let real = self.explainer.applied.events.len();
+                    Some(self.each_value(field, events.filter(|&event| event < real)))
+                }
                 Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                     let entities = |name| {
                         let entities = of(name).iter().map(|&event| self.events[event].entity());
@@ -769,6 +774,18 @@ impl<'a> Case<'a> {
         quoted(&common.unwrap_or_default())
     }
 
+    /// Lists each event with its values.
+    fn each_value(&self, field: &Field, events: impl IntoIterator<Item = usize>) -> String {
+        let describe = |event: usize| {
+            let event = self.events[event];
+            let values = matching::values(event, field, self.topology());
+            let values = values.iter().map(ToString::to_string).collect();
+            format!("{}: {}", event.id(), quoted(&values))
+        };
+        let described: Vec<String> = events.into_iter().map(describe).collect();
+        described.join(", ")
+    }
+
     /// Returns the values used for a comparison and the excluded values.
     fn values(&self, field: &Field, event: usize) -> (BTreeSet<String>, BTreeSet<String>) {
         let ignored = self.explainer.applied.ignored.get(field);
@@ -804,6 +821,21 @@ impl<'a> Case<'a> {
                 let is_empty = |&event: &usize| self.values(field, event).0.is_empty();
                 (events.len() > 1 || events.iter().any(is_empty)).then(|| described.join(", "))
             }
+            Relation::Different { field, of: names } => {
+                let mut seen: BTreeSet<crate::Value> = BTreeSet::new();
+                let mut is_failed = false;
+                for events in names.iter().map(of) {
+                    let values = events
+                        .iter()
+                        .map(|&event| matching::values(self.events[event], field, self.topology()));
+                    let values: Vec<BTreeSet<crate::Value>> = values.collect();
+                    is_failed |= values
+                        .iter()
+                        .any(|values| values.is_empty() || !values.is_disjoint(&seen));
+                    seen.extend(values.into_iter().flatten());
+                }
+                is_failed.then(|| self.each_value(field, names.iter().flat_map(of)))
+            }
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 let entities = |name| -> BTreeSet<&str> {
                     match self.silent {
@@ -824,7 +856,7 @@ impl<'a> Case<'a> {
                         Relation::Linked { kind, hops, .. } => {
                             (self.topology().linked(from, kind, *hops), "has no path to")
                         }
-                        Relation::Same { .. } | Relation::Function { .. } => return None,
+                        _ => return None,
                     };
                     let missing: BTreeSet<&str> = to
                         .iter()
@@ -948,6 +980,10 @@ fn describe(relation: &Relation) -> String {
             [one] => format!("the events of `{one}` have the same {field}"),
             _ => format!("{} have the same {field}", quoted(&of.iter().collect())),
         },
+        Relation::Different { field, of } => {
+            let names = quoted(&of.iter().collect());
+            format!("{names} have different values ({field})")
+        }
         Relation::Linked {
             kind,
             from,
@@ -1179,6 +1215,15 @@ mod tests {
                 .relate(Relation::function("in_order", ["c", "a"]))
                 .time(TimeLimit::new("a", "b", minutes(7)))
                 .time(TimeLimit::new("a", "c", minutes(5)).min(minutes(-2))),
+            Rule::new("elsewhere", Outcome::cause("c"))
+                .event(Pattern::one("c").kind("x").or_silent())
+                .event(Pattern::many("e", Count::at_least(1)).kind("y").kind("z"))
+                .event(Pattern::none("no").kind("w"))
+                .relate(Relation::linked_within("on", "c", "e", 2))
+                .relate(Relation::different(Field::group("g"), ["e", "c"]))
+                .relate(Relation::different(Field::Entity, ["c", "no"]))
+                .time(within(6))
+                .time(TimeLimit::new("c", "no", minutes(3))),
         ];
         let functions =
             crate::Functions::new().with("in_order", |events| events[0].id() < events[1].id());
