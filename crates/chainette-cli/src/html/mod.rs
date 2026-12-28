@@ -23,6 +23,8 @@ pub struct Input<'a> {
     pub report: &'a Report,
     pub topology: &'a Topology,
     pub events: &'a [Event],
+    /// The number of lines of the event file that were excluded.
+    pub excluded: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +126,14 @@ fn head(input: &Input<'_>) -> String {
         "Correlation report, events up to {} UTC</div>\n<h1>{title}</h1>\n",
         date_and_time(input.report.as_of())
     );
+    if input.excluded > 0 {
+        let lines = count(input.excluded, "invalid line");
+        let _ = writeln!(
+            text,
+            "<div class=\"notice\"><strong>The input is incomplete.</strong>\
+             <p>Excluded: {lines} of the event file</p></div>"
+        );
+    }
     if !report.skipped().is_empty() {
         text += "<div class=\"notice\"><strong>The result is incomplete.</strong>";
         for skipped in report.skipped() {

@@ -95,6 +95,9 @@ fn evaluate(
 - `window` must be longer than the time that the events of one incident can span.
 - `arrival_delay` is the time after which all events are expected to have arrived.
   The absence of an event is confirmed only up to `as_of`.
+- An invalid event, such as one with an empty entity, is an error for the complete run.
+  With `Correlator::skip_invalid_events`, a run excludes invalid events and lists them in
+  `Report::invalid_events`.
 - Each run evaluates all events that it receives, and the application stores the
   events. A result has the same
   [id](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#ids-of-results)

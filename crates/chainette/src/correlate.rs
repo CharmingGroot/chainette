@@ -1,6 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
 
 use crate::budget::Budget;
 use crate::causes::{Graph, Group};
@@ -8,8 +6,8 @@ use crate::delay::Delays;
 use crate::ids::{self, Ids};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
-    Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Quantity,
-    Report, Rule, RuleError, RuleSet, SkipReason, Skipped, Timestamp, Topology, Value,
+    Cause, Errors, Event, EventError, Finding, IgnoredValue, Incident, Link, Outcome, Pending,
+    Quantity, Report, Rule, RuleError, RuleSet, SkipReason, Skipped, Timestamp, Topology, Value,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -45,6 +43,7 @@ pub struct Correlator {
     pub(crate) rules: RuleSet,
     pub(crate) topology: Topology,
     max_comparisons: u64,
+    skips_invalid_events: bool,
 }
 
 /// The input events and the created events, with the links between them. Events
@@ -53,6 +52,7 @@ pub(crate) struct Applied {
     /// The input events, followed by the created events.
     pub(crate) events: Vec<Event>,
     given: usize,
+    pub(crate) invalid: Vec<EventError>,
     pub(crate) ignored: Ignored,
     reported: Vec<IgnoredValue>,
     created: Vec<Finding>,
@@ -79,6 +79,7 @@ impl Correlator {
             rules,
             topology,
             max_comparisons: Self::DEFAULT_MAX_COMPARISONS,
+            skips_invalid_events: false,
         })
     }
 
@@ -95,6 +96,16 @@ impl Correlator {
     /// group by [`Limit::peers`](crate::Limit::peers) are not counted.
     pub fn with_max_comparisons(mut self, comparisons: u64) -> Self {
         self.max_comparisons = comparisons;
+        self
+    }
+
+    /// Excludes invalid events in place of an error for the complete input. The report
+    /// lists the errors of the excluded events in [`Report::invalid_events`].
+    ///
+    /// An excluded event can be the one that a rule requires to be absent. In this case,
+    /// the rule confirms the absence although the event was part of the input.
+    pub fn skip_invalid_events(mut self) -> Self {
+        self.skips_invalid_events = true;
         self
     }
 
@@ -115,7 +126,8 @@ impl Correlator {
     /// `as_of` is the time up to which the events are complete. The absence of
     /// an event is confirmed only if its time limit ends at or before `as_of`.
     ///
-    /// Identical copies of an event are counted once.
+    /// Identical copies of an event are counted once. An invalid event is an error for the
+    /// complete input, unless [`Correlator::skip_invalid_events`] is set.
     pub fn run(
         &self,
         events: impl IntoIterator<Item = Event>,
@@ -124,6 +136,7 @@ impl Correlator {
         let Applied {
             events,
             given,
+            invalid,
             reported,
             mut created,
             pending,
@@ -157,6 +170,7 @@ impl Correlator {
             pending,
             ignored: reported,
             skipped,
+            invalid_events: invalid,
             impacts: BTreeMap::new(),
         })
     }
@@ -167,7 +181,10 @@ impl Correlator {
         events: impl IntoIterator<Item = Event>,
         as_of: Timestamp,
     ) -> Result<Applied, Errors<EventError>> {
-        let mut events = checked(events)?;
+        let (mut events, invalid) = checked(events);
+        if !self.skips_invalid_events {
+            Errors::check(invalid.clone())?;
+        }
         let (ignored, reported) = self.ignored(&events);
         let mut ids = Ids::of(&events);
         let given = events.len();
@@ -277,6 +294,7 @@ impl Correlator {
         Ok(Applied {
             events,
             given,
+            invalid,
             ignored,
             reported,
             created,
@@ -544,19 +562,21 @@ fn ids_by_pattern(
         .collect()
 }
 
-/// Sorts the events by id, which makes the result independent of the input order.
-fn checked(events: impl IntoIterator<Item = Event>) -> Result<Vec<Event>, Errors<EventError>> {
+/// Returns the valid events sorted by id, which makes the result independent of the
+/// input order, and one error for each problem of the other events.
+fn checked(events: impl IntoIterator<Item = Event>) -> (Vec<Event>, Vec<EventError>) {
     let mut by_id: BTreeMap<String, Event> = BTreeMap::new();
     let mut errors = BTreeSet::new();
+    let mut invalid = BTreeSet::new();
     for event in events {
-        if [event.id(), event.kind(), event.entity()]
-            .iter()
-            .any(|name| name.trim().is_empty())
-        {
-            errors.insert(EventError::EmptyName(event.id().to_owned()));
+        let found = EventError::of(&event);
+        if !found.is_empty() {
+            invalid.insert(event.id().to_owned());
+            errors.extend(found);
         }
         match by_id.get(event.id()) {
-            Some(known) if *known != event => {
+            Some(known) if *known != event && !event.id().trim().is_empty() => {
+                invalid.insert(event.id().to_owned());
                 errors.insert(EventError::DuplicateId(event.id().to_owned()));
             }
             Some(_) => {}
@@ -565,27 +585,6 @@ fn checked(events: impl IntoIterator<Item = Event>) -> Result<Vec<Event>, Errors
             }
         }
     }
-    Errors::check(errors.into_iter().collect())?;
-    Ok(by_id.into_values().collect())
+    by_id.retain(|id, _| !invalid.contains(id));
+    (by_id.into_values().collect(), errors.into_iter().collect())
 }
-
-/// An error in the input events. Each variant contains the id of the event.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum EventError {
-    /// The id, the kind or the entity is empty.
-    EmptyName(String),
-    /// Two different events have the same id.
-    DuplicateId(String),
-}
-
-impl fmt::Display for EventError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyName(id) => write!(f, "event `{id}` has an empty id, kind or entity"),
-            Self::DuplicateId(id) => write!(f, "different events have the id `{id}`"),
-        }
-    }
-}
-
-impl Error for EventError {}

@@ -75,6 +75,12 @@ impl Explainer<'_> {
         self.evaluate(self.rule(rule)?, events, None)
     }
 
+    /// Returns the errors of the events that were excluded, as described in
+    /// [`Correlator::skip_invalid_events`].
+    pub fn invalid_events(&self) -> &[EventError] {
+        &self.applied.invalid
+    }
+
     /// Evaluates whether the rule links the given events to a cause without an
     /// event at `entity`.
     pub fn explain_silent(

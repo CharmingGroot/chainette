@@ -30,6 +30,8 @@ Options:
   --max-comparisons <number>
                       Skip each rule that requires more comparisons. The default
                       is 1000000
+  --skip-invalid      Exclude invalid lines and events from `run` and `explain`,
+                      and print them to the standard error
   --json              Print the result of `run` as JSON
   --html <file>       Write the result of `run` to an HTML file
   --rule <id>         Explain only this rule. The default is every rule that
@@ -62,6 +64,7 @@ pub struct Arguments {
     pub topology: Option<String>,
     pub as_of: Option<Timestamp>,
     pub max_comparisons: Option<u64>,
+    pub skip_invalid: bool,
     pub json: bool,
     pub html: Option<String>,
     pub rule: Option<String>,
@@ -82,6 +85,7 @@ impl Arguments {
             topology: None,
             as_of: None,
             max_comparisons: None,
+            skip_invalid: false,
             json: false,
             html: None,
             rule: None,
@@ -124,11 +128,14 @@ impl Arguments {
             if !read.command.accepts(name) {
                 return Err(format!("`{first}` does not accept the option `{name}`"));
             }
-            if name == "--json" {
+            if matches!(name, "--json" | "--skip-invalid") {
                 if joined.is_some() {
-                    return Err("`--json` does not accept a value".to_owned());
+                    return Err(format!("`{name}` does not accept a value"));
                 }
-                read.json = true;
+                match name {
+                    "--json" => read.json = true,
+                    _ => read.skip_invalid = true,
+                }
                 continue;
             }
             let value = joined.or_else(|| texts.next());
@@ -192,6 +199,7 @@ impl Command {
             "--rules" | "--topology" => true,
             "--as-of" | "--max-comparisons" => self != Self::Check,
             "--json" | "--html" => self == Self::Run,
+            "--skip-invalid" => matches!(self, Self::Run | Self::Explain),
             "--rule" | "--silent" => self == Self::Explain,
             _ => false,
         }

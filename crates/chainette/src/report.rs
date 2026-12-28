@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::{Event, Field, Impact, Timestamp, Topology, Value};
+use crate::{Event, EventError, Field, Impact, Timestamp, Topology, Value};
 
 /// The result of a run.
 ///
@@ -18,6 +18,7 @@ pub struct Report {
     pub(crate) pending: Vec<Pending>,
     pub(crate) ignored: Vec<IgnoredValue>,
     pub(crate) skipped: Vec<Skipped>,
+    pub(crate) invalid_events: Vec<EventError>,
     pub(crate) impacts: BTreeMap<String, Impact>,
 }
 
@@ -90,6 +91,13 @@ impl Report {
     /// rules.
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
+    }
+
+    /// Returns the errors of the events that were excluded. The result is empty without a
+    /// call of
+    /// [`Correlator::skip_invalid_events`](crate::Correlator::skip_invalid_events).
+    pub fn invalid_events(&self) -> &[EventError] {
+        &self.invalid_events
     }
 }
 

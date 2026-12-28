@@ -964,7 +964,74 @@ rules:
     assert_eq!(errors.as_slice(), [EventError::DuplicateId("e1".into())]);
     let nameless = Event::new("e3", "fail", " ", minute(0));
     let errors = correlator.run([nameless], minute(60)).unwrap_err();
-    assert_eq!(errors.as_slice(), [EventError::EmptyName("e3".into())]);
+    assert_eq!(errors.as_slice(), [EventError::EmptyEntity("e3".into())]);
+}
+
+#[test]
+fn invalid_events_are_excluded_on_request() {
+    let rules = RuleSet::from_yaml(
+        "
+rules:
+  - id: unanswered
+    events: [{ as: a, kind: ask }, { as: r, kind: reply, count: 0 }]
+    relate: [{ same: entity, of: [a, r] }]
+    time: [{ from: a, to: r, max: 5m }]
+    emit: { kind: unanswered, entity: a }
+",
+    )
+    .unwrap();
+    let strict = Correlator::new(rules, Topology::default()).unwrap();
+    let lenient = strict.clone().skip_invalid_events();
+    let valid = [
+        event("a1 0 ask x"),
+        event("a2 0 ask y"),
+        event("r2 1 reply y"),
+        event("a3 0 ask z"),
+        event("a3 0 ask z"),
+    ];
+    let invalid = [
+        event("d1 1 ask v"),
+        event("d1 2 ask v"),
+        event("d1 1 ask v"),
+        event("r1 1 reply x"),
+        Event::new("r1", "reply", "", minute(1)),
+        Event::new("k1", " ", "", minute(1)),
+        Event::new("", "ask", "w", minute(1)),
+        Event::new("", "ask", "w", minute(2)),
+        Event::new(" ", "reply", "w", minute(1)),
+    ];
+    let expected = [
+        EventError::EmptyId {
+            kind: "ask".into(),
+            entity: "w".into(),
+        },
+        EventError::EmptyId {
+            kind: "reply".into(),
+            entity: "w".into(),
+        },
+        EventError::EmptyKind("k1".into()),
+        EventError::EmptyEntity("k1".into()),
+        EventError::EmptyEntity("r1".into()),
+        EventError::DuplicateId("d1".into()),
+        EventError::DuplicateId("r1".into()),
+    ];
+    let clean = strict.run(valid.clone(), minute(60)).unwrap();
+    assert!(clean.invalid_events().is_empty());
+    let ids: Vec<&str> = clean.created().iter().map(|one| one.event().id()).collect();
+    assert_eq!(ids, ["unanswered#a1", "unanswered#a3"]);
+
+    let mut all: Vec<Event> = valid.into_iter().chain(invalid).collect();
+    for _ in 0..all.len() {
+        all.rotate_left(1);
+        let errors = strict.run(all.clone(), minute(60)).unwrap_err();
+        assert_eq!(errors.as_slice(), expected);
+        let report = lenient.run(all.clone(), minute(60)).unwrap();
+        assert_eq!(report.invalid_events(), expected);
+        assert_eq!(report.created(), clean.created());
+        assert_eq!(report.unexplained(), clean.unexplained());
+        let explainer = lenient.explainer(all.clone(), minute(60)).unwrap();
+        assert_eq!(explainer.invalid_events(), expected);
+    }
 }
 
 #[test]

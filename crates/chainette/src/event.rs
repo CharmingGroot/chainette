@@ -441,6 +441,70 @@ impl Event {
     }
 }
 
+/// An error in the input events.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum EventError {
+    /// The id is empty.
+    EmptyId {
+        /// The kind of the event.
+        kind: String,
+        /// The entity of the event.
+        entity: String,
+    },
+    /// The kind of the event with this id is empty.
+    EmptyKind(String),
+    /// The entity of the event with this id is empty.
+    EmptyEntity(String),
+    /// Different events have this id. All of them are invalid, because a choice between
+    /// them would depend on the order of the input.
+    DuplicateId(String),
+}
+
+impl EventError {
+    /// Returns the errors of a single event.
+    pub(crate) fn of(event: &Event) -> Vec<Self> {
+        let is_empty = |name: &str| name.trim().is_empty();
+        if is_empty(event.id()) {
+            return vec![Self::EmptyId {
+                kind: event.kind().to_owned(),
+                entity: event.entity().to_owned(),
+            }];
+        }
+        let mut errors = Vec::new();
+        if is_empty(event.kind()) {
+            errors.push(Self::EmptyKind(event.id().to_owned()));
+        }
+        if is_empty(event.entity()) {
+            errors.push(Self::EmptyEntity(event.id().to_owned()));
+        }
+        errors
+    }
+
+    /// Returns the id of the event, or `None` if the id is empty.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::EmptyId { .. } => None,
+            Self::EmptyKind(id) | Self::EmptyEntity(id) | Self::DuplicateId(id) => Some(id),
+        }
+    }
+}
+
+impl fmt::Display for EventError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyId { kind, entity } => {
+                write!(f, "an event of kind `{kind}` at `{entity}` has an empty id")
+            }
+            Self::EmptyKind(id) => write!(f, "event `{id}` has an empty kind"),
+            Self::EmptyEntity(id) => write!(f, "event `{id}` has an empty entity"),
+            Self::DuplicateId(id) => write!(f, "different events have the id `{id}`"),
+        }
+    }
+}
+
+impl Error for EventError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

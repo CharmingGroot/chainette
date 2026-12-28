@@ -25,6 +25,11 @@ chainette is at version 0.x.
 - `chainette`: `Report::as_of` returns the time of the evaluation, and
   `Report::with_impacts` adds the impact of a failure for the selected causes (#29)
 - `chainette`: `Timestamp` implements `Default` (#29)
+- `chainette`: `Correlator::skip_invalid_events` excludes invalid events in place of an error
+  for the complete input. `Report::invalid_events` and `Explainer::invalid_events` list the
+  errors, and the JSON form has the key `invalid_events` (#28)
+- `chainette-cli`: the option `--skip-invalid` of `run` and `explain` (#28)
+- `chainette-cli`: the event file can start with a byte order mark (#28)
 
 ### Changed
 
@@ -33,6 +38,9 @@ chainette is at version 0.x.
   result no longer change its id. The id of a cause without an event contains the first
   explained event, such as `device_down@switch-1#u3`. Expected results of `chainette test`
   that contain such ids must be updated (#26)
+- `chainette`: `EventError::EmptyName` is replaced by `EmptyId`, `EmptyKind` and
+  `EmptyEntity`, and `EventError::id` returns the id of the event (#28)
+- `chainette-cli`: errors in events contain the line. At most 100 errors are printed (#28)
 
 ## 0.3.0 (2026-12-28)
 
