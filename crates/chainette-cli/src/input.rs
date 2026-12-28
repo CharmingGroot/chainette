@@ -170,6 +170,33 @@ pub fn correlator(
     Ok((correlator, files))
 }
 
+/// Requires that a file to be written is neither one of the inputs nor inside an
+/// input directory. Different forms of a path and symbolic links are resolved.
+pub fn check_output<'a>(
+    output: &str,
+    inputs: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let path = Path::new(output);
+    let resolved = path.canonicalize().or_else(|_| {
+        let directory = path.parent().filter(|parent| *parent != Path::new(""));
+        let directory = directory.unwrap_or(Path::new(".")).canonicalize()?;
+        Ok(directory.join(path.file_name().unwrap_or_default()))
+    });
+    let resolved = resolved.map_err(|error: io::Error| format!("{output}: {error}"))?;
+    for input in inputs.into_iter().filter(|input| *input != "-") {
+        let Ok(input_path) = Path::new(input).canonicalize() else {
+            continue;
+        };
+        if resolved == input_path {
+            return Err(format!("`--html {output}` is an input file"));
+        }
+        if input_path.is_dir() && resolved.starts_with(&input_path) {
+            return Err(format!("`--html {output}` is inside the directory {input}"));
+        }
+    }
+    Ok(())
+}
+
 /// Reads events in JSON Lines format. Empty lines are skipped.
 pub fn events(path: &str) -> Result<Vec<Event>, String> {
     let mut events = Vec::new();

@@ -4,6 +4,7 @@
 
 mod arguments;
 mod expected;
+mod html;
 mod input;
 mod output;
 
@@ -11,7 +12,7 @@ use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
 use arguments::{Arguments, Command};
-use chainette::{Correlator, Event, ExplainError, Explanation, Report, Rule, Timestamp};
+use chainette::{Correlator, Event, ExplainError, Explanation, Report, Rule, RuleFile, Timestamp};
 use output::ReportEntry;
 
 const FAILED: u8 = 1;
@@ -66,9 +67,28 @@ fn check(arguments: &Arguments) -> Result {
 
 fn run(arguments: &Arguments) -> Result {
     let path = arguments.files.first().map_or("-", String::as_str);
-    let correlator = correlator(arguments)?;
+    let (correlator, rule_files) = correlator(arguments)?;
+    if let Some(html) = &arguments.html {
+        let rule_files = rule_files.iter().map(RuleFile::path);
+        let others = [
+            Some(arguments.rules.as_str()),
+            arguments.topology.as_deref(),
+        ];
+        let inputs = rule_files.chain(others.into_iter().flatten()).chain([path]);
+        input::check_output(html, inputs)?;
+    }
     let (report, events, as_of) = report(&correlator, path, arguments.as_of)?;
     let impacts = output::impacts(&report, correlator.topology());
+    if let Some(path) = &arguments.html {
+        let page = html::page(&html::Input {
+            report: &report,
+            impacts: &impacts,
+            topology: correlator.topology(),
+            events: &events,
+            as_of,
+        });
+        std::fs::write(path, page).map_err(|error| format!("{path}: {error}"))?;
+    }
     let text = if arguments.json {
         json(&ReportEntry::new(&report, &impacts, as_of))? + "\n"
     } else {
@@ -85,7 +105,7 @@ fn test(arguments: &Arguments) -> Result {
         .map_err(|error| format!("{path}: {}", error.without_snippet()))?;
     let as_of = expected::as_of(&expected).map_err(|error| format!("{path}: {error}"))?;
     expected::require_no_skipped_rule(&mut expected);
-    let correlator = correlator(arguments)?;
+    let (correlator, _) = correlator(arguments)?;
     let (report, _, as_of) = report(&correlator, events, arguments.as_of.or(as_of))?;
     let impacts = output::impacts(&report, correlator.topology());
     let found = serde_json::to_value(ReportEntry::new(&report, &impacts, as_of))
@@ -103,7 +123,7 @@ fn explain(arguments: &Arguments) -> Result {
         return Err("`explain` requires an event file".to_owned());
     };
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let correlator = correlator(arguments)?;
+    let (correlator, _) = correlator(arguments)?;
     let events = input::events(path)?;
     let as_of = arguments.as_of.unwrap_or_else(|| last(&events));
     let explainer = correlator
@@ -162,12 +182,13 @@ fn report(
     Ok((report, events, as_of))
 }
 
-fn correlator(arguments: &Arguments) -> std::result::Result<Correlator, String> {
-    let (correlator, _) = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
-    Ok(match arguments.max_comparisons {
+fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<RuleFile>), String> {
+    let (correlator, files) = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
+    let correlator = match arguments.max_comparisons {
         Some(comparisons) => correlator.with_max_comparisons(comparisons),
         None => correlator,
-    })
+    };
+    Ok((correlator, files))
 }
 
 /// Returns the time of the latest event.

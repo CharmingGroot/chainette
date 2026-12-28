@@ -1,0 +1,95 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #17191b);
+  --field: light-dark(#f1f2f2, #202326);
+  --ink: light-dark(#24282b, #eceeef);
+  --soft: light-dark(#5d6468, #a5acb0);
+  --line: light-dark(#d5d9db, #3a3f43);
+  --steel: light-dark(#474e53, #c3c9cc);
+  --on-steel: light-dark(#ffffff, #17191b);
+  --copper: light-dark(#b94e12, #f0854a);
+  --on-copper: light-dark(#ffffff, #221005);
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 max(4vw, 16px); }
+header { background: var(--field); padding: 36px 0 28px; }
+.name { display: flex; align-items: center; gap: 10px; color: var(--soft); font-size: 14px; }
+.name svg { flex: none; }
+h1 { margin: 18px 0 6px; font-size: clamp(28px, 4.4vw, 42px); line-height: 1.1; letter-spacing: -0.02em; font-weight: 680; text-wrap: balance; }
+h2 { margin: 0; font-size: 26px; line-height: 1.2; letter-spacing: -0.01em; font-weight: 660; overflow-wrap: anywhere; }
+h3 { margin: 34px 0 10px; font-size: 16px; font-weight: 640; }
+p { margin: 6px 0 0; }
+.soft { color: var(--soft); }
+.at { color: var(--soft); font-weight: 420; }
+.notice { margin-top: 16px; padding-left: 12px; border-left: 3px solid var(--copper); }
+nav { display: flex; flex-wrap: wrap; gap: 6px 26px; margin-top: 22px; font-size: 15px; }
+nav a { color: inherit; text-decoration: none; padding: 4px 0; border-bottom: 2px solid var(--line); }
+nav a:hover, nav a:focus-visible { border-color: var(--copper); }
+nav b { font-weight: 660; font-variant-numeric: tabular-nums; }
+section { padding: 44px 0 0; }
+section + section { margin-top: 44px; border-top: 1px solid var(--line); }
+section:last-of-type { padding-bottom: 72px; }
+.lanes { position: relative; margin-top: 10px; }
+.lane, .axis { display: grid; grid-template-columns: 168px minmax(0, 1fr); }
+.lane { height: 50px; }
+.lane > :first-child { align-self: end; padding: 0 14px 4px 0; font-size: 14px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane.of-cause > :first-child { font-weight: 640; }
+.track, .ticks { position: relative; }
+.track { border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+.axis { height: 26px; font-size: 13px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.grid { position: absolute; inset: 26px 0 14px 168px; }
+.grid i { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--field); }
+.wire { position: absolute; background: var(--steel); }
+.wire.of-cause { background: var(--copper); }
+.wire.h { height: 2px; bottom: -1.5px; }
+.wire.v { width: 2px; margin: -15px 0 -1px -1px; }
+.mark { position: absolute; z-index: 1; bottom: -6px; width: 11px; height: 11px; margin-left: -5.5px; border-radius: 50%; background: var(--steel); box-shadow: 0 0 0 3px var(--page); }
+.mark.created { background: var(--page); border: 3px solid var(--steel); }
+.mark.cause { bottom: -8px; width: 26px; height: 15px; margin-left: -13px; border-radius: 9px; border: 4px solid var(--copper); background: var(--page); }
+.mark.silent { border-style: dashed; border-width: 2px; }
+.label { position: absolute; z-index: 1; bottom: 9px; font-size: 13px; line-height: 1.3; white-space: nowrap; background: var(--page); padding: 0 3px; }
+.label.of-cause { color: var(--copper); font-weight: 620; bottom: 11px; }
+.dense .lane { height: 27px; }
+.dense .lane > :first-child { padding-bottom: 0; font-size: 13px; line-height: 18px; margin-bottom: 1px; }
+.dense .track { margin-bottom: 10px; }
+.dense .grid { bottom: 10px; }
+.dense .label { bottom: -9px; margin: 0 20px; }
+.dense .wire.v { margin-top: -11px; }
+.scroll { overflow-x: auto; }
+.graph text { font: 13px system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: var(--ink); }
+.graph .state { font-size: 12px; fill: var(--soft); }
+.graph rect { fill: var(--page); stroke: var(--line); stroke-width: 1.5; }
+.graph path { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.graph path.hit { stroke: var(--steel); stroke-width: 2.5; }
+.graph .cause rect { fill: var(--copper); stroke: var(--copper); }
+.graph .cause text { fill: var(--on-copper); }
+.graph .lost rect { fill: var(--steel); stroke: var(--steel); }
+.graph .lost text { fill: var(--on-steel); }
+.graph .dependent rect { fill: var(--field); stroke: var(--steel); }
+.graph .rerouted rect { stroke: var(--steel); stroke-dasharray: 5 4; }
+.graph .cause .name-of, .graph .lost .name-of, .graph .dependent .name-of { font-weight: 640; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th { text-align: left; font-weight: 500; font-size: 13px; color: var(--soft); padding: 6px 18px 6px 0; border-bottom: 1px solid var(--line); }
+td { padding: 8px 18px 8px 0; border-bottom: 1px solid var(--field); vertical-align: top; overflow-wrap: break-word; }
+th:last-child, td:last-child { padding-right: 0; }
+td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+td .soft { font-size: 13px; }
+details { margin-top: 26px; }
+summary { cursor: pointer; font-weight: 640; padding: 4px 0; }
+summary:hover { color: var(--copper); }
+.overview a { color: inherit; text-decoration: none; display: contents; }
+.overview .track { margin-bottom: 20px; }
+.overview .lane { height: 44px; }
+.overview .lane > :first-child { padding-bottom: 11px; }
+.bar { position: absolute; bottom: -6px; height: 11px; min-width: 11px; border-radius: 6px; background: var(--copper); }
+.overview a:hover .bar, .overview a:focus-visible .bar { background: var(--steel); }
+@media (max-width: 640px) {
+  .lane, .axis { grid-template-columns: 104px minmax(0, 1fr); }
+  .grid { left: 104px; }
+  .label:not(.of-cause), .ticks span:nth-child(even) { display: none; }
+  table { font-size: 14px; }
+  th, td { padding-right: 10px; }
+}
+@media print { details > * { display: block; } section { break-inside: avoid; } }

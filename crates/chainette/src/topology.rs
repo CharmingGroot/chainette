@@ -40,6 +40,28 @@ impl Topology {
         self.names.iter().map(String::as_str)
     }
 
+    /// Returns the kind and the two entities of each link, sorted by kind and by the first
+    /// entity. An undirected link is returned in both directions.
+    pub fn links(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.links.iter().flat_map(move |(kind, links)| {
+            links.iter().enumerate().flat_map(move |(from, all)| {
+                let name = |entity: usize| self.names[entity].as_str();
+                all.iter()
+                    .map(move |&to| (kind.as_str(), name(from), name(to)))
+            })
+        })
+    }
+
+    /// Returns the entities from which the paths start, in alphabetical order.
+    pub fn origins(&self) -> impl Iterator<Item = &str> {
+        let origins: BTreeSet<&str> = self
+            .origins
+            .iter()
+            .map(|&i| self.names[i].as_str())
+            .collect();
+        origins.into_iter()
+    }
+
     /// Returns `true` if the topology contains a link of this kind.
     pub fn has_link_kind(&self, kind: &str) -> bool {
         self.links.contains_key(kind)
@@ -459,6 +481,24 @@ mod tests {
         );
         assert_eq!(network.linked("app", "uses", 1), ["acc-3"]);
         assert_eq!(network.linked("acc-3", "uses", 1), [""; 0]);
+    }
+
+    #[test]
+    fn links_and_origins_are_returned_in_order() {
+        let topology = Topology::builder()
+            .link("b", "wire", "a")
+            .link("c", "uses", "a")
+            .undirected("wire")
+            .origin("c")
+            .origin("b")
+            .build()
+            .unwrap();
+        let links: Vec<_> = topology.links().collect();
+        assert_eq!(
+            links,
+            [("uses", "c", "a"), ("wire", "a", "b"), ("wire", "b", "a")]
+        );
+        assert_eq!(topology.origins().collect::<Vec<_>>(), ["b", "c"]);
     }
 
     #[test]

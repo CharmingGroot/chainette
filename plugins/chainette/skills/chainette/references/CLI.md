@@ -17,6 +17,7 @@ chainette explain --rules <path> [options] <events> [id]...
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--json` | `run` | prints the result as JSON |
+| `--html` | `run` | writes the result to an HTML file |
 | `--rule <id>` | `explain` | explains only this rule |
 | `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
 
@@ -114,6 +115,32 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 change the exit status. The text output omits created events that another rule uses
 and the values of created events, and prints at most 10 entities for each part of an
 impact.
+
+### HTML report
+
+`--html <file>` writes the same result to one HTML file, in addition to the output of
+`run`:
+
+```bash
+chainette run --rules rules.yaml --topology topology.yaml --html report.html events.jsonl
+```
+
+The file contains no scripts and loads no other files. It can be opened in a browser
+without a server and without network access. An existing file is replaced, unless it is
+an input file. The file cannot be inside a directory given with `--rules`.
+
+For each incident, the report contains:
+
+- the events in the order of time, with a line from each cause to the events that it
+  explains
+- the links between the entities, with the entities that a failure of the cause affects
+- a table of the explained events, with the rule and the cause of each event
+- the possible causes with a lower rank
+
+The drawings contain the first 24 lines of the order of time and at most 36 entities.
+Entities with the same links and the same state are drawn as one box. The first 50 incidents
+have drawings, and each table contains at most 500 rows. The report states the number of
+omitted parts. The output of `--json` is complete.
 
 ## test
 

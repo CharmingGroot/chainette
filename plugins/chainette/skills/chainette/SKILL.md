@@ -110,7 +110,8 @@ chainette run --rules rules.yaml --topology topology.yaml --as-of 2026-01-05T11:
 ```
 
 Set `--as-of` to the time up to which the events are complete. The default is the time
-of the latest event, and time limits that end later are not decided. Use `--json` to
+of the latest event, and time limits that end later are not decided. Use `--html <file>`
+to write a report for a person. Use `--json` to
 process the result with a program.
 
 ### 5. Explain unexpected results
