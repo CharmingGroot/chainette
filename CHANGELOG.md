@@ -18,6 +18,11 @@ chainette is at version 0.x.
 
 ### Added
 
+- `chainette`: `Outcome::at`, or the key `at` of `emit` in a rule file, sets the time of a
+  created event to the time of an entry. `Finding::decided_at` returns the time at which
+  the conditions were satisfied (#25).
+- `chainette-cli`: the output of `run --json` contains `decided_at` for each created event
+  (#25).
 - `chainette`: `Relation::Different`, or the key `different` in a rule file, requires
   events with different values, for example at different entities of one group (#27).
 - `chainette`: `Correlator::with_max_comparisons` sets a limit for the comparisons of
@@ -43,6 +48,7 @@ chainette is at version 0.x.
 - `chainette`: an event created from a `count` or a `sum` has the time at which the limit was
   reached. In 0.2.0, further events within the time span moved it to the time of the last
   event. Rules that use the created event can produce other results (#25).
+- `chainette`: `Outcome::Emit` contains the field `at` (#25).
 - `chainette`: a rule that requires more than 1,000,000 comparisons is skipped by
   default, together with the rules that use its events (#11).
 - `chainette-cli`: `test` fails if a rule is skipped, unless the expected result

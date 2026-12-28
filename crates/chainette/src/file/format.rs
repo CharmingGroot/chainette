@@ -160,6 +160,7 @@ struct TimeEntry {
 struct EmitEntry {
     kind: String,
     entity: String,
+    at: Option<String>,
     #[serde(default)]
     keep: Vec<String>,
 }
@@ -170,11 +171,11 @@ impl RuleEntry {
         let mut found = Vec::new();
         let outcome = match (self.cause, self.emit) {
             (Some(cause), None) => Some(Outcome::cause(cause)),
-            (None, Some(emit)) => Some(
-                emit.keep
-                    .into_iter()
-                    .fold(Outcome::emit(emit.kind, emit.entity), Outcome::keep),
-            ),
+            (None, Some(emit)) => {
+                let outcome = Outcome::emit(emit.kind, emit.entity);
+                let outcome = emit.at.into_iter().fold(outcome, Outcome::at);
+                Some(emit.keep.into_iter().fold(outcome, Outcome::keep))
+            }
             (Some(_), Some(_)) => {
                 found.push(both(id, "cause", "emit"));
                 None

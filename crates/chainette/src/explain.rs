@@ -128,7 +128,8 @@ impl Explainer<'_> {
 
     fn selection<'s>(&'s self, pattern: &'s Pattern) -> Selection<'s> {
         let topology = &self.correlator.topology;
-        Selection::new(pattern, &self.applied.events, topology, self.as_of)
+        let delays = &self.applied.delays;
+        Selection::new(pattern, &self.applied.events, topology, delays, self.as_of)
     }
 
     /// Returns a cause for each time at which it can explain a first event.
@@ -421,6 +422,7 @@ impl<'a> Case<'a> {
             ignored: &self.explainer.applied.ignored,
             functions: &self.explainer.correlator.rules.functions,
             topology: self.topology(),
+            delays: &self.explainer.applied.delays,
             as_of,
             budget: &self.budget,
         }
@@ -907,7 +909,7 @@ impl<'a> Case<'a> {
         let end_of_time = self.given(Timestamp::from_millis(i64::MAX));
         if let Some(found) = matching::first_match(&rule, &end_of_time, assigned) {
             return format!(
-                "the time limit ends at {}, after the end of the events at {}",
+                "the absence is confirmed at {}, after the end of the events at {}",
                 found.at, self.explainer.as_of
             );
         }
@@ -1288,12 +1290,16 @@ mod tests {
             let as_of = Timestamp::from_millis(16 * 60_000);
             let explainer = correlator.explainer(events, as_of).unwrap();
             let Applied {
-                events, ignored, ..
+                events,
+                ignored,
+                delays,
+                ..
             } = &explainer.applied;
             let settings = Settings {
                 ignored,
                 functions: &correlator.rules.functions,
                 topology: &correlator.topology,
+                delays,
                 as_of,
                 budget: &Budget::unlimited(),
             };

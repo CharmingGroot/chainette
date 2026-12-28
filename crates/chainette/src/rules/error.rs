@@ -127,6 +127,8 @@ pub enum RuleProblem {
     NoEffect(String),
     /// The created event refers to an absent event for its entity.
     AbsentEntity(String),
+    /// The created event refers to a pattern with a count for its time.
+    TimeNotSingle(String),
     /// A pattern accepts entities without an event but is not the cause.
     SilentNotCause(String),
     /// A pattern that accepts entities without an event does not have exactly
@@ -224,6 +226,9 @@ impl fmt::Display for RuleProblem {
             }
             Self::AbsentEntity(name) => {
                 write!(f, "event `{name}` is absent and cannot provide the entity")
+            }
+            Self::TimeNotSingle(name) => {
+                write!(f, "event `{name}` has a count and cannot provide the time")
             }
             Self::SilentNotCause(name) => {
                 write!(f, "event `{name}` is not the cause and cannot be silent")

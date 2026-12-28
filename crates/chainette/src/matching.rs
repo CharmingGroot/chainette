@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use crate::budget::Budget;
-use crate::select::{self, Selection};
+use crate::delay::{self, Delays};
+use crate::select::Selection;
 use crate::{
     Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
     Timestamp, Topology, Value,
@@ -17,6 +18,7 @@ pub(crate) struct Settings<'a> {
     pub(crate) ignored: &'a Ignored,
     pub(crate) functions: &'a Functions,
     pub(crate) topology: &'a Topology,
+    pub(crate) delays: &'a Delays,
     /// The time up to which the events are complete.
     pub(crate) as_of: Timestamp,
     pub(crate) budget: &'a Budget,
@@ -238,13 +240,14 @@ fn assumed<'a>(
 ) -> BTreeMap<(Timestamp, &'a str), Vec<usize>> {
     let Settings {
         topology,
+        delays,
         as_of,
         budget,
         ..
     } = settings;
     let name = &rule.patterns[silent].name;
     let fitting = |pattern: &Pattern| -> Vec<usize> {
-        let selection = Selection::new(pattern, events, topology, as_of);
+        let selection = Selection::new(pattern, events, topology, delays, as_of);
         let selects = |&event: &usize| selection.contains(&events[event]);
         (0..events.len()).filter(selects).collect()
     };
@@ -391,6 +394,8 @@ fn possible_times(
 struct Candidate {
     index: usize,
     at: Timestamp,
+    /// The time at which the pattern selects the event.
+    decided_at: Timestamp,
     entity: usize,
     record: usize,
     /// The values for each relation of the rule.
@@ -418,6 +423,7 @@ struct Search<'a> {
     rule: &'a Rule,
     events: &'a [&'a Event],
     functions: &'a Functions,
+    delays: &'a Delays,
     as_of: Timestamp,
     budget: &'a Budget,
     /// The candidates of each pattern, sorted by time.
@@ -441,6 +447,7 @@ impl<'a> Search<'a> {
             ignored,
             functions,
             topology,
+            delays,
             as_of,
             budget,
         } = settings;
@@ -456,7 +463,8 @@ impl<'a> Search<'a> {
                 Quantity::Many(count) => count.sums.iter().map(|_| Numbers::new()).collect(),
                 _ => Vec::new(),
             };
-            let selection = Selection::new(pattern, events.iter().copied(), topology, as_of);
+            let all = events.iter().copied();
+            let selection = Selection::new(pattern, all, topology, delays, as_of);
             let mut of_pattern = Vec::new();
             for (index, &event) in events.iter().enumerate() {
                 if (index >= real) != is_assumed || !selection.contains(event) {
@@ -505,6 +513,7 @@ impl<'a> Search<'a> {
                     of_pattern.push(Candidate {
                         index,
                         at: event.at(),
+                        decided_at: delays.decided_at(pattern, event),
                         entity: entities.of(event.entity()),
                         record,
                         shared,
@@ -521,6 +530,7 @@ impl<'a> Search<'a> {
             rule,
             events,
             functions,
+            delays,
             as_of,
             budget,
             candidates,
@@ -672,15 +682,13 @@ impl<'a> Search<'a> {
                 .map(|(pattern, of)| match (&of.quantity, bound[pattern]) {
                     (Quantity::Many(count), _) => self.several(pattern, count, bound, &chosen),
                     (_, single) => vec![Run {
-                        at: single.map(|candidate| candidate.at),
+                        at: single.map(|candidate| candidate.decided_at),
                         events: single.iter().map(|candidate| candidate.index).collect(),
                     }],
                 })
                 .collect();
             for runs in self.product(&runs) {
-                let times = patterns().zip(&runs).filter_map(|((_, pattern), run)| {
-                    run.at.map(|at| select::decided_at(pattern, at))
-                });
+                let times = runs.iter().filter_map(|run| run.at);
                 if let Some(at) = times.chain(absent.iter().copied()).max() {
                     let events = runs.into_iter().map(|run| run.events).collect();
                     found(Match { at, events })?;
@@ -751,7 +759,7 @@ impl<'a> Search<'a> {
         });
         let (first, last) = self.window(pattern, bound);
         let certain = if first <= last {
-            select::decided_at(&self.rule.patterns[pattern], last)
+            delay::later(last, self.delays.of(&self.rule.patterns[pattern]))
         } else {
             Timestamp::from_millis(i64::MIN)
         };
@@ -957,8 +965,7 @@ fn is_wanted_tag(pattern: &Pattern, tag: &Value) -> bool {
 /// The events that a match contains for a pattern.
 #[derive(Clone)]
 struct Run {
-    /// The time of the event with which the pattern was satisfied. `None` for an
-    /// absent event.
+    /// The time at which the pattern was satisfied. `None` for an absent event.
     at: Option<Timestamp>,
     events: Vec<usize>,
 }
@@ -1089,9 +1096,17 @@ fn runs(count: &Count, group: &[&Candidate]) -> Vec<Run> {
         }
     });
     runs.into_iter()
-        .map(|(start, end_of_first, end)| Run {
-            at: reached_at(count, &group[start..end_of_first]),
-            events: group[start..end].iter().map(|one| one.index).collect(),
+        .map(|(start, end_of_first, end)| {
+            let run = &group[start..end];
+            let at = if run.is_sorted_by_key(|event| event.decided_at) {
+                reached_at(count, &group[start..end_of_first])
+            } else {
+                first_reached_at(count, run)
+            };
+            Run {
+                at,
+                events: run.iter().map(|one| one.index).collect(),
+            }
         })
         .collect()
 }
@@ -1105,8 +1120,11 @@ fn reached_at(count: &Count, span: &[&Candidate]) -> Option<Timestamp> {
         tally.add(event);
     }
     let mut reached = None;
-    for events in span.chunk_by(|one, next| one.at == next.at).rev() {
-        reached = events.first().map(|event| event.at);
+    for events in span
+        .chunk_by(|one, next| one.decided_at == next.decided_at)
+        .rev()
+    {
+        reached = events.first().map(|event| event.decided_at);
         for event in events {
             tally.remove(event);
         }
@@ -1115,6 +1133,26 @@ fn reached_at(count: &Count, span: &[&Candidate]) -> Option<Timestamp> {
         }
     }
     reached
+}
+
+/// Returns the first time at which the events decided until then reach the count and the
+/// sums within a time span. The decisions can have a different order than the events.
+fn first_reached_at(count: &Count, run: &[&Candidate]) -> Option<Timestamp> {
+    let decided: BTreeSet<Timestamp> = run.iter().map(|event| event.decided_at).collect();
+    let decided: Vec<Timestamp> = decided.into_iter().collect();
+    let first = decided.partition_point(|&at| {
+        let known: Vec<&Candidate> = run
+            .iter()
+            .copied()
+            .filter(|event| event.decided_at <= at)
+            .collect();
+        let mut is_reached = false;
+        spans(count, &known, |_, _, tally| {
+            is_reached |= tally.reaches(count)
+        });
+        !is_reached
+    });
+    decided.get(first).or(decided.last()).copied()
 }
 
 /// Returns the numbers that the event adds to the sums, or `None` if the event has
@@ -1154,6 +1192,7 @@ pub(crate) fn sums(
             group.push(Candidate {
                 index,
                 at: event.at(),
+                decided_at: event.at(),
                 entity: 0,
                 record,
                 shared: Vec::new(),

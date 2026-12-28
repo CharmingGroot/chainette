@@ -68,7 +68,8 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `incidents[].events` | ids of the explained input events. The events from which a cause was created are not included |
 | `incidents[].links` | links with `cause`, `effect`, `rule` and `version` |
 | `impacts` | impact of a failure for the entity of each selected cause, sorted by `entity`, with `lost`, `dependent` and `rerouted`. The list is empty if the topology does not define an impact |
-| `created` | events created with `emit`, with `rule`, `version`, `event`, `from` and `used` |
+| `created` | events created with `emit`, with `rule`, `version`, `event`, `decided_at`, `from` and `used` |
+| `created[].decided_at` | time at which all conditions of the rule were satisfied. It is later than the time of the event if the rule contains `at` |
 | `created[].from` | ids of the matched events for each entry of the rule |
 | `created[].used` | `true` if another rule uses the event |
 | `pending` | rules that are not decided yet, sorted by time, with `rule`, `version`, `until` and `from` |

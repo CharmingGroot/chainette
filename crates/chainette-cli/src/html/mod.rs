@@ -404,12 +404,14 @@ fn findings(body: &mut String, report: &Report) {
                 values.join(", ")
             )
         };
-        [
-            time_cell(Some(event.at())),
-            name,
-            escaped(finding.rule()),
-            ids(finding.events()),
-        ]
+        let mut time = date_and_time(event.at());
+        if finding.decided_at() != event.at() {
+            let decided = date_and_time(finding.decided_at());
+            time.push_str(&format!(
+                "<br><span class=\"soft\">decided at {decided}</span>"
+            ));
+        }
+        [time, name, escaped(finding.rule()), ids(finding.events())]
     });
     table(body, ["Time", "Finding", "Rule", "From the events"], rows);
     body.push_str("</section>\n");
