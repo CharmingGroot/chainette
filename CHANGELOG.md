@@ -20,9 +20,17 @@ chainette is at version 0.x.
 
 - `chainette`: `Relation::Different`, or the key `different` in a rule file, requires
   events with different values, for example at different entities of one group (#27).
+- `chainette`: `Correlator::with_max_comparisons` sets a limit for the comparisons of
+  each rule, and `Report::skipped` returns the rules without a result (#11).
+- `chainette-cli`: the option `--max-comparisons`, and the key `skipped` in the output of
+  `run --json` (#11).
 
 ### Changed
 
+- `chainette`: a rule that requires more than 1,000,000 comparisons is skipped by
+  default, together with the rules that use its events (#11).
+- `chainette-cli`: `test` fails if a rule is skipped, unless the expected result
+  contains the key `skipped` (#11).
 - `chainette`: the selection of causes requires less time if many events explain each
   other or if there are many incidents (#11). The results do not change.
 

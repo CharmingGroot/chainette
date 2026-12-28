@@ -143,6 +143,7 @@ rules:
         "pending": [],
         "unexplained": ["3", "4"],
         "ignored": [],
+        "skipped": [],
     });
     assert_eq!(found, expected);
 
@@ -408,6 +409,14 @@ fn an_invalid_command_line_is_rejected() {
             "`--as-of now`: expected a time",
         ),
         (
+            &["run", "--rules=a", "--max-comparisons=1e6"],
+            "`--max-comparisons 1e6`: expected a whole number",
+        ),
+        (
+            &["check", "--rules=a", "--max-comparisons=1"],
+            "`check` does not accept the option `--max-comparisons`",
+        ),
+        (
             &["run", "--rules=a", "b", "c"],
             "`run` accepts at most one event file",
         ),
@@ -478,4 +487,70 @@ fn the_text_output_lists_pending_rules() {
     let (code, text, _) = result(&output);
     let line = "pending: rule paid-not-shipped, until 2026-01-09T09:00:00Z, from p6\n";
     assert!(code == 0 && text.ends_with(line), "{text}");
+}
+
+#[test]
+fn skipped_rules_are_listed() {
+    let rules = "
+rules:
+  - id: burst
+    version: 3
+    events: [{ as: a, kind: alarm, count: { gte: 2 }, span: 9m }]
+    emit: { kind: alarm_burst, entity: a }
+  - id: quiet
+    events: [{ as: s, kind: start }, { as: b, kind: alarm_burst, count: 0 }]
+    time: [{ from: s, to: b, max: 9m }]
+    emit: { kind: quiet_start, entity: s }
+";
+    let events = r#"
+{"id": "s", "at": "2026-01-05T10:00:00Z", "kind": "start", "entity": "e"}
+{"id": "1", "at": "2026-01-05T10:01:00Z", "kind": "alarm", "entity": "e"}
+{"id": "2", "at": "2026-01-05T10:02:00Z", "kind": "alarm", "entity": "e"}
+"#;
+    let rules = file("skipped-rules.yaml", rules);
+    let run = |command: &str, options: &[&str], files: &[&str]| {
+        let mut arguments = vec![command, "--rules", &rules];
+        arguments.extend(options);
+        arguments.extend(files);
+        result(&run_with_input(&arguments, events))
+    };
+    let limit = "--max-comparisons=1";
+
+    let (code, text, error) = run("run", &[limit], &[]);
+    assert_eq!((code, error.as_str()), (0, ""));
+    let lines = "skipped: rule `burst` requires more than 1 comparisons
+skipped: rule `quiet` depends on skipped rules: `burst`
+";
+    assert!(text.ends_with(lines) && !text.contains("finding"), "{text}");
+    let (_, text, _) = run("run", &["--max-comparisons", "4"], &[]);
+    assert!(text.contains("finding: burst#1") && !text.contains("skipped"));
+
+    let (_, text, _) = run("run", &[limit, "--json"], &[]);
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!([
+        { "rule": "burst", "version": 3, "max_comparisons": 1, "skipped_rules": [] },
+        { "rule": "quiet", "version": 1, "max_comparisons": null, "skipped_rules": ["burst"] },
+    ]);
+    assert_eq!(found["skipped"], expected);
+
+    let without = file("skipped-1.yaml", "created: []");
+    let with = file(
+        "skipped-2.yaml",
+        "skipped: [{ rule: burst }, { rule: quiet }]",
+    );
+    let (code, text, _) = run("test", &[limit], &["-", &without]);
+    assert_eq!(code, 3);
+    assert!(
+        text.contains("skipped[0]: expected nothing, found"),
+        "{text}"
+    );
+    let (code, _, _) = run("test", &[limit], &["-", &with]);
+    assert_eq!(code, 0);
+
+    let (code, text, _) = run("explain", &[limit], &["-", "1"]);
+    let expected = format!("no rule selects all given events\n{lines}");
+    assert_eq!((code, text), (0, expected));
+    let (code, _, error) = run("explain", &[limit, "--rule=burst"], &["-", "1"]);
+    let expected = "rule `burst` requires more than 1 comparisons\n";
+    assert_eq!((code, error.as_str()), (1, expected));
 }

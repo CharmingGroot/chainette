@@ -1,8 +1,10 @@
 #![cfg(feature = "yaml")]
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use chainette::{
-    Cause, Correlator, Event, EventError, Functions, Incident, Number, Report, RuleSet, Timestamp,
-    Topology,
+    Cause, Correlator, Event, EventError, Functions, Incident, Number, Report, RuleSet, SkipReason,
+    Timestamp, Topology,
 };
 
 fn minute(minute: i64) -> Timestamp {
@@ -1792,4 +1794,232 @@ rules:
         created.iter().all(|&created| created > 50) && incidents > 50 && waiting > 20,
         "{created:?} {incidents} {waiting}"
     );
+}
+
+/// Each skipped rule with its limit or the skipped rules that create its events.
+fn skipped(report: &Report) -> Vec<String> {
+    let skipped = report.skipped().iter();
+    skipped
+        .map(|skipped| match skipped.reason() {
+            SkipReason::MaxComparisons(limit) => format!("{}: {limit}", skipped.rule()),
+            SkipReason::SkippedRules(rules) => format!("{}: {}", skipped.rule(), rules.join(" ")),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_rule_above_the_limit_and_the_rules_that_use_it_have_no_result() {
+    let rules = "
+rules:
+  - id: burst
+    events: [{ as: a, kind: alarm }, { as: b, kind: alarm, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [a, b] }]
+    time: [{ from: a, to: b, max: 9m }]
+    emit: { kind: alarm_burst, entity: a }
+  - id: quiet
+    events: [{ as: s, kind: start }, { as: b, kind: alarm_burst, count: 0 }]
+    time: [{ from: s, to: b, max: 9m }]
+    emit: { kind: quiet_start, entity: s }
+  - id: quiet-day
+    events: [{ as: q, kind: quiet_start, count: { gte: 1 }, span: 1d }]
+    emit: { kind: quiet_day, entity: q }
+  - id: started
+    events: [{ as: s, kind: start }, { as: a, kind: alarm, count: { gte: 1 } }]
+    time: [{ from: s, to: a, max: 9m }]
+    cause: s
+";
+    let correlator = |limit| {
+        let rules = RuleSet::from_yaml(rules).unwrap();
+        let correlator = Correlator::new(rules, Topology::default()).unwrap();
+        correlator.with_max_comparisons(limit)
+    };
+    let events = ["s 0 start e", "1 1 alarm e", "2 2 alarm e", "3 3 alarm e"];
+    let run = |limit| {
+        let events = events.iter().map(|line| event(line));
+        correlator(limit).run(events, minute(60)).unwrap()
+    };
+
+    // Each of the 3 alarms is selected as `a` and compared with the later alarms.
+    let report = run(3 + 6);
+    assert_eq!(skipped(&report), [""; 0]);
+    assert_eq!(report.created().len(), 2);
+    assert_eq!(report.incidents()[0].events(), ["1", "2", "3"]);
+
+    let report = run(3 + 5);
+    let expected = ["burst: 8", "quiet: burst", "quiet-day: quiet"];
+    assert_eq!(skipped(&report), expected);
+    assert_eq!((report.created(), report.pending()), (&[][..], &[][..]));
+    assert_eq!(report.incidents()[0].events(), ["1", "2", "3"]);
+    assert_eq!(
+        report.skipped()[1].to_string(),
+        "rule `quiet` depends on skipped rules: `burst`"
+    );
+
+    let events = events.iter().map(|line| event(line));
+    let correlator = correlator(8);
+    let explainer = correlator.explainer(events, minute(60)).unwrap();
+    let error = explainer.explain("burst", &["1", "2"]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "rule `burst` requires more than 8 comparisons"
+    );
+    assert!(
+        explainer
+            .explain("started", &["s", "1"])
+            .unwrap()
+            .is_match()
+    );
+}
+
+/// Returns the lowest limit at which the rule is not skipped.
+fn comparisons(rule: &str, events: &[&str]) -> Option<u64> {
+    let topology = Topology::from_yaml("links: [[p, on, q]]").unwrap();
+    let rules = RuleSet::from_yaml(&format!("rules: [{rule}]")).unwrap();
+    let correlator = Correlator::new(rules, topology).unwrap();
+    (0..100).find(|&limit| {
+        let correlator = correlator.clone().with_max_comparisons(limit);
+        let events = events.iter().map(|line| event(line));
+        let report = correlator.run(events, minute(60)).unwrap();
+        report.skipped().is_empty()
+    })
+}
+
+#[test]
+fn all_steps_of_a_rule_are_counted() {
+    // `a`, then 3 alarms at other entities. Both evaluations are counted.
+    let absent = "{ id: r, events: [{ as: a, kind: start }, { as: n, kind: alarm, count: 0 }],
+        relate: [{ same: entity, of: [a, n] }], time: [{ from: a, to: n, max: 9m }],
+        emit: { kind: o, entity: a } }";
+    let events = ["s 0 start e", "1 1 alarm f", "2 2 alarm g", "3 3 alarm h"];
+    assert_eq!(comparisons(absent, &events), Some(2 * (1 + 3)));
+
+    // `a`, the second common tag, then 2 events for each tag.
+    let tags =
+        "{ id: r, events: [{ as: a, kind: start }, { as: b, kind: alarm, count: { gte: 1 } }],
+        relate: [{ same: tag, of: [a, b] }], time: [{ from: a, to: b, max: 9m }],
+        emit: { kind: o, entity: a } }";
+    let events = ["s 0 start e #x #y", "1 1 alarm e #x", "2 2 alarm e #y"];
+    assert_eq!(comparisons(tags, &events), Some(1 + 1 + 2 * 2));
+
+    // The time of the assumed cause, then the alarm.
+    let silent = "{ id: r, events: [{ as: c, kind: x, silent: allowed }, { as: b, kind: alarm }],
+        relate: [{ linked: on, from: c, to: b }], time: [{ from: c, to: b, max: 9m }],
+        cause: c }";
+    assert_eq!(comparisons(silent, &["1 1 alarm q"]), Some(1 + 1));
+}
+
+#[test]
+fn a_rule_without_a_result_is_skipped_above_the_default_limit() {
+    let rules = "
+rules:
+  - id: three
+    events:
+      - { as: a, kind: k }
+      - { as: b, kind: k }
+      - { as: c, kind: k }
+      - { as: n, kind: k, count: 0 }
+    time: [{ from: a, to: b, max: 1h }, { from: a, to: c, max: 1h }, { from: a, to: n, max: 1h }]
+    emit: { kind: o, entity: a }
+  - id: tags
+    events: [{ as: t, tag: x, count: { gte: 2 } }, { as: a, kind: k }]
+    relate: [{ same: tag, of: [t, a] }, { same: entity, of: [t, a] }]
+    time: [{ from: a, to: t, min: -1h, max: 1h }]
+    emit: { kind: p, entity: a }
+";
+    let lines: Vec<String> = (0..1500)
+        .map(|i| format!("e{i} {} k n{i} #x", i % 5))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let report = run_in("{}", rules, &lines, 60);
+    let limit = Correlator::DEFAULT_MAX_COMPARISONS;
+    let expected = [format!("tags: {limit}"), format!("three: {limit}")];
+    assert_eq!(skipped(&report), expected);
+    assert!(report.created().is_empty() && report.pending().is_empty());
+}
+
+#[test]
+fn a_limit_has_the_same_effect_as_the_removal_of_the_skipped_rules() {
+    let topology = "
+undirected: [on]
+links: [[a, on, b], [b, on, c], [c, on, d]]
+";
+    let rules = [
+        "  - id: burst
+    events: [{ as: z, kind: z, count: { gte: 2 }, span: 4m }]
+    relate: [{ same: tag, of: [z] }]
+    emit: { kind: burst, entity: z }
+",
+        "  - id: calm
+    events: [{ as: x, kind: x }, { as: b, kinds: [burst, y], count: 0 }]
+    time: [{ from: x, to: b, max: 5m }]
+    emit: { kind: calm, entity: x }
+",
+        "  - id: down
+    events: [{ as: x, kind: x, silent: allowed }, { as: y, kind: y, count: { gte: 1 } }]
+    relate: [{ linked: on, from: x, to: y, hops: 2 }]
+    time: [{ from: x, to: y, max: 4m }]
+    cause: x
+",
+        "  - id: follows
+    events: [{ as: c, kinds: [calm, z] }, { as: y, kind: y }, { as: z, kind: z, count: { gte: 1 } }]
+    relate: [{ same: tag, of: [y, z] }, { different: entity, of: [c, y] }]
+    time: [{ from: c, to: y, max: 6m }, { from: y, to: z, min: -5m, max: 5m }]
+    cause: c
+",
+    ];
+    let ids = ["burst", "calm", "down", "follows"];
+    let correlator = |is_kept: &dyn Fn(&str) -> bool, limit| {
+        let kept = ids.iter().zip(rules).filter(|(id, _)| is_kept(id));
+        let text: String = kept.map(|(_, rule)| rule).collect();
+        let rules = match text.as_str() {
+            "" => RuleSet::builder().build().unwrap(),
+            _ => RuleSet::from_yaml(&format!("rules:\n{text}")).unwrap(),
+        };
+        let topology = Topology::from_yaml(topology).unwrap();
+        let correlator = Correlator::new(rules, topology).unwrap();
+        correlator.with_max_comparisons(limit)
+    };
+    let mut seed: u64 = 5;
+    let mut random = |limit: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % limit
+    };
+    let mut counts: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+    for _ in 0..25 {
+        let events: Vec<Event> = (0..14)
+            .map(|i| {
+                let (at, kind) = (random(16), ["x", "y", "z", "z"][random(4)]);
+                let tags = ["", "#s", "#s #t", "#t #u"][random(4)];
+                event(&format!(
+                    "e{i} {at} {kind} {} {tags}",
+                    ["a", "b", "c", "d"][random(4)]
+                ))
+            })
+            .collect();
+        let run = |is_kept: &dyn Fn(&str) -> bool, limit| {
+            let correlator = correlator(is_kept, limit);
+            correlator.run(events.clone(), minute(14)).unwrap()
+        };
+        let mut before: Option<BTreeSet<String>> = None;
+        for limit in (0..40).chain([60, 90, 140, 200, 300, u64::MAX]) {
+            let report = run(&|_| true, limit);
+            let skipped = report.skipped().iter().map(|one| one.rule().to_owned());
+            let skipped: BTreeSet<String> = skipped.collect();
+            assert!(before.is_none_or(|before| skipped.is_subset(&before)));
+
+            let complete = run(&|id| !skipped.contains(id), u64::MAX);
+            assert!(complete.skipped().is_empty());
+            assert_eq!(report.created(), complete.created(), "{skipped:?}");
+            assert_eq!(report.pending(), complete.pending(), "{skipped:?}");
+            assert_eq!(report.incidents(), complete.incidents(), "{skipped:?}");
+            assert_eq!(report.unexplained(), complete.unexplained());
+
+            let key = skipped.iter().cloned().collect();
+            *counts.entry(key).or_default() += 1;
+            before = Some(skipped);
+        }
+        assert_eq!(before, Some(BTreeSet::new()));
+    }
+    assert!(counts.len() >= 8, "{counts:?}");
 }

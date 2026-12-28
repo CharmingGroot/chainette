@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{Outcome, Rule, RuleError, RuleProblem};
+use super::{Rule, RuleError, RuleProblem};
 
 /// Sorts the rules by dependency and by id.
 pub(super) fn by_dependency(mut rules: Vec<Rule>) -> Result<Vec<Rule>, RuleError> {
@@ -9,7 +9,7 @@ pub(super) fn by_dependency(mut rules: Vec<Rule>) -> Result<Vec<Rule>, RuleError
         .iter()
         .map(|user| {
             (0..rules.len())
-                .filter(|&i| creates_for(&rules[i], user))
+                .filter(|&i| rules[i].creates_for(user))
                 .collect()
         })
         .collect();
@@ -28,16 +28,6 @@ pub(super) fn by_dependency(mut rules: Vec<Rule>) -> Result<Vec<Rule>, RuleError
 
     let mut slots: Vec<Option<Rule>> = rules.into_iter().map(Some).collect();
     Ok(order.into_iter().filter_map(|i| slots[i].take()).collect())
-}
-
-fn creates_for(creator: &Rule, user: &Rule) -> bool {
-    match &creator.outcome {
-        Outcome::Emit { kind, .. } => user
-            .patterns
-            .iter()
-            .any(|pattern| pattern.kinds.contains(kind)),
-        Outcome::Cause(_) => false,
-    }
 }
 
 /// Returns the rules of a cycle, starting with the lowest id. Each waiting rule

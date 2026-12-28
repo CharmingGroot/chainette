@@ -546,6 +546,14 @@ impl Rule {
         self.patterns.iter().any(|pattern| pattern.silent)
     }
 
+    /// Returns `true` if the rule creates events that `user` selects.
+    pub(crate) fn creates_for(&self, user: &Self) -> bool {
+        match &self.outcome {
+            Outcome::Emit { kind, .. } => user.patterns.iter().any(|of| of.kinds.contains(kind)),
+            Outcome::Cause(_) => false,
+        }
+    }
+
     pub(crate) fn pattern(&self, name: &str) -> Option<&Pattern> {
         self.patterns.iter().find(|pattern| pattern.name == name)
     }
