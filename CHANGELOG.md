@@ -21,6 +21,11 @@ chainette is at version 0.x.
 - `chainette`: `Relation::Different`, or the key `different` in a rule file, requires
   events with different values, for example at different entities of one group (#27).
 
+### Changed
+
+- `chainette`: the selection of causes requires less time if many events explain each
+  other or if there are many incidents (#11). The results do not change.
+
 ### Fixed
 
 - `chainette`: a rule produces one result for each matching event of an entry
