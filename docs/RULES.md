@@ -602,6 +602,36 @@ unreachable, a failure of the device and a failure of each device on its only pa
 explain the event equally well. Additional rules, such as a rule for events of
 neighboring devices, resolve the tie.
 
+### Ids of results
+
+The id of a created event consists of the id of the rule and the ids of the events that
+identify the result, in the order of the entries:
+
+| Entry | Part of the id |
+|---|---|
+| without `count` | the event |
+| with `count`, in a `same` relation that contains only entries with `count` | the first event of the group |
+| with `count` in a rule in which all entries have a `count` | the first event of the group |
+| other entries with `count`, absent events | none |
+
+For example, `paid-twice#p4` is a group of payments that starts with `p4`, and
+`overload#p1+s1` is a result with the single events `p1` and `s1`.
+
+The id of a cause without an event consists of the kind, the entity and the first event
+that the cause explains, such as `device_down@switch-1#u3`.
+
+- The same result has the same id in each run if the ids of the input events are the same.
+  Events that are not part of the result do not change the id.
+- Further events of a `count` do not change the id. If an earlier event is added to a
+  group, or if the first event is no longer part of the input, the group has a different
+  first event and a different id.
+- If several results have the same id, `~2`, `~3` and so on are appended in the order of
+  the results. This is possible if an event has several tags or groups in common with
+  other events.
+- A list of event ids with more than 120 bytes is replaced by a hash of 16 characters.
+- An incident has no id. The id of its first cause identifies it within a run. Further
+  events can result in a different first cause.
+
 ### Impact
 
 The impact contains the entities that are affected if the entity of a cause fails. It

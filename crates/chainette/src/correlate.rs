@@ -5,6 +5,7 @@ use std::fmt;
 use crate::budget::Budget;
 use crate::causes::{Graph, Group};
 use crate::delay::Delays;
+use crate::ids::{self, Ids};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
     Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Quantity,
@@ -62,7 +63,7 @@ pub(crate) struct Applied {
     /// The cause, the effect and the position of the rule.
     links: BTreeSet<(usize, usize, usize)>,
     silent: BTreeSet<(SilentMatch, usize)>,
-    ids: BTreeSet<String>,
+    ids: Ids,
     pub(crate) delays: Delays,
 }
 
@@ -133,7 +134,7 @@ impl Correlator {
             mut ids,
             ..
         } = self.apply(events, as_of)?;
-        let silent = silent_causes(silent, events.len(), &mut links, &mut ids);
+        let silent = silent_causes(silent, &events, &mut links, &mut ids);
         for used in links.iter().flat_map(|&(cause, effect, _)| [cause, effect]) {
             if let Some(used) = used.checked_sub(given).and_then(|i| created.get_mut(i)) {
                 used.is_used = true;
@@ -166,7 +167,7 @@ impl Correlator {
     ) -> Result<Applied, Errors<EventError>> {
         let mut events = checked(events)?;
         let (ignored, reported) = self.ignored(&events);
-        let mut ids: BTreeSet<String> = events.iter().map(|event| event.id().to_owned()).collect();
+        let mut ids = Ids::of(&events);
         let given = events.len();
         let mut created: Vec<Finding> = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
@@ -224,7 +225,6 @@ impl Correlator {
                 seen.insert((entity, single_events(rule, of), all.to_vec()))
             };
             delays.add_rule(rule);
-            let mut numbers = 1..;
             for Match {
                 at: decided_at,
                 events: of,
@@ -239,12 +239,11 @@ impl Correlator {
                 for used in all.iter().filter_map(|event| event.checked_sub(given)) {
                     created[used].is_used = true;
                 }
-                let id = numbers
-                    .by_ref()
-                    .map(|number: u64| format!("{}#{number}", rule.id))
-                    .find(|id| !ids.contains(id))
-                    .unwrap_or_default();
-                ids.insert(id.clone());
+                let identifying = ids::identifying(rule, &of);
+                let id = ids.add(
+                    &rule.id,
+                    identifying.into_iter().map(|event| &events[event]),
+                );
                 let occurred = time_of.as_ref().and_then(|name| {
                     let mut patterns = rule.patterns.iter().zip(&of);
                     let (_, of) = patterns.find(|(pattern, _)| pattern.name == *name)?;
@@ -437,40 +436,45 @@ fn causal_links(rule: &Rule, of: &[Vec<usize>]) -> impl Iterator<Item = (usize, 
 }
 
 /// Combines the matches of the same entity and kind that can have a common time
-/// into one cause, and adds their links. The indices of the causes start at
-/// `next`.
+/// into one cause, and adds their links. The indices of the causes follow the
+/// indices of the events.
 fn silent_causes(
     found: BTreeSet<(SilentMatch, usize)>,
-    next: usize,
+    events: &[Event],
     links: &mut BTreeSet<(usize, usize, usize)>,
-    ids: &mut BTreeSet<String>,
+    ids: &mut Ids,
 ) -> Vec<Cause> {
     let mut causes: Vec<Cause> = Vec::new();
-    let mut open: Option<(Timestamp, u64)> = None;
+    let mut explained: Vec<BTreeSet<(Timestamp, usize)>> = Vec::new();
+    let mut open: Option<Timestamp> = None;
     for (found, rule) in found {
         let is_same = causes
             .last()
             .is_some_and(|cause| cause.kind == found.kind && cause.entity == found.entity);
-        let number = match open {
-            Some((_, number)) if is_same => number,
-            _ => 0,
-        };
-        if !(is_same && open.is_some_and(|(last, _)| found.first <= last)) {
-            let id = |number| format!("{}@{}#{number}", found.kind, found.entity);
-            let number = (number + 1..).find(|&number| !ids.contains(&id(number)));
-            let number = number.unwrap_or_default();
-            ids.insert(id(number));
-            open = Some((found.last, number));
+        if !(is_same && open.is_some_and(|last| found.first <= last)) {
+            open = Some(found.last);
+            explained.push(BTreeSet::new());
             causes.push(Cause {
-                id: id(number),
+                id: String::new(),
                 kind: found.kind,
                 entity: found.entity,
                 at: None,
                 events: Vec::new(),
             });
         }
-        let cause = next + causes.len() - 1;
+        let cause = events.len() + causes.len() - 1;
         links.extend(found.events.iter().map(|&event| (cause, event, rule)));
+        let of = found
+            .events
+            .iter()
+            .map(|&event| (events[event].at(), event));
+        if let Some(explained) = explained.last_mut() {
+            explained.extend(of);
+        }
+    }
+    for (cause, of) in causes.iter_mut().zip(explained) {
+        let prefix = format!("{}@{}", cause.kind, cause.entity);
+        cause.id = ids.add(&prefix, of.first().map(|&(_, first)| &events[first]));
     }
     causes
 }

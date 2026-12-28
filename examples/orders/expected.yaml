@@ -14,7 +14,7 @@ created:
     used: true
   - rule: many-overdue
     event: { kind: shipping_delayed, entity: shop-a, at: 2026-01-07T15:00:00Z }
-    from: { o: ["paid-not-shipped#1", "paid-not-shipped#2"] }
+    from: { o: ["paid-not-shipped#p2", "paid-not-shipped#p3"] }
   - rule: paid-twice
     event: { kind: double_charge, entity: shop-b, at: 2026-01-05T12:00:30Z, values: { order_id: A4 } }
     from: { p: [p4, p5] }

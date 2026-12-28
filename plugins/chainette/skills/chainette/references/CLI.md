@@ -173,16 +173,16 @@ unexplained: [p3]
     - { rule: paid-not-shipped, until: 2026-01-09T09:00:00Z, from: { paid: [p6] } }
   ```
 
-- The id of a created event consists of the id of the rule and a number, such as
-  `paid-twice#1`. A cause without an event has an id such as
-  `device_down@switch-1#1`, which consists of the kind, the entity and a number.
+- The id of a created event contains the events that identify it, such as
+  `paid-twice#p4`. A cause without an event has an id such as `device_down@switch-1#u3`.
+  See [ids of results](RULES.md#ids-of-results).
 - `as_of` is used for the evaluation, unless `--as-of` is given.
 
 Each difference is printed on a separate line:
 
 ```text
 expected.yaml: failed
-  incidents[0].causes[1].id: expected "equipment_fault@ap-1#1", found "equipment_fault@switch-c#1"
+  incidents[0].causes[1].id: expected "equipment_fault@ap-1#u2", found "equipment_fault@switch-c#u1"
 ```
 
 The output of `run --json` can be used as the expected result after the result has
@@ -211,7 +211,7 @@ rule fault-cuts-off does not match
 - Without an id, `explain` evaluates whether a rule matches any events.
 - `--silent switch-c` evaluates whether a failure of `switch-c` without an event
   explains the given events.
-- The ids of created events, such as `line-down#1`, are accepted.
+- The ids of created events, such as `line-down#p1`, are accepted.
 - [Skipped rules](RULES.md#skipped-rules) have no explanation and are listed as skipped.
 
 A rule that matches does not always determine the cause of an incident. If several

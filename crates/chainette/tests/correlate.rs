@@ -137,7 +137,7 @@ rules:
     let events = ["j 58 job x", "p 60 peak db", "s1 64 slow w", "s2 68 slow w"];
     assert!(found(&run_in("{}", rules, &events[..3], 67)).is_empty());
     let report = run_in("{}", rules, &events, 100);
-    assert_eq!(found(&report), ["db@60: p s1 s2", "x@68: j overload#1"]);
+    assert_eq!(found(&report), ["db@60: p s1 s2", "x@68: j overload#p"]);
     let decided: Vec<_> = report
         .created()
         .iter()
@@ -249,12 +249,12 @@ rules:
         found
     };
     assert!(outliers(&events[..5], 11).is_empty());
-    assert_eq!(outliers(&events[..5], 12), ["a@12: overload#1"]);
-    assert_eq!(outliers(&events, 100), ["c@13: overload#3"]);
+    assert_eq!(outliers(&events[..5], 12), ["a@12: overload#p1+s1"]);
+    assert_eq!(outliers(&events, 100), ["c@13: overload#p3+s3"]);
 }
 
 /// Evaluates random events at each time. An event created by an evaluation must also be
-/// created by all later evaluations.
+/// created with the same id by all later evaluations.
 #[test]
 fn later_evaluations_keep_the_created_events() {
     let rules = "
@@ -302,7 +302,7 @@ rules:
                 format!("e{i} {} {kind} {entity} v={}", random(30), 1 + random(9))
             })
             .collect();
-        let mut earlier: BTreeSet<(String, String, Timestamp, Vec<String>)> = BTreeSet::new();
+        let mut earlier: BTreeSet<(String, String, Timestamp)> = BTreeSet::new();
         for as_of in 0..60 {
             let known: Vec<&str> = lines
                 .iter()
@@ -316,15 +316,7 @@ rules:
                 .map(|finding| {
                     assert!(finding.decided_at() <= minute(as_of));
                     let event = finding.event();
-                    let first = finding
-                        .events()
-                        .values()
-                        .flatten()
-                        .filter(|id| !id.contains('#'));
-                    let is_single = finding.rule() != "loud";
-                    let ids = first.filter(|_| is_single).cloned().collect();
-                    let (kind, entity) = (event.kind().to_owned(), event.entity().to_owned());
-                    (kind, entity, event.at(), ids)
+                    (event.kind().to_owned(), event.id().to_owned(), event.at())
                 })
                 .collect();
             let lost: Vec<_> = earlier.difference(&created).collect();
@@ -397,7 +389,7 @@ rules:
         let expected: &[&str] = if last == 4 {
             &[""]
         } else {
-            &["jams#1: h1", ""]
+            &["jams#j1: h1", ""]
         };
         assert_eq!(incidents(&report), expected);
     }
@@ -791,16 +783,165 @@ rules:
     events: [{ as: b, kind: second }]
     emit: { kind: third, entity: b }
 ";
-    let report = run_in("{}", rules, &["seen#1 0 first x", "e2 1 first y"], 60);
+    let report = run_in("{}", rules, &["seen#e2 0 first x", "e2 1 first y"], 60);
     let ids: Vec<&str> = report
         .created()
         .iter()
         .map(|one| one.event().id())
         .collect();
-    assert_eq!(ids, ["seen#2", "seen#3", "seen-again#1", "seen-again#2"]);
+    let again = ["seen-again#seen#seen#e2", "seen-again#seen#e2~2"];
+    assert_eq!(ids[..2], ["seen#seen#e2", "seen#e2~2"]);
+    assert_eq!(ids[2..], again);
     let last: Vec<&str> = report.findings().map(|one| one.event().id()).collect();
-    assert_eq!(last, ["seen-again#1", "seen-again#2"]);
-    assert_eq!(found(&report)[2..], ["x@0: seen#2", "y@1: seen#3"]);
+    assert_eq!(last, again);
+    assert_eq!(found(&report)[2..], ["x@0: seen#seen#e2", "y@1: seen#e2~2"]);
+}
+
+#[test]
+fn an_id_contains_the_events_that_identify_the_result() {
+    let rule = |entries: &str, relate: &str, time: &str| {
+        format!(
+            "
+rules:
+  - id: r
+    events: [{entries}]
+    relate: [{relate}]
+    time: [{time}]
+    emit: {{ kind: found, entity: f }}
+"
+        )
+    };
+    let single = "{ as: d, kind: deploy }";
+    let counted = "{ as: f, kind: fail, count: { gte: 2 }, span: 10m }";
+    let both = format!("{single}, {counted}");
+    let absent = "{ as: f, kind: deploy }, { as: n, kind: other, count: 0 }";
+    let pair = "{ as: f, kind: fail }, { as: g, kind: fail }";
+    let events = [
+        "d1 9 deploy x",
+        "f1 1 fail x v=1",
+        "f2 2 fail y v=1",
+        "f3 3 fail x v=2",
+        "f4 4 fail y v=2",
+    ];
+    let same = "{ same: entity, of: [d, f] }";
+    let cases: [(&str, &str, &[&str]); 7] = [
+        (counted, "", &["r#f1"]),
+        (counted, "{ same: entity, of: [f] }", &["r#f1", "r#f2"]),
+        (&both, "", &["r#d1"]),
+        (&both, same, &["r#d1"]),
+        // The single event does not determine the group.
+        (&both, "{ same: entity, of: [f] }", &["r#d1+f1", "r#d1+f2"]),
+        (absent, "", &["r#d1"]),
+        // The entries have the order of the rule.
+        (
+            pair,
+            "{ same: v, of: [f, g] }",
+            &["r#f1+f2", "r#f2+f1", "r#f3+f4", "r#f4+f3"],
+        ),
+    ];
+    for (entries, relate, expected) in cases {
+        let to = if entries.contains("as: d") {
+            "d"
+        } else if entries.contains("as: g") {
+            "g"
+        } else {
+            "n"
+        };
+        let time = format!("{{ from: f, to: {to}, min: -20m, max: 20m }}");
+        let time = if entries == counted { "" } else { &time };
+        let report = run_in("{}", &rule(entries, relate, time), &events, 60);
+        let mut ids: Vec<&str> = report
+            .created()
+            .iter()
+            .map(|one| one.event().id())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, expected, "{entries} {relate}");
+    }
+}
+
+/// Adds random events in a random order of time. The other results keep their ids.
+#[test]
+fn a_late_event_does_not_change_other_ids() {
+    let rules = "
+rules:
+  - id: pair
+    events: [{ as: a, kind: a }, { as: b, kind: b }]
+    time: [{ from: a, to: b, max: 6m }]
+    emit: { kind: pair, entity: a }
+  - id: burst
+    events: [{ as: c, kind: c, count: { gte: 2 }, span: 4m }]
+    relate: [{ same: entity, of: [c] }]
+    emit: { kind: burst, entity: c }
+  - id: chain
+    events: [{ as: p, kind: pair }, { as: u, kind: burst }]
+    time: [{ from: p, to: u, min: -9m, max: 9m }]
+    emit: { kind: chain, entity: u }
+  - id: failure
+    events:
+      - { as: f, kind: down, silent: allowed }
+      - { as: l, kind: b, count: { gte: 1 } }
+    relate: [{ cut_off: on, from: f, to: l }]
+    time: [{ from: f, to: l, max: 3m }]
+    cause: f
+";
+    let topology =
+        "{ undirected: [on], origins: [o], links: [[o, on, x], [x, on, y], [y, on, z]] }";
+    let mut seed: u64 = 11;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut compared: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..150 {
+        let lines: Vec<String> = (0..14)
+            .map(|i| {
+                let kind = ["a", "b", "c", "c"][random(4) as usize];
+                let entity = ["x", "y", "z"][random(3) as usize];
+                format!("e{i} {} {kind} {entity}", random(40))
+            })
+            .collect();
+        let mut earlier: BTreeMap<Vec<String>, String> = BTreeMap::new();
+        for known in 1..=lines.len() {
+            let known: Vec<&str> = lines[..known].iter().map(String::as_str).collect();
+            let report = run_in(topology, rules, &known, 60);
+            let created = report.created().iter().map(|finding| {
+                let events = finding.events().values().flatten().cloned();
+                let key = [finding.rule().to_owned()].into_iter().chain(events);
+                (key.collect::<Vec<_>>(), finding.event().id().to_owned())
+            });
+            let first: BTreeSet<&str> = report
+                .incidents()
+                .iter()
+                .map(|one| one.causes()[0].id())
+                .collect();
+            assert_eq!(first.len(), report.incidents().len());
+            let mut silent: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+            for link in report.incidents().iter().flat_map(Incident::links) {
+                silent
+                    .entry(link.cause())
+                    .or_default()
+                    .insert(link.effect());
+            }
+            let silent = silent.into_iter().map(|(cause, effects)| {
+                let entity = cause.split('#').next().unwrap();
+                let key = ["failure", entity].into_iter().chain(effects);
+                (key.map(str::to_owned).collect(), cause.to_owned())
+            });
+            let results: BTreeMap<Vec<String>, String> = created.chain(silent).collect();
+            for (key, id) in &results {
+                if let Some(earlier) = earlier.get(key) {
+                    assert_eq!(earlier, id, "{known:?}");
+                    *compared.entry(key[0].clone()).or_default() += 1;
+                }
+            }
+            earlier = results;
+        }
+    }
+    assert!(
+        compared.len() == 4 && compared.values().all(|&n| n > 100),
+        "{compared:?}"
+    );
 }
 
 #[test]
@@ -942,7 +1083,7 @@ fn the_cause_with_the_most_events_is_selected() {
         // One event of `pair` is not explained, so `pair` remains a cause.
         (
             &["x1 0 x a", "z1 9 z a", "z2 12 z a", "w1 15 w a"],
-            &["x1: z1", "pair#1: w1", ""],
+            &["x1: z1", "pair#z1: w1", ""],
         ),
         // An explained `pair` explains its events.
         (
@@ -1002,7 +1143,7 @@ fn every_link_belongs_to_an_incident() {
     assert!(
         links
             .iter()
-            .any(|link| (link.cause(), link.effect()) == ("v1", "pair#1"))
+            .any(|link| (link.cause(), link.effect()) == ("v1", "pair#z1"))
     );
 }
 
@@ -1051,62 +1192,62 @@ fn an_entity_without_an_event_can_be_a_cause() {
         (
             &cut_off,
             &["l1 0 lost c", "l2 1 lost d"],
-            &["down@b#1 = down@c#1 (down@d#1): l1 l2", ""],
+            &["down@b#l1 = down@c#l1 (down@d#l2): l1 l2", ""],
         ),
         // The topology does not contain `x`.
         (&cut_off, &["c1 0 down x", "l1 1 lost x"], &["c1 l1"]),
         // `e` has a second path, so only its own failure explains the event.
-        (&cut_off, &["l1 0 lost e"], &["down@e#1: l1", ""]),
+        (&cut_off, &["l1 0 lost e"], &["down@e#l1: l1", ""]),
         // The range of possible times is 11 minutes.
         (
             &uses,
             &["l1 0 lost app", "l2 10 lost app"],
-            &["down@d#1: l1 l2", ""],
+            &["down@d#l1: l1 l2", ""],
         ),
         (
             &uses,
             &["l1 0 lost app", "l2 11 lost app"],
-            &["down@d#1: l1", "down@d#2: l2", ""],
+            &["down@d#l1: l1", "down@d#l2: l2", ""],
         ),
         (
             &later,
             &["l1 0 lost app", "l2 5 lost app"],
-            &["down@d#1: l1 l2", ""],
+            &["down@d#l1: l1 l2", ""],
         ),
         (
             &later,
             &["l1 0 lost app", "l2 6 lost app"],
-            &["down@d#1: l1", "down@d#2: l2", ""],
+            &["down@d#l1: l1", "down@d#l2: l2", ""],
         ),
         (
             &before,
             &["l1 0 lost app", "l2 10 lost app"],
-            &["down@d#1: l1 l2", ""],
+            &["down@d#l1: l1 l2", ""],
         ),
         // The third event starts a separate cause, which does not explain the second.
         (
             &uses,
             &["l1 0 lost app", "l2 10 lost app", "l3 20 lost app"],
-            &["down@d#1: l1 l2", "down@d#2: l3", ""],
+            &["down@d#l1: l1 l2", "down@d#l3: l3", ""],
         ),
         // The event of `d` explains the first event, not the second.
         (
             &uses,
             &["c1 0 down d", "l1 5 lost app", "l2 30 lost app"],
-            &["c1: l1", "down@d#1: l2", ""],
+            &["c1: l1", "down@d#l2: l2", ""],
         ),
         // A cause with an event ranks higher than a cause without an event.
         (
             &cut_off,
             &["c1 0 down c", "l1 1 lost d"],
-            &["c1 (down@b#1 down@d#1): l1", ""],
+            &["c1 (down@b#l1 down@d#l1): l1", ""],
         ),
         // The origin is not a cause. `e` is linked to `o` over two links.
-        (&hops, &["l1 0 lost d"], &["down@b#1 = down@c#1: l1", ""]),
+        (&hops, &["l1 0 lost d"], &["down@b#l1 = down@c#l1: l1", ""]),
         (
             &uses,
-            &["down@d#1 0 other d", "l1 5 lost app"],
-            &["down@d#2: l1", "down@d#1"],
+            &["down@d#l1 0 other d", "l1 5 lost app"],
+            &["down@d#l1~2: l1", "down@d#l1"],
         ),
     ];
     for (rules, events, expected) in cases {
@@ -1143,7 +1284,7 @@ rules:
     cause: c
 ";
     let events = ["l1 100 lost c", "l2 101 lost d", "s1 99 slow e"];
-    let expected = ["down@b#1: s1 l1 l2", ""];
+    let expected = ["down@b#s1: s1 l1 l2", ""];
     assert_eq!(incidents(&run_in(NETWORK, rules, &events, 200)), expected);
     for (added, unexplained) in [("w1 80 work b", "w1 s1 l1 l2"), ("w1 80 work c", "w1")] {
         let report = run_in(NETWORK, rules, &[&events[..], &[added]].concat(), 200);
@@ -1171,15 +1312,33 @@ fn rules_share_a_cause_without_an_event() {
     let rules = first + second;
     // Both events have the common cause times 0 to 1.
     let report = run_in(NETWORK, &rules, &["l1 10 lost c", "s1 1 slow e"], 60);
-    let expected = ["down@b#1 (down@a#1 down@c#1): s1 l1", ""];
+    let expected = ["down@b#s1 (down@a#s1 down@c#l1): s1 l1", ""];
     assert_eq!(incidents(&report), expected);
     let links: Vec<_> = report.incidents()[0].links().iter().collect();
-    assert_eq!((links[1].cause(), links[1].effect()), ("down@b#1", "s1"));
+    assert_eq!((links[1].cause(), links[1].effect()), ("down@b#s1", "s1"));
     assert_eq!((links[1].rule(), links[1].version()), ("neighbor", 1));
 
     let report = run_in(NETWORK, &rules, &["l1 12 lost c", "s1 1 slow e"], 60);
-    let expected = ["down@a#1 = down@b#1: s1", "down@b#2 = down@c#1: l1", ""];
+    let expected = ["down@a#s1 = down@b#s1: s1", "down@b#l1 = down@c#l1: l1", ""];
     assert_eq!(incidents(&report), expected);
+}
+
+#[test]
+fn the_first_event_of_all_rules_identifies_a_cause_without_an_event() {
+    let first = silent("linked: uses, from: e, to: c", "from: c, to: e, max: 10m");
+    let second = "
+  - id: before
+    events:
+      - { as: c, kind: down, silent: allowed }
+      - { as: e, kind: slow, count: { gte: 1 } }
+    relate: [{ linked: uses, from: e, to: c }]
+    time: [{ from: e, to: c, max: 10m }]
+    cause: c
+";
+    // The common cause times are 2 to 5. The match of `l1` has the earlier latest time.
+    let events = ["l1 5 lost app", "s1 2 slow app"];
+    let report = run_in(NETWORK, &(first + second), &events, 60);
+    assert_eq!(incidents(&report), ["down@d#s1: s1 l1", ""]);
 }
 
 #[test]
@@ -1209,7 +1368,7 @@ rules:
         "l3 15 lost app",
         "l4 16 lost app",
     ];
-    let expected = ["down@d#1: l1 l2 l3 l4", "down@d#2: s1", ""];
+    let expected = ["down@d#l1: l1 l2 l3 l4", "down@d#s1: s1", ""];
     assert_eq!(incidents(&run_in(NETWORK, rules, &events, 60)), expected);
 }
 
@@ -1702,7 +1861,7 @@ rules:
         run(&asked, 13),
         (
             list(&["y@13: a2"]),
-            list(&["no-reply@15: a1", "ignored@18: no-reply#1"])
+            list(&["no-reply@15: a1", "ignored@18: no-reply#a2"])
         )
     );
     assert_eq!(run(&asked, 20).1, none());

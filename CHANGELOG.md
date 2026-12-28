@@ -19,7 +19,15 @@ chainette is at version 0.x.
 ### Added
 
 - `chainette`: `Timestamp` can be created from `SystemTime`, and a `TimeSpan` can be
-  added to a `Timestamp` or subtracted from it
+  added to a `Timestamp` or subtracted from it (#45)
+
+### Changed
+
+- `chainette`: the id of a created event contains the ids of the events that identify the
+  result, such as `paid-twice#p4`, in place of a number. Events that are not part of a
+  result no longer change its id. The id of a cause without an event contains the first
+  explained event, such as `device_down@switch-1#u3`. Expected results of `chainette test`
+  that contain such ids must be updated (#26)
 
 ## 0.3.0 (2026-12-28)
 
