@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
 /// The limit for the comparisons of a rule. The following steps count as one
-/// comparison: the comparison of an event with the assigned events, each further
+/// comparison: the comparison of an event with the assigned events, if the event is
+/// within the time limits and has a value or an entity that a relation requires, each further
 /// combination of common values or of counted events, and each event that determines
 /// a time of a cause without an event.
 #[derive(Debug)]

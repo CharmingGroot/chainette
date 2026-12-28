@@ -2403,20 +2403,20 @@ fn comparisons(rule: &str, events: &[&str]) -> Option<u64> {
 
 #[test]
 fn all_steps_of_a_rule_are_counted() {
-    // `a`, then 3 alarms at other entities. Both evaluations are counted.
+    // `a`, then 3 alarms at the same entity. Both evaluations are counted.
     let absent = "{ id: r, events: [{ as: a, kind: start }, { as: n, kind: alarm, count: 0 }],
-        relate: [{ same: entity, of: [a, n] }], time: [{ from: a, to: n, max: 9m }],
+        relate: [{ different: entity, of: [a, n] }], time: [{ from: a, to: n, max: 9m }],
         emit: { kind: o, entity: a } }";
-    let events = ["s 0 start e", "1 1 alarm f", "2 2 alarm g", "3 3 alarm h"];
+    let events = ["s 0 start e", "1 1 alarm e", "2 2 alarm e", "3 3 alarm e"];
     assert_eq!(comparisons(absent, &events), Some(2 * (1 + 3)));
 
-    // `a`, the second common tag, then 2 events for each tag.
+    // `a`, the second common tag, then one event for each tag.
     let tags =
         "{ id: r, events: [{ as: a, kind: start }, { as: b, kind: alarm, count: { gte: 1 } }],
         relate: [{ same: tag, of: [a, b] }], time: [{ from: a, to: b, max: 9m }],
         emit: { kind: o, entity: a } }";
     let events = ["s 0 start e #x #y", "1 1 alarm e #x", "2 2 alarm e #y"];
-    assert_eq!(comparisons(tags, &events), Some(1 + 1 + 2 * 2));
+    assert_eq!(comparisons(tags, &events), Some(1 + 1 + 2));
 
     // The time of the assumed cause, then the alarm.
     let silent = "{ id: r, events: [{ as: c, kind: x, silent: allowed }, { as: b, kind: alarm }],
@@ -2439,7 +2439,7 @@ rules:
     emit: { kind: o, entity: a }
   - id: tags
     events: [{ as: t, tag: x, count: { gte: 2 } }, { as: a, kind: k }]
-    relate: [{ same: tag, of: [t, a] }, { same: entity, of: [t, a] }]
+    relate: [{ same: tag, of: [t, a] }, { different: kind, of: [t, a] }]
     time: [{ from: a, to: t, min: -1h, max: 1h }]
     emit: { kind: p, entity: a }
 ";
@@ -2564,4 +2564,206 @@ rules:
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run("e1 0 ask x")));
     assert!(failed.is_err());
     assert_eq!(run("e1 0 ask y"), expected);
+}
+
+#[test]
+fn only_events_that_a_relation_can_connect_are_counted() {
+    let topology = "
+links: [[n0, on, n1], [n2, on, n3], [n4, on, n5]]
+origins: [n0, n2, n4]
+groups: { site: { s0: [n0], s1: [n1], s2: [n2], s3: [n3], s4: [n4], s5: [n5] } }
+";
+    let topology = Topology::from_yaml(topology).unwrap();
+    let count = |relation: &str, quantity: &str, entities: usize| {
+        let rule = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: a, kind: k }}, {{ as: b, kind: k{quantity} }}]
+    relate: [{relation}]
+    time: [{{ from: a, to: b, min: -1h, max: 1h }}]
+    emit: {{ kind: o, entity: a }}
+"
+        );
+        let rules = RuleSet::from_yaml(&rule).unwrap();
+        let correlator = Correlator::new(rules, topology.clone()).unwrap();
+        let events: Vec<Event> = (0..12)
+            .map(|i| {
+                let entity = i % entities;
+                event(&format!(
+                    "e{i} {i} k n{entity} v={entity} w=1 #t{entity} #x #y"
+                ))
+            })
+            .collect();
+        (0..1000).find(|&limit| {
+            let correlator = correlator.clone().with_max_comparisons(limit);
+            let report = correlator.run(events.clone(), minute(600)).unwrap();
+            report.skipped().is_empty()
+        })
+    };
+    let several = ", count: { gte: 1 }";
+    for relation in [
+        "{ same: entity, of: [a, b] }",
+        "{ same: v, of: [a, b] }",
+        "{ same: { group: site }, of: [a, b] }",
+        // The relation with the fewest values or events is used.
+        "{ same: w, of: [a, b] }, { same: entity, of: [a, b] }",
+        "{ same: entity, of: [a, b] }, { same: w, of: [a, b] }",
+    ] {
+        for quantity in ["", several] {
+            assert_eq!(count(relation, quantity, 1), Some(12 + 12 * 12));
+            assert_eq!(count(relation, quantity, 6), Some(12 + 12 * 2));
+        }
+    }
+    for relation in [
+        "{ same: tag, of: [a, b] }, { same: entity, of: [a, b] }",
+        "{ same: entity, of: [a, b] }, { same: tag, of: [a, b] }",
+    ] {
+        assert_eq!(count(relation, "", 6), Some(12 + 12 * 2));
+    }
+    // The 6 events at the first entity of a link are compared with the 2 events at the
+    // second entity.
+    assert_eq!(
+        count("{ linked: on, from: a, to: b }", several, 6),
+        Some(12 + 6 * 2)
+    );
+    assert_eq!(
+        count("{ linked: on, from: b, to: a }", several, 6),
+        Some(12 + 6 * 2)
+    );
+    // The failure of the first or the second entity cuts off the second entity. With two
+    // entities, the event `e0` is compared first, which is a related event for `n1` only.
+    assert_eq!(
+        count("{ cut_off: on, from: b, to: a }", several, 6),
+        Some(12 + 6 * 2 + 2 * 4 + 4 * (1 + 4))
+    );
+}
+
+#[test]
+fn relations_with_several_values_agree_with_functions() {
+    let text = "
+undirected: [on]
+links: [[x0, on, x1], [x1, on, x2], [x3, on, x4], [x0, net, x1], [x1, net, x2], [x0, net, x3], [x3, net, x2]]
+origins: [x0]
+groups: { site: { g: [x0, x1, x2], h: [x1, x2, x3], i: [x4, x0] } }
+";
+    let topology = Topology::from_yaml(text).unwrap();
+    let (groups, links, paths) = (topology.clone(), topology.clone(), topology);
+    let functions = Functions::new()
+        .with("tag", |events| {
+            let mut tags = events[0].tags().iter();
+            tags.any(|tag| events[1].tags().contains(tag))
+        })
+        .with("group", move |events| {
+            let mut first = groups.groups_of(events[0].entity(), "site");
+            first.any(|group| {
+                let mut second = groups.groups_of(events[1].entity(), "site");
+                second.any(|other| other == group)
+            })
+        })
+        .with("linked", move |events| {
+            let linked = links.linked(events[0].entity(), "on", 2);
+            linked.contains(&events[1].entity())
+        })
+        .with("cut_off", move |events| {
+            let cut_off = paths.cut_off_by(events[0].entity(), "net");
+            cut_off.contains(&events[1].entity())
+        });
+    let rules = |ab: &str, ba: &str| {
+        format!(
+            "
+rules:
+  - id: pair
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b }}]
+    relate: [{ab}]
+    time: [{{ from: a, to: b, min: -9m, max: 9m }}]
+    emit: {{ kind: pair, entity: a }}
+  - id: absent
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b, count: 0 }}]
+    relate: [{ab}]
+    time: [{{ from: a, to: b, min: -4m, max: 5m }}]
+    emit: {{ kind: missing, entity: a }}
+  - id: absent-before
+    events: [{{ as: a, kind: b }}, {{ as: b, kind: a, count: 0 }}]
+    relate: [{ba}]
+    time: [{{ from: a, to: b, min: -9m, max: 1m }}]
+    emit: {{ kind: missing_before, entity: a }}
+"
+        )
+    };
+    let mut seed: u64 = 7;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut created: BTreeMap<(&str, String), usize> = BTreeMap::new();
+    for _ in 0..150 {
+        let lines: Vec<String> = (0..14)
+            .map(|i| {
+                let kind = ["a", "b"][random(2) as usize];
+                let tags = [" #p", " #q", " #r"].iter().filter(|_| random(3) == 0);
+                let tags: String = tags.copied().collect();
+                format!("e{i} {} {kind} x{}{tags}", random(20), random(5))
+            })
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        for (name, forward, backward) in [
+            (
+                "tag",
+                "{ same: tag, of: [a, b] }",
+                "{ same: tag, of: [b, a] }",
+            ),
+            (
+                "group",
+                "{ same: { group: site }, of: [a, b] }",
+                "{ same: { group: site }, of: [b, a] }",
+            ),
+            (
+                "linked",
+                "{ linked: on, from: a, to: b, hops: 2 }",
+                "{ linked: on, from: b, to: a, hops: 2 }",
+            ),
+            (
+                "cut_off",
+                "{ cut_off: net, from: a, to: b }",
+                "{ cut_off: net, from: b, to: a }",
+            ),
+        ] {
+            let function = |of: &str| {
+                // `same` requires a value also for the entry that is not absent.
+                let field = match name {
+                    "tag" => ", { same: tag, of: [a] }",
+                    "group" => ", { same: { group: site }, of: [a] }",
+                    _ => "",
+                };
+                format!("{{ function: {name}, of: [{of}] }}{field}")
+            };
+            let expected = rules(&function("a, b"), &function("b, a"));
+            let expected = run_with(functions.clone(), text, &expected, &lines, 25);
+            let report = run_in(text, &rules(forward, backward), &lines, 25);
+            let ids = |report: &Report| -> BTreeSet<_> {
+                let created = report.created().iter();
+                created
+                    .map(|one| {
+                        (
+                            one.rule().to_owned(),
+                            one.events().clone(),
+                            one.decided_at(),
+                        )
+                    })
+                    .collect()
+            };
+            assert_eq!(ids(&report), ids(&expected), "{name}: {lines:?}");
+            assert_eq!(report.pending(), expected.pending(), "{name}: {lines:?}");
+            for finding in report.created() {
+                *created
+                    .entry((name, finding.rule().to_owned()))
+                    .or_default() += 1;
+            }
+        }
+    }
+    assert!(
+        created.len() == 12 && created.values().all(|&created| created > 30),
+        "{created:?}"
+    );
 }

@@ -1,5 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::ControlFlow;
+use std::cmp::Reverse;
+use std::collections::binary_heap::PeekMut;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::ops::{ControlFlow, Range};
 
 use crate::budget::Budget;
 use crate::delay::Delays;
@@ -112,6 +114,7 @@ pub(crate) fn first_match(
         let pattern = search.position(name)?;
         if search.is_single(pattern) {
             search.candidates[pattern].retain(|candidate| candidate.index == event);
+            search.positions[pattern] = search.positions_of(pattern);
         }
     }
     if !search.is_possible() {
@@ -419,6 +422,9 @@ impl<T: Ord> Numbers<T> {
     }
 }
 
+/// The positions of the candidates of a pattern for each value, sorted by time.
+type Positions = BTreeMap<usize, Vec<usize>>;
+
 struct Search<'a> {
     rule: &'a Rule,
     events: &'a [&'a Event],
@@ -428,12 +434,21 @@ struct Search<'a> {
     budget: &'a Budget,
     /// The candidates of each pattern, sorted by time.
     candidates: Vec<Vec<Candidate>>,
-    /// The reachable entities for each link relation and entity.
-    reached: Vec<BTreeMap<usize, BTreeSet<usize>>>,
+    /// The positions of the candidates for each pattern and relation. The value is the
+    /// shared value of [`Relation::Same`] or the entity of a link relation.
+    positions: Vec<Vec<Positions>>,
+    /// The reachable entities for each link relation and entity. Entities without a
+    /// candidate are excluded.
+    reached: Vec<Entities>,
+    /// The entities from which each entity in `reached` is reachable.
+    reaching: Vec<Entities>,
     /// The patterns with a single event, in the order of evaluation. A pattern for
     /// a cause without an event is excluded, because its event is given.
     singles: Vec<usize>,
 }
+
+/// Related entities by entity.
+type Entities = BTreeMap<usize, BTreeSet<usize>>;
 
 type OnMatch<'f> = dyn FnMut(Match) -> ControlFlow<()> + 'f;
 
@@ -534,13 +549,19 @@ impl<'a> Search<'a> {
             as_of,
             budget,
             candidates,
+            positions: Vec::new(),
             reached: Vec::new(),
+            reaching: Vec::new(),
             singles: Vec::new(),
         };
         search.reached = rule
             .relations
             .iter()
-            .map(|relation| search.reach(relation, topology, &mut entities))
+            .map(|relation| search.reach(relation, topology))
+            .collect();
+        search.reaching = search.reached.iter().map(inverse).collect();
+        search.positions = (0..rule.patterns.len())
+            .map(|pattern| search.positions_of(pattern))
             .collect();
         search.singles = search.order();
         if real < events.len() {
@@ -551,24 +572,25 @@ impl<'a> Search<'a> {
         search
     }
 
-    fn reach(
-        &self,
-        relation: &Relation,
-        topology: &'a Topology,
-        numbers: &mut Numbers<&'a str>,
-    ) -> BTreeMap<usize, BTreeSet<usize>> {
-        let (Relation::Linked { from, .. } | Relation::CutOff { from, .. }) = relation else {
-            return BTreeMap::new();
+    fn reach(&self, relation: &Relation, topology: &Topology) -> Entities {
+        let (Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. }) = relation
+        else {
+            return Entities::new();
         };
-        let entities: BTreeSet<&str> = self
-            .position(from)
+        let entities = |name: &str| -> BTreeMap<&str, usize> {
+            let candidates = self.position(name).map(|pattern| &self.candidates[pattern]);
+            let candidates = candidates.into_iter().flatten();
+            candidates
+                .map(|candidate| {
+                    let entity = self.events[candidate.index].entity();
+                    (entity, candidate.entity)
+                })
+                .collect()
+        };
+        let targets = entities(to);
+        entities(from)
             .into_iter()
-            .flat_map(|pattern| &self.candidates[pattern])
-            .map(|candidate| self.events[candidate.index].entity())
-            .collect();
-        entities
-            .into_iter()
-            .map(|entity| {
+            .map(|(entity, number)| {
                 let reached = match relation {
                     Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
                     Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
@@ -576,11 +598,53 @@ impl<'a> Search<'a> {
                     | Relation::Different { .. }
                     | Relation::Function { .. } => Vec::new(),
                 };
-                let reached = reached.into_iter().map(|entity| numbers.of(entity));
-                let reached = reached.collect();
-                (numbers.of(entity), reached)
+                let reached = reached
+                    .into_iter()
+                    .filter_map(|to| targets.get(to).copied());
+                (number, reached.collect())
             })
             .collect()
+    }
+
+    /// Returns the positions of the candidates for each relation.
+    fn positions_of(&self, pattern: usize) -> Vec<Positions> {
+        let relations = self.rule.relations.iter().enumerate();
+        relations
+            .map(|(number, relation)| {
+                let mut positions = Positions::new();
+                let is_same = self.compares(number, pattern);
+                if !is_same && self.other_end(relation, pattern).is_none() {
+                    return positions;
+                }
+                for (position, candidate) in self.candidates[pattern].iter().enumerate() {
+                    let entity = [candidate.entity];
+                    let values = if is_same {
+                        candidate.shared[number].as_slice()
+                    } else {
+                        entity.as_slice()
+                    };
+                    for &value in values {
+                        positions.entry(value).or_default().push(position);
+                    }
+                }
+                positions
+            })
+            .collect()
+    }
+
+    /// Returns the pattern at the other end of a link relation, and `true` if `pattern` is
+    /// the pattern in `to`.
+    fn other_end(&self, relation: &Relation, pattern: usize) -> Option<(usize, bool)> {
+        let (Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. }) = relation
+        else {
+            return None;
+        };
+        let (from, to) = (self.position(from)?, self.position(to)?);
+        match pattern {
+            _ if pattern == to => Some((from, true)),
+            _ if pattern == from => Some((to, false)),
+            _ => None,
+        }
     }
 
     /// Selects the pattern with the fewest candidates first, followed by
@@ -640,7 +704,7 @@ impl<'a> Search<'a> {
         let Some(&pattern) = self.singles.get(depth) else {
             return self.complete(bound, found);
         };
-        for candidate in self.in_time(pattern, bound) {
+        for candidate in self.related(pattern, bound, &[]) {
             if !self.budget.take(1) {
                 return ControlFlow::Break(());
             }
@@ -716,7 +780,7 @@ impl<'a> Search<'a> {
             })
             .collect();
         let mut groups: BTreeMap<Vec<usize>, Vec<&Candidate>> = BTreeMap::new();
-        for candidate in self.in_time(pattern, bound) {
+        for candidate in self.related(pattern, bound, chosen) {
             if !self.budget.take(1) {
                 return Vec::new();
             }
@@ -754,7 +818,7 @@ impl<'a> Search<'a> {
         bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> Option<Timestamp> {
-        let is_present = self.in_time(pattern, bound).iter().any(|candidate| {
+        let is_present = self.related(pattern, bound, chosen).any(|candidate| {
             !self.budget.take(1) || self.belongs(pattern, candidate, bound, chosen)
         });
         let (first, last) = self.window(pattern, bound);
@@ -948,12 +1012,154 @@ impl<'a> Search<'a> {
         (Timestamp::from_millis(first), Timestamp::from_millis(last))
     }
 
-    fn in_time(&self, pattern: usize, bound: &Bound<'_>) -> &[Candidate] {
+    /// Returns the candidates that can satisfy the time limits and one of the relations to
+    /// the assigned events, sorted by time. The relation with the fewest values is used.
+    /// `chosen` contains the selected values of the relations.
+    ///
+    /// If the relation has several values, some candidates are returned without a selection
+    /// by value. Their number covers the time for the selection, and the total number never
+    /// exceeds the number of candidates within the time limits.
+    fn related<'s>(
+        &'s self,
+        pattern: usize,
+        bound: &Bound<'_>,
+        chosen: &[Option<usize>],
+    ) -> Related<'s> {
         let (first, last) = self.window(pattern, bound);
-        let candidates = &self.candidates[pattern];
+        let candidates = self.candidates[pattern].as_slice();
         let start = candidates.partition_point(|candidate| candidate.at < first);
         let end = candidates.partition_point(|candidate| candidate.at <= last);
-        candidates.get(start..end).unwrap_or_default()
+        let end = end.max(start);
+
+        let relations = self.rule.relations.iter().enumerate();
+        let selections = relations.filter_map(|(number, relation)| {
+            let positions = &self.positions[pattern][number];
+            if self.compares(number, pattern) {
+                let values = match chosen.get(number) {
+                    Some(&Some(value)) => vec![value],
+                    _ => self.agreed(number, bound)?,
+                };
+                return Some((Values::Shared(values), positions));
+            }
+            let (other, is_to) = self.other_end(relation, pattern)?;
+            let entities = if is_to { &self.reached } else { &self.reaching };
+            let entities = entities[number].get(&bound[other]?.entity);
+            Some((Values::Entities(entities), positions))
+        });
+        let selection = selections.min_by_key(|(values, positions)| {
+            let events = values.single().map(|value| {
+                let positions = positions.get(&value).map_or(&[][..], Vec::as_slice);
+                within(positions, start..end).len()
+            });
+            (values.len(), events)
+        });
+        let unselected = selection.as_ref().map_or(end - start, |(values, _)| {
+            values.len().saturating_sub(1).min(end - start)
+        });
+        Related {
+            candidates,
+            unselected: start..start + unselected,
+            selected: start + unselected..end,
+            selection,
+            lists: Vec::new(),
+            next: BinaryHeap::new(),
+        }
+    }
+}
+
+/// Returns the related entities in the opposite direction.
+fn inverse(entities: &Entities) -> Entities {
+    let mut inverse = Entities::new();
+    for (&from, reached) in entities {
+        for &to in reached {
+            inverse.entry(to).or_default().insert(from);
+        }
+    }
+    inverse
+}
+
+/// Returns the part of the sorted positions that is within the range.
+fn within(positions: &[usize], range: Range<usize>) -> &[usize] {
+    let start = positions.partition_point(|&position| position < range.start);
+    let end = positions.partition_point(|&position| position < range.end);
+    positions.get(start..end).unwrap_or_default()
+}
+
+/// The values of a relation that a candidate can have.
+enum Values<'s> {
+    Shared(Vec<usize>),
+    Entities(Option<&'s BTreeSet<usize>>),
+}
+
+impl Values<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Shared(values) => values.len(),
+            Self::Entities(entities) => entities.map_or(0, BTreeSet::len),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> {
+        let (shared, entities) = match self {
+            Self::Shared(values) => (Some(values), None),
+            Self::Entities(entities) => (None, *entities),
+        };
+        let entities = entities.into_iter().flatten();
+        shared.into_iter().flatten().chain(entities).copied()
+    }
+
+    fn single(&self) -> Option<usize> {
+        self.iter().next().filter(|_| self.len() == 1)
+    }
+}
+
+/// The iterator of [`Search::related`].
+struct Related<'s> {
+    candidates: &'s [Candidate],
+    /// The positions that are returned without a selection by value.
+    unselected: Range<usize>,
+    /// The positions from which the candidates are selected by value.
+    selected: Range<usize>,
+    /// The values and the positions for each value, until the lists are created.
+    selection: Option<(Values<'s>, &'s Positions)>,
+    /// The remaining positions for each value.
+    lists: Vec<&'s [usize]>,
+    /// The first position of each list, with the number of the list.
+    next: BinaryHeap<Reverse<(usize, usize)>>,
+}
+
+impl<'s> Iterator for Related<'s> {
+    type Item = &'s Candidate;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(position) = self.unselected.next() {
+            return self.candidates.get(position);
+        }
+        if let Some((values, positions)) = self.selection.take()
+            && !self.selected.is_empty()
+        {
+            for positions in values.iter().filter_map(|value| positions.get(&value)) {
+                let list = within(positions, self.selected.clone());
+                if let Some(&first) = list.first() {
+                    self.next.push(Reverse((first, self.lists.len())));
+                    self.lists.push(list);
+                }
+            }
+        }
+        let &Reverse((position, _)) = self.next.peek()?;
+        while let Some(mut first) = self.next.peek_mut()
+            && first.0.0 == position
+        {
+            let list = &mut self.lists[first.0.1];
+            *list = &list[1..];
+            match list.first() {
+                Some(&next) => first.0.0 = next,
+                None => {
+                    PeekMut::pop(first);
+                }
+            }
+        }
+        self.candidates.get(position)
     }
 }
 

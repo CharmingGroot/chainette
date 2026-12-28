@@ -530,3 +530,23 @@ rules:
     assert_eq!(functions.count(), 1, "the absence includes its function");
     assert!(explainer.explain("r", &["6", "7"]).unwrap().is_match());
 }
+
+#[test]
+fn an_explanation_finds_related_events_among_other_events() {
+    let rules = "
+rules:
+  - id: pair
+    events: [{ as: a, kind: a }, { as: b, kind: b }]
+    relate: [{ same: entity, of: [a, b] }]
+    time: [{ from: a, to: b, max: 9m }]
+    emit: { kind: pair, entity: a }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let events = ["a1 0 a x", "a2 1 a y", "b1 2 b x", "b2 3 b y"].map(event);
+    let as_of = Timestamp::from_millis(3_600_000);
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    assert!(explainer.explain("pair", &["a1", "b1"]).unwrap().is_match());
+    assert!(explainer.explain("pair", &["a2", "b2"]).unwrap().is_match());
+    assert!(!explainer.explain("pair", &["a1", "b2"]).unwrap().is_match());
+}
