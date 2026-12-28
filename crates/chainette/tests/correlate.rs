@@ -140,11 +140,76 @@ rules:
     };
     assert_eq!(at(&[0, 5, 10]), ["x@10: e0 e5 e10"]);
     assert!(at(&[0, 5, 11]).is_empty());
-    assert_eq!(at(&[0, 5, 10, 15, 20]), ["x@20: e0 e5 e10 e15 e20"]);
+    assert_eq!(at(&[0, 5, 10, 15, 20]), ["x@10: e0 e5 e10 e15 e20"]);
     assert_eq!(
         at(&[0, 1, 2, 30, 50, 51, 52]),
         ["x@2: e0 e1 e2", "x@52: e50 e51 e52"]
     );
+}
+
+#[test]
+fn further_events_do_not_change_the_time_of_a_created_event() {
+    let rules = "
+rules:
+  - id: jams
+    events: [{ as: j, kind: jam, count: { gte: 3, distinct: part }, span: 10m }]
+    relate: [{ same: entity, of: [j] }]
+    emit: { kind: defective, entity: j }
+  - id: heat
+    events: [{ as: d, kind: defective }, { as: h, kind: hot, count: { gte: 1 } }]
+    time: [{ from: d, to: h, max: 30m }]
+    cause: d
+";
+    let events = [
+        "j1 0 jam window part=a",
+        "j2 2 jam window part=b",
+        "j3 3 jam window part=b",
+        "j4 4 jam window part=c",
+        "h1 8 hot bed",
+        "j5 12 jam window part=a",
+        "j6 13 jam window part=b",
+    ];
+    for (last, ids) in [
+        (4, "j1 j2 j3 j4"),
+        (5, "j1 j2 j3 j4"),
+        (6, "j1 j2 j3 j4 j5"),
+        (7, "j1 j2 j3 j4 j5 j6"),
+    ] {
+        let report = run_in("{}", rules, &events[..last], 60);
+        assert_eq!(found(&report), [format!("window@4: {ids}")]);
+        let expected: &[&str] = if last == 4 {
+            &[""]
+        } else {
+            &["jams#1: h1", ""]
+        };
+        assert_eq!(incidents(&report), expected);
+    }
+}
+
+#[test]
+fn a_count_with_a_comparison_is_reached_after_the_comparison() {
+    let rules = "
+rules:
+  - id: high
+    events:
+      - as: x
+        kind: load
+        count: { gte: 2 }
+        span: 10m
+        value: { load: { peers: { group: pool, ratio: { gte: 3 }, count: { gte: 2 }, within: 2m } } }
+    relate: [{ same: entity, of: [x] }]
+    emit: { kind: overloaded, entity: x }
+";
+    let events = [
+        "x1 0 load a load=9",
+        "b1 0 load b load=1",
+        "c1 0 load c load=1",
+        "x2 1 load a load=9",
+        "x3 5 load a load=9",
+        "b2 5 load b load=1",
+        "c2 5 load c load=1",
+    ];
+    assert_eq!(found(&run_in(POOL, rules, &events, 60)), ["a@3: x1 x2 x3"]);
 }
 
 #[test]
@@ -168,7 +233,7 @@ rules:
         "e6 61 fail x",
         "e7 62 fail x",
     ];
-    assert_eq!(run(rules, &events), ["x@41: s e1 e2 e4 e5"]);
+    assert_eq!(run(rules, &events), ["x@2: s e1 e2 e4 e5"]);
 }
 
 #[test]
@@ -183,10 +248,7 @@ rules:
 ";
     let events = ["a 0 restart s", "b 5 restart s", "c 12 restart s"];
     assert_eq!(run(rules, &events[..2]), ["s@5: a b", "s@5: b a"]);
-    assert_eq!(
-        run(rules, &events),
-        ["s@5: a b", "s@12: b a c", "s@12: c b"]
-    );
+    assert_eq!(run(rules, &events), ["s@5: a b", "s@5: b a c", "s@12: c b"]);
 
     let undecided = "
 rules:
@@ -482,7 +544,7 @@ rules:
         "e4 4 fail z account=robot",
         "e5 5 fail z account=robot",
     ];
-    let (ann, robot) = ("x@2: e1 e2", "z@5: e3 e4 e5");
+    let (ann, robot) = ("x@2: e1 e2", "z@4: e3 e4 e5");
     let run = |ignore: &str| run_in("{}", &rules(ignore), &events, 60);
     assert_eq!(found(&run("")), [ann, robot]);
 
@@ -955,7 +1017,7 @@ fn a_sum_is_reached_within_the_span() {
     ];
     assert_eq!(run(REFUNDS, &events), ["s@5: r1 r2"]);
     let lower = REFUNDS.replace("gte: 10", "gte: 9");
-    let expected = ["s@0: r4", "s@6: r1 r2 r3", "s@6: r5"];
+    let expected = ["s@0: r4", "s@5: r1 r2 r3", "s@6: r5"];
     let mut found = run(&lower, &events);
     found.sort();
     assert_eq!(found, expected);
@@ -1020,29 +1082,36 @@ fn sums_agree_with_a_direct_calculation() {
             .map(|_| (random(20), random(9) - 2, random(3)))
             .collect();
         events.sort_unstable();
-        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut runs: Vec<(usize, usize, i64)> = Vec::new();
         for (start, &(first, ..)) in events.iter().enumerate() {
             let end = events.partition_point(|&(at, ..)| at <= first + 5);
-            let mut numbers: Vec<(i64, i64)> = Vec::new();
-            for (i, &(_, amount, source)) in events[..end].iter().enumerate().skip(start) {
-                let record = if source == 0 { -1 } else { i as i64 };
-                if !numbers.contains(&(record, amount)) {
-                    numbers.push((record, amount));
+            let is_reached_at = |time: i64| {
+                let mut numbers: Vec<(i64, i64)> = Vec::new();
+                for (i, &(at, amount, source)) in events[..end].iter().enumerate().skip(start) {
+                    let record = if source == 0 { -1 } else { i as i64 };
+                    if at <= time && !numbers.contains(&(record, amount)) {
+                        numbers.push((record, amount));
+                    }
                 }
-            }
-            if numbers.iter().map(|(_, amount)| amount).sum::<i64>() < 10 {
+                numbers.iter().map(|(_, amount)| amount).sum::<i64>() >= 10
+            };
+            if !is_reached_at(first + 5) {
                 continue;
             }
+            let reached = (first..=first + 5)
+                .rev()
+                .take_while(|&time| is_reached_at(time))
+                .last();
             match runs.last_mut() {
                 Some(last) if start < last.1 => last.1 = end,
-                _ => runs.push((start, end)),
+                _ => runs.push((start, end, reached.expect("the end of the span"))),
             }
         }
         let expected: Vec<String> = runs
             .iter()
-            .map(|&(start, end)| {
+            .map(|&(start, end, reached)| {
                 let ids: Vec<String> = (start..end).map(|i| format!("r{i}")).collect();
-                format!("s@{}: {}", events[end - 1].0, ids.join(" "))
+                format!("s@{reached}: {}", ids.join(" "))
             })
             .collect();
         reached += expected.len();

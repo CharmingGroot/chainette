@@ -14,6 +14,6 @@ created:
     from: { peak: [k2], batch: [] }
     used: true
   - rule: repeated-restarts
-    event: { kind: restart_loop, entity: web-3, at: 2026-01-05T10:20:00Z }
+    event: { kind: restart_loop, entity: web-3, at: 2026-01-05T10:10:00Z }
     from: { r: [x1, x2, x3, x4, x5] }
 unexplained: [k1, s3, s4, x7, x6]

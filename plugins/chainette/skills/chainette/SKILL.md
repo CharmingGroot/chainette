@@ -149,9 +149,9 @@ limits, and which events remain unexplained.
   numbers only.
 - **Values of created events.** A created event contains only the values listed in
   `keep`. A later rule cannot use other values.
-- **Time of created events.** A created event has the time of its latest event. If
-  repeated events continue after the effect, the effect precedes the created event and
-  requires a negative `min`.
+- **Time of created events.** A created event has the time at which all conditions were
+  satisfied. For `count: { gte: 3 }`, this is the time of the third event. An effect that
+  occurs before this time requires a negative `min`.
 - **Conditions without a key**, such as comparing the values of two events, require a
   Rust function, which the command does not support. Compute the condition before the
   events are passed to chainette, or tell the user about the limitation.
