@@ -36,6 +36,9 @@ group.
   emit: { kind: shipment_overdue, entity: p }
 ```
 
+`first_match` contains an ordered list of rules, of which only the first match has a
+result for an event.
+
 The rule format has no expression language. Conditions that the components do not
 support are implemented as Rust functions and registered by the application.
 

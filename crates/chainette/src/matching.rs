@@ -104,6 +104,16 @@ pub(crate) fn first_match(
     given: &Given<'_>,
     wanted: &[(usize, &str)],
 ) -> Option<Match> {
+    first_match_where(rule, given, wanted, |_| true)
+}
+
+/// Returns the first result of [`first_match`] for which `accepts` returns `true`.
+pub(crate) fn first_match_where(
+    rule: &Rule,
+    given: &Given<'_>,
+    wanted: &[(usize, &str)],
+    accepts: impl Fn(&Match) -> bool,
+) -> Option<Match> {
     let Given {
         events,
         real,
@@ -126,7 +136,7 @@ pub(crate) fn first_match(
             let pattern = search.position(name);
             pattern.is_some_and(|pattern| one.events[pattern].contains(&event))
         });
-        if is_wanted {
+        if is_wanted && accepts(&one) {
             first = Some(one);
             return ControlFlow::Break(());
         }

@@ -76,7 +76,8 @@ minutes after a disk peak, at entities that use the entity with the disk peak.
 With `cause: peak` instead of `emit`, the rule defines the disk peak as the cause
 of the slow responses.
 
-An event can match any number of rules.
+An event can match any number of rules. If only one of several rules must have a result
+for an event, the rules are listed in [`first_match`](#first_match).
 
 | Key | Required | Description |
 |---|---|---|
@@ -471,7 +472,47 @@ rules:
 - A `count` of events with `at` is reached in the order in which the events were created.
 
 A rule is applied after the rules that create its events. The order in the file
-has no effect. Circular dependencies between rules are reported as errors.
+has no effect, except in [`first_match`](#first_match). Circular dependencies between rules
+are reported as errors.
+
+## first_match
+
+`first_match` is an item of `rules` that contains an ordered list of rules. For each base
+event, only the first matching rule of the list has a result. The base event is the event of
+the entry in `entity`.
+
+```yaml
+rules:
+  - first_match:
+      - id: short-job
+        events: [{ as: job, kind: job_done, value: { minutes: { lt: 10 } } }]
+        emit: { kind: short_job, entity: job }
+
+      - id: medium-job
+        events: [{ as: job, kind: job_done, value: { minutes: { lt: 60 } } }]
+        emit: { kind: medium_job, entity: job }
+
+      - id: other-job
+        events: [{ as: job, kind: job_done }]
+        emit: { kind: long_job, entity: job }
+```
+
+A job of 5 minutes satisfies the conditions of all three rules, and only `short-job` has a
+result. The last rule has no further conditions and applies to all remaining jobs.
+
+- Each rule requires `emit`. The entry in `entity` must not have a `count`.
+- If the first matching rule has several matches with the same base event, all of these
+  matches have a result.
+- A rule has a result as soon as none of the previous rules can match the base event any
+  more. If a previous rule accepts an error within 10 minutes after the job, the following
+  rules are [pending](#pending-rules) for 10 minutes. A previous rule is not considered if its
+  entry in `entity` excludes the base event by kind, tag or a numeric limit.
+- Without `at`, the time of the created event includes this waiting time.
+- If a previous rule is [skipped](#skipped-rules), the following rules are skipped as well.
+- A rule cannot use the events of a following rule of the same list. This is reported as a
+  circular dependency.
+- The rules of a list are in one file. A list cannot contain another list. A file can contain
+  several lists and other rules.
 
 ## context
 
@@ -684,7 +725,9 @@ path from an origin.
 A rule is pending if it would match without further events, but a later event can
 still prevent or change the match. This applies to a rule with `count: 0` before the end of
 its time limit, and to a rule with `peers` before the end of `within`. If the absent or
-compared event is created with `at`, the rule is pending for longer. Each entry
+compared event is created with `at`, the rule is pending for longer. A rule in
+[`first_match`](#first_match) is pending until the previous rules are decided. Several rules
+of one list can be pending for the same event, but only one of them has a result. Each entry
 contains the rule, the events found so far and the time at which the match is
 decided.
 
@@ -702,7 +745,8 @@ The limit is 1,000,000 comparisons for each rule and can be changed with
 
 - A rule above the limit has no result. Partial results are not reported.
 - A rule that uses the events of a skipped rule is skipped as well. Otherwise, a rule
-  with `count: 0` would treat the missing events as absent.
+  with `count: 0` would treat the missing events as absent. The same applies to the
+  following rules in [`first_match`](#first_match).
 - All other rules have the same results as in a rule set without the skipped rules.
   Events that only a skipped rule explains are listed as unexplained.
 

@@ -16,6 +16,12 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `first_match` in rule files and `RuleSetBuilder::first_match` define an ordered
+  list of rules. For each event, only the first matching rule has a result. `explain` names the
+  previous rule with a result (#53)
+
 ### Changed
 
 - `chainette`: a rule compares only events with the same value or with related entities, if

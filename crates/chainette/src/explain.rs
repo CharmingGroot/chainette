@@ -3,13 +3,13 @@ use std::error::Error;
 use std::fmt;
 
 use crate::budget::Budget;
-use crate::correlate::Applied;
+use crate::correlate::{Applied, Previous, decision, first_result};
 use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::rules::{Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
-    Correlator, Count, Errors, Event, EventError, Field, Pattern, Quantity, Relation, Rule,
-    Skipped, TimeLimit, Timestamp,
+    Correlator, Count, Errors, Event, EventError, Field, Outcome, Pattern, Quantity, Relation,
+    Rule, Skipped, TimeLimit, Timestamp,
 };
 
 impl Correlator {
@@ -128,6 +128,7 @@ impl Explainer<'_> {
             selections: rule.patterns.iter().map(|of| self.selection(of)).collect(),
             events: self.applied.events.iter().chain(&assumed).collect(),
             budget: Budget::unlimited(),
+            previous: self.correlator.previous(rule, &self.applied.delays),
         };
         Ok(case.explanation(&wanted))
     }
@@ -181,6 +182,8 @@ enum Step<'a> {
     Count(&'a Pattern, &'a Count),
     Sum(&'a Pattern, &'a Count, &'a Sum),
     Absent(&'a Pattern),
+    /// The previous rules of the group have no result for the event of the pattern.
+    First(&'a str),
     NotExplained,
 }
 
@@ -194,6 +197,7 @@ struct Case<'a> {
     /// All events, followed by the assumed causes.
     events: Vec<&'a Event>,
     budget: Budget,
+    previous: Vec<Previous<'a>>,
 }
 
 type Assigned<'a> = Vec<(usize, &'a str)>;
@@ -307,6 +311,11 @@ impl<'a> Case<'a> {
             steps.extend(sums.map(|sum| Step::Sum(pattern, count, sum)));
         }
         steps.extend(absent.into_iter().map(Step::Absent));
+        if let Outcome::Emit { entity, .. } = &self.rule.outcome
+            && !self.previous.is_empty()
+        {
+            steps.push(Step::First(entity));
+        }
         if self.silent.is_some() {
             steps.push(Step::NotExplained);
         }
@@ -402,6 +411,17 @@ impl<'a> Case<'a> {
                 });
                 is_found.then_some(None)
             }
+            Step::First(base) => {
+                let given = self.given(self.explainer.as_of);
+                let is_first = |found: &Match| {
+                    self.base(base, found).is_some_and(|base| {
+                        decision(&self.previous, self.events[base]) <= self.explainer.as_of
+                            && self.first_result(base).is_none()
+                    })
+                };
+                let found = matching::first_match_where(self.rule, &given, assigned, is_first)?;
+                Some(Some((found, self.rule.clone())))
+            }
             _ => {
                 let rule = self.partial(steps);
                 let found =
@@ -409,6 +429,18 @@ impl<'a> Case<'a> {
                 Some(Some((found, rule)))
             }
         }
+    }
+
+    /// Returns the event of the pattern `name` in the match.
+    fn base(&self, name: &str, found: &Match) -> Option<usize> {
+        let mut patterns = self.rule.patterns.iter().zip(&found.events);
+        let (_, of) = patterns.find(|(pattern, _)| pattern.name == name)?;
+        of.first().copied()
+    }
+
+    /// Returns the previous rule with a result for the event, and the created event.
+    fn first_result(&self, base: usize) -> Option<(&'a str, usize)> {
+        first_result(&self.previous, &self.explainer.applied.results, base)
     }
 
     fn topology(&self) -> &'a crate::Topology {
@@ -544,6 +576,9 @@ impl<'a> Case<'a> {
                 "no event matches `{}` with its relations and time limits",
                 pattern.name
             ),
+            Step::First(name) => {
+                format!("no previous rule of `first_match` has a result for the event of `{name}`")
+            }
             Step::NotExplained => "one cause without an event explains all given events".to_owned(),
         }
     }
@@ -592,7 +627,11 @@ impl<'a> Case<'a> {
                 let total = matching::sums(&events, &sum.value, None, f64::MIN);
                 total.first().map(|&total| rounded(total))
             }
-            Step::Selected | Step::Separate | Step::Absent(_) | Step::NotExplained => None,
+            Step::Selected
+            | Step::Separate
+            | Step::Absent(_)
+            | Step::First(_)
+            | Step::NotExplained => None,
         }
     }
 
@@ -660,6 +699,7 @@ impl<'a> Case<'a> {
                     |sum| format!("at most {}", rounded(sum)),
                 ),
             Step::Absent(pattern) => self.present(pattern, steps, assigned),
+            Step::First(name) => self.preceded(name, assigned),
             Step::NotExplained => {
                 let (_, entity) = self.silent.unwrap_or((&self.rule.patterns[0], ""));
                 let causes = self.explaining(entity, assigned);
@@ -931,6 +971,25 @@ impl<'a> Case<'a> {
         "an event occurred".to_owned()
     }
 
+    /// Describes the result of a previous rule for the event of the pattern `name`.
+    fn preceded(&self, name: &str, assigned: &[(usize, &str)]) -> String {
+        let given = self.given(self.explainer.as_of);
+        let found = matching::first_match(self.rule, &given, assigned);
+        let Some(base) = found.and_then(|found| self.base(name, &found)) else {
+            return "a previous rule has a result".to_owned();
+        };
+        match self.first_result(base) {
+            Some((rule, created)) => {
+                format!("rule `{rule}` has the result {}", self.events[created].id())
+            }
+            None => format!(
+                "the previous rules are decided at {}, after the end of the events at {}",
+                decision(&self.previous, self.events[base]),
+                self.explainer.as_of
+            ),
+        }
+    }
+
     /// Returns the ids of the events of the entity that explain a given event.
     fn explaining(&self, entity: &str, assigned: &[(usize, &str)]) -> Vec<&str> {
         let events = &self.explainer.applied.events;
@@ -1179,7 +1238,7 @@ impl Error for ExplainError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Outcome, RuleSet, TimeSpan, Topology};
+    use crate::{RuleSet, TimeSpan, Topology};
 
     fn minutes(minutes: i64) -> TimeSpan {
         TimeSpan::from_mins(minutes)

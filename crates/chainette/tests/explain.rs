@@ -550,3 +550,43 @@ rules:
     assert!(explainer.explain("pair", &["a2", "b2"]).unwrap().is_match());
     assert!(!explainer.explain("pair", &["a1", "b2"]).unwrap().is_match());
 }
+
+#[test]
+fn an_explanation_names_the_previous_rule_with_a_result() {
+    let rules = "
+rules:
+  - first_match:
+      - id: failed
+        events: [{ as: j, kind: job }, { as: e, kind: error }]
+        relate: [{ same: entity, of: [j, e] }]
+        time: [{ from: j, to: e, max: 10m }]
+        emit: { kind: failed_job, entity: j }
+      - id: other
+        events: [{ as: j, kind: job }]
+        emit: { kind: completed_job, entity: j }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let events = ["a 0 job x", "e 4 error x", "b 1 job y"].map(event);
+    let explain = |minutes: i64, job: &str| {
+        let as_of = Timestamp::from_millis(minutes * 60_000);
+        let explainer = correlator.explainer(events.clone(), as_of).unwrap();
+        let explanation = explainer.explain("other", &[job]).unwrap();
+        let failed = explanation.failed()?;
+        assert_eq!(
+            failed.requirement(),
+            "no previous rule of `first_match` has a result for the event of `j`"
+        );
+        Some(failed.found().unwrap().to_owned())
+    };
+    assert_eq!(
+        explain(10, "a").unwrap(),
+        "rule `failed` has the result failed#a+e"
+    );
+    assert_eq!(
+        explain(10, "b").unwrap(),
+        "the previous rules are decided at 1970-01-01T00:11:00Z, after the end of the events at \
+         1970-01-01T00:10:00Z"
+    );
+    assert_eq!(explain(11, "b"), None);
+}

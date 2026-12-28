@@ -6,8 +6,11 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::{Errors, Field, Functions, RuleError, RuleProblem, RuleSet, Topology, TopologyError};
-use format::{RulesFile, TopologyFile};
+use crate::{
+    Errors, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder, Topology,
+    TopologyError,
+};
+use format::{RuleItem, RulesFile, TopologyFile};
 
 impl RuleSet {
     /// Reads and validates rules in YAML format. The [reference] describes the
@@ -227,21 +230,42 @@ fn read_rules(
             rules = entry.value.add_to(rules);
         }
         let mut ids = Vec::new();
-        for entry in file.rules {
-            let at = Position {
-                file: index,
-                line: entry.referenced.line(),
-            };
-            let id = entry.value.id.clone();
-            match entry.value.into_rule() {
+        let mut entries = Vec::new();
+        let mut groups: Vec<Vec<Rule>> = Vec::new();
+        for item in file.rules {
+            let line = item.referenced.line();
+            match item.value {
+                RuleItem::Rule(entry) => entries.push((line, *entry, None)),
+                RuleItem::FirstMatch(group) => {
+                    let of_group = group.into_iter();
+                    entries.extend(
+                        of_group.map(|entry| {
+                            (entry.referenced.line(), entry.value, Some(groups.len()))
+                        }),
+                    );
+                    groups.push(Vec::new());
+                }
+            }
+        }
+        for (line, entry, group) in entries {
+            let at = Position { file: index, line };
+            let id = entry.id.clone();
+            match entry.into_rule() {
                 Ok(rule) => {
                     let alone = RuleSet::builder().functions(functions.clone());
-                    if let Err(errors) = alone.rule(rule.clone()).build() {
+                    let alone = match group {
+                        Some(_) => alone.first_match([rule.clone()]),
+                        None => alone.rule(rule.clone()),
+                    };
+                    if let Err(errors) = alone.build() {
                         for error in errors {
                             found.add(Some(at), FileProblem::Rule(error));
                         }
                     }
-                    rules = rules.rule(rule);
+                    match group {
+                        Some(group) => groups[group].push(rule),
+                        None => rules = rules.rule(rule),
+                    }
                 }
                 Err(problems) => {
                     for problem in problems {
@@ -265,6 +289,7 @@ fn read_rules(
             }
             ids.push(id);
         }
+        rules = groups.into_iter().fold(rules, RuleSetBuilder::first_match);
         files.push(RuleFile {
             path: found.path(index).unwrap_or_default().to_owned(),
             name: file.meta.name,

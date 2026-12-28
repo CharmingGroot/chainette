@@ -5,10 +5,11 @@ use crate::causes::{Graph, Group};
 use crate::delay::Delays;
 use crate::ids::{self, Ids};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
+use crate::select::contains_alone;
 use crate::{
-    Cause, Errors, Event, EventError, Finding, IgnoredValue, Incident, Link, Outcome, Pending,
-    Quantity, Report, Rule, RuleError, RuleSet, SkipReason, Skipped, Timestamp, Topology, Value,
-    Warning, warnings,
+    Cause, Errors, Event, EventError, Finding, IgnoredValue, Incident, Link, Outcome, Pattern,
+    Pending, Quantity, Report, Rule, RuleError, RuleSet, SkipReason, Skipped, TimeSpan, Timestamp,
+    Topology, Value, Warning, warnings,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -67,6 +68,7 @@ pub(crate) struct Applied {
     silent: BTreeSet<(SilentMatch, usize)>,
     ids: Ids,
     pub(crate) delays: Delays,
+    pub(crate) results: Results,
 }
 
 impl Correlator {
@@ -200,8 +202,10 @@ impl Correlator {
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
         let mut delays = Delays::default();
+        let mut results = Results::new();
         for (position, rule) in self.rules.rules().iter().enumerate() {
             let sources_skipped = self.skipped_sources(rule, &skipped);
+            let previous = self.previous(rule, &delays);
             let budget = Budget::new(self.max_comparisons);
             let settings = Settings {
                 ignored: &ignored,
@@ -245,12 +249,15 @@ impl Correlator {
                 continue;
             };
             let applied_to = events.len();
-            let mut seen = BTreeSet::new();
-            let mut is_new = |place: usize, all: &[usize], of: &[Vec<usize>], events: &[Event]| {
+            let key = |place: usize, all: &[usize], of: &[Vec<usize>], events: &[Event]| {
                 let entity = events[place].entity().to_owned();
-                seen.insert((entity, single_events(rule, of), all.to_vec()))
+                (entity, single_events(rule, of), all.to_vec())
             };
-            delays.add_rule(rule);
+            let mut seen = BTreeMap::new();
+            let mut of_rule: BTreeMap<usize, usize> = BTreeMap::new();
+            let longest = previous.iter().map(|previous| previous.longest).max();
+            delays.add_rule(rule, longest.unwrap_or(TimeSpan::ZERO));
+            let mut undecided: Vec<Match> = undecided.into_iter().collect();
             for Match {
                 at: decided_at,
                 events: of,
@@ -259,7 +266,22 @@ impl Correlator {
                 let Some((place, all)) = placed(rule, entity, &of, &events) else {
                     continue;
                 };
-                if !is_new(place, &all, &of, &events) {
+                let previous_end = decision(&previous, &events[place]);
+                let decided_at = decided_at.max(previous_end);
+                if previous_end > as_of {
+                    undecided.push(Match {
+                        at: decided_at,
+                        events: of,
+                    });
+                    continue;
+                }
+                if first_result(&previous, &results, place).is_some() {
+                    continue;
+                }
+                let next = events.len();
+                let created_event = *seen.entry(key(place, &all, &of, &events)).or_insert(next);
+                of_rule.entry(place).or_insert(created_event);
+                if created_event != next {
                     continue;
                 }
                 for used in all.iter().filter_map(|event| event.checked_sub(given)) {
@@ -289,10 +311,16 @@ impl Correlator {
                 sources.push(all.into_iter().collect());
                 events.push(event);
             }
-            for found in &undecided {
-                let placed = placed(rule, entity, &found.events, &events);
-                if placed.is_some_and(|(place, all)| is_new(place, &all, &found.events, &events)) {
-                    pending.push(waiting(rule, found, &events));
+            results.insert(rule.id.clone(), of_rule);
+            for mut found in undecided {
+                let Some((place, all)) = placed(rule, entity, &found.events, &events) else {
+                    continue;
+                };
+                let key = key(place, &all, &found.events, &events);
+                if first_result(&previous, &results, place).is_none() && !seen.contains_key(&key) {
+                    seen.insert(key, events.len());
+                    found.at = found.at.max(decision(&previous, &events[place]));
+                    pending.push(waiting(rule, &found, &events));
                 }
             }
             let (events, created) = events.split_at(applied_to);
@@ -315,15 +343,36 @@ impl Correlator {
             silent,
             ids,
             delays,
+            results,
         })
     }
 
-    /// Returns the ids of the skipped rules that create events for the rule.
+    /// Returns the previous rules of the group that contains the rule. The delays of the
+    /// rules that create their events must be known.
+    pub(crate) fn previous(&self, rule: &Rule, delays: &Delays) -> Vec<Previous<'_>> {
+        let previous = self.rules.previous(rule);
+        previous
+            .filter_map(|rule| {
+                let Outcome::Emit { entity, .. } = &rule.outcome else {
+                    return None;
+                };
+                Some(Previous {
+                    rule: &rule.id,
+                    base: rule.pattern(entity)?,
+                    longest: delays.longest(rule, entity),
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the ids of the skipped rules that create events for the rule or precede it
+    /// in a group.
     fn skipped_sources(&self, rule: &Rule, skipped: &[Skipped]) -> Vec<String> {
         let is_skipped = |other: &&Rule| skipped.iter().any(|one| one.rule == other.id);
+        let is_previous = |other: &Rule| self.rules.previous(rule).any(|one| one.id == other.id);
         let sources = self.rules.rules().iter().filter(is_skipped);
         sources
-            .filter(|other| other.creates_for(rule))
+            .filter(|other| other.creates_for(rule) || is_previous(other))
             .map(|other| other.id.clone())
             .collect()
     }
@@ -449,6 +498,41 @@ impl Correlator {
         }
         (ignored, reported)
     }
+}
+
+/// A previous rule in an ordered group of rules.
+pub(crate) struct Previous<'a> {
+    rule: &'a str,
+    /// The pattern of the base event.
+    base: &'a Pattern,
+    /// The longest time from the base event to the decision whether the rule matches.
+    longest: TimeSpan,
+}
+
+/// The first created event for each rule and base event.
+pub(crate) type Results = BTreeMap<String, BTreeMap<usize, usize>>;
+
+/// Returns the time since which none of the previous rules can have a further match with the
+/// base event. The time does not depend on other events. Without such a rule, the result is
+/// the earliest possible time.
+pub(crate) fn decision(previous: &[Previous<'_>], base: &Event) -> Timestamp {
+    let previous = previous.iter();
+    let ends = previous
+        .filter(|previous| contains_alone(previous.base, base))
+        .map(|previous| base.at() + previous.longest);
+    ends.max().unwrap_or(Timestamp::from_millis(i64::MIN))
+}
+
+/// Returns the rule that already has a result for the base event, and the created event.
+pub(crate) fn first_result<'a>(
+    previous: &[Previous<'a>],
+    results: &Results,
+    base: usize,
+) -> Option<(&'a str, usize)> {
+    previous.iter().find_map(|previous| {
+        let created = results.get(previous.rule)?.get(&base)?;
+        Some((previous.rule, *created))
+    })
 }
 
 /// Returns the cause and the effect of each link of a match.
