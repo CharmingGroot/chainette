@@ -1,0 +1,191 @@
+use std::collections::BTreeSet;
+
+use crate::select::{contains_alone, has_kind_and_tag};
+use crate::{
+    Event, Field, Outcome, Pattern, Quantity, Relation, Rule, Topology, Value, Warning, WarningKind,
+};
+
+/// Returns the warnings for a rule. `events` are the events that the rule was applied to,
+/// and `created` are the events that it created.
+pub(crate) fn warnings(
+    rule: &Rule,
+    events: &[Event],
+    created: &[Event],
+    topology: &Topology,
+) -> Vec<Warning> {
+    let mut found = Vec::new();
+    for pattern in &rule.patterns {
+        let selected: Vec<&Event> = events
+            .iter()
+            .filter(|event| has_kind_and_tag(pattern, event))
+            .collect();
+        let mut add = |warning: Option<(WarningKind, Affected<'_>)>| {
+            if let Some((kind, of)) = warning {
+                let warning = of.warning(rule, Some(pattern), kind);
+                if !found.contains(&warning) {
+                    found.push(warning);
+                }
+            }
+        };
+        for limit in &pattern.limits {
+            add(text_value(&selected, &limit.value));
+            add(missing(&selected, &Field::value(&limit.value), topology));
+        }
+        let selected: Vec<&Event> = selected
+            .into_iter()
+            .filter(|event| contains_alone(pattern, event))
+            .collect();
+        if requires_link(rule, pattern) {
+            add(unknown_entity(&selected, topology));
+        }
+        if let Quantity::Many(count) = &pattern.quantity {
+            for sum in &count.sums {
+                add(text_value(&selected, &sum.value));
+                add(missing(&selected, &Field::value(&sum.value), topology));
+            }
+        }
+        for limit in &pattern.limits {
+            if let Some(peers) = &limit.peers {
+                add(missing(&selected, &Field::group(&peers.group), topology));
+            }
+        }
+        for field in fields(rule, pattern) {
+            add(missing(&selected, field, topology));
+        }
+    }
+    for relation in &rule.relations {
+        if let Relation::Same { field, of } | Relation::Different { field, of } = relation
+            && let Field::Value(name) = field
+            && let Some((kind, of)) = mixed_types(rule, of, events, name)
+        {
+            found.push(of.warning(rule, None, kind));
+        }
+    }
+    if let Outcome::Emit { keep, .. } = &rule.outcome {
+        let created: Vec<&Event> = created.iter().collect();
+        let missing = keep
+            .iter()
+            .filter_map(|name| missing(&created, &Field::value(name), topology));
+        found.extend(missing.map(|(kind, of)| of.warning(rule, None, kind)));
+    }
+    found
+}
+
+/// The events that a warning refers to.
+struct Affected<'a> {
+    first: &'a Event,
+    number: usize,
+}
+
+impl<'a> Affected<'a> {
+    /// Returns `None` if there are no events.
+    fn of(events: impl Iterator<Item = &'a Event> + Clone) -> Option<Self> {
+        let first = events
+            .clone()
+            .min_by_key(|event| (event.at(), event.id()))?;
+        Some(Self {
+            first,
+            number: events.count(),
+        })
+    }
+
+    fn warning(self, rule: &Rule, pattern: Option<&Pattern>, kind: WarningKind) -> Warning {
+        Warning {
+            rule: rule.id.clone(),
+            version: rule.version,
+            pattern: pattern.map(|pattern| pattern.name.clone()),
+            kind,
+            events: self.number,
+            first_event: self.first.id().to_owned(),
+        }
+    }
+}
+
+type Found<'a> = Option<(WarningKind, Affected<'a>)>;
+
+fn unknown_entity<'a>(events: &[&'a Event], topology: &Topology) -> Found<'a> {
+    let is_unknown = |event: &&Event| topology.index(event.entity()).is_none();
+    let of = Affected::of(events.iter().copied().filter(is_unknown))?;
+    let entity = of.first.entity().to_owned();
+    Some((WarningKind::UnknownEntity(entity), of))
+}
+
+fn text_value<'a>(events: &[&'a Event], name: &str) -> Found<'a> {
+    let is_text = |event: &&Event| matches!(event.value(name), Some(Value::Text(_)));
+    let of = Affected::of(events.iter().copied().filter(is_text))?;
+    Some((WarningKind::TextValue(name.to_owned()), of))
+}
+
+/// Returns a warning if none of the events has a value for the field. An entity without a
+/// group is only reported in this case, because not every entity belongs to a group.
+fn missing<'a>(events: &[&'a Event], field: &Field, topology: &Topology) -> Found<'a> {
+    let has_field = |event: &Event| match field {
+        Field::Entity | Field::Kind => true,
+        Field::Tag => !event.tags().is_empty(),
+        Field::Group(kind) => topology.groups_of(event.entity(), kind).next().is_some(),
+        Field::Value(name) => event.value(name).is_some(),
+    };
+    if events.iter().any(|event| has_field(event)) {
+        return None;
+    }
+    let of = Affected::of(events.iter().copied())?;
+    Some((WarningKind::MissingField(field.clone()), of))
+}
+
+/// Returns a warning if a relation compares a number with a text of the same form, such
+/// as `7` and `"7"`.
+fn mixed_types<'a>(rule: &Rule, of: &[String], events: &'a [Event], name: &str) -> Found<'a> {
+    let patterns: Vec<&Pattern> = of.iter().filter_map(|name| rule.pattern(name)).collect();
+    let is_selected = |event: &&Event| {
+        let mut patterns = patterns.iter();
+        patterns.any(|pattern| contains_alone(pattern, event))
+    };
+    let mut texts = BTreeSet::new();
+    let mut numbers = Vec::new();
+    for event in events.iter().filter(is_selected) {
+        match event.value(name) {
+            Some(Value::Text(text)) => {
+                texts.insert(text.as_str());
+            }
+            Some(number) => numbers.push((event, number)),
+            None => {}
+        }
+    }
+    if texts.is_empty() {
+        return None;
+    }
+    let numbers = numbers.into_iter();
+    let mixed: Vec<&Event> = numbers
+        .filter(|(_, number)| texts.contains(number.to_string().as_str()))
+        .map(|(event, _)| event)
+        .collect();
+    let of = Affected::of(mixed.into_iter())?;
+    let value = of.first.value(name)?.to_string();
+    let name = name.to_owned();
+    Some((WarningKind::MixedTypes { name, value }, of))
+}
+
+/// Returns `true` if a condition of the pattern refers to the links of its entity.
+fn requires_link(rule: &Rule, pattern: &Pattern) -> bool {
+    rule.relations.iter().any(|relation| match relation {
+        Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
+            [from, to].contains(&&pattern.name)
+        }
+        _ => false,
+    })
+}
+
+/// Returns the fields that the pattern is compared or counted by.
+fn fields<'a>(rule: &'a Rule, pattern: &'a Pattern) -> impl Iterator<Item = &'a Field> {
+    let compared = rule.relations.iter().filter_map(|relation| match relation {
+        Relation::Same { field, of } | Relation::Different { field, of } => {
+            of.contains(&pattern.name).then_some(field)
+        }
+        _ => None,
+    });
+    let distinct = match &pattern.quantity {
+        Quantity::Many(count) => count.distinct.as_ref(),
+        _ => None,
+    };
+    compared.chain(distinct)
+}

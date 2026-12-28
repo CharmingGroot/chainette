@@ -122,6 +122,7 @@ A module depends only on modules in the rows above.
 | `json` | serialization of the report (feature `serde`) |
 | `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |
+| `warnings` | conditions that events cannot satisfy because of their data |
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
 | `ids` | ids of created events and causes without an event |

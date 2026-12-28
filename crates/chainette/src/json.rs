@@ -4,7 +4,7 @@ use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
     Cause, Event, EventError, Finding, IgnoredValue, Impact, Incident, Link, Pending, Report,
-    SkipReason, Skipped, Value,
+    SkipReason, Skipped, Value, Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -33,6 +33,7 @@ object!(Report, |report| {
     ignored: report.ignored,
     skipped: report.skipped,
     invalid_events: report.invalid_events,
+    warnings: report.warnings,
 });
 
 object!(Incident, |incident| {
@@ -95,6 +96,21 @@ object!(Skipped, |skipped| {
 object!(EventError, |error| {
     id: error.id(),
     error: Text(error),
+});
+
+object!(Warning, |warning| {
+    rule: warning.rule,
+    version: warning.version,
+    entry: warning.pattern,
+    kind: match warning.kind {
+        WarningKind::UnknownEntity(_) => "unknown_entity",
+        WarningKind::TextValue(_) => "text_value",
+        WarningKind::MissingField(_) => "missing_field",
+        WarningKind::MixedTypes { .. } => "mixed_types",
+    },
+    events: warning.events,
+    first_event: warning.first_event,
+    warning: Text(warning),
 });
 
 /// The impact of a failure of an entity.

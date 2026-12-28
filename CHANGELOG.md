@@ -28,6 +28,10 @@ chainette is at version 0.x.
 - `chainette`: `Correlator::skip_invalid_events` excludes invalid events in place of an error
   for the complete input. `Report::invalid_events` and `Explainer::invalid_events` list the
   errors, and the JSON form has the key `invalid_events` (#28)
+- `chainette`: `Report::warnings` lists conditions that events cannot satisfy because of
+  their data or their entity: an entity that the topology does not contain, a text instead of
+  a number, a value, tag or group that no event has, and the same value as a number and as a
+  text. `chainette run` prints the warnings, and the JSON form has the key `warnings` (#49)
 - `chainette-cli`: the option `--skip-invalid` of `run` and `explain` (#28)
 - `chainette-cli`: the event file can start with a byte order mark (#28)
 
