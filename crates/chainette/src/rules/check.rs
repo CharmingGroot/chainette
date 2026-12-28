@@ -56,6 +56,20 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
     errors(rule, found)
 }
 
+/// Returns the errors of a rule that is part of a group.
+pub(super) fn group(rule: &Rule) -> Vec<RuleError> {
+    let problem = match &rule.outcome {
+        Outcome::Cause(_) => Some(RuleProblem::CauseInGroup),
+        Outcome::Emit { entity, .. } => {
+            let pattern = rule.pattern(entity);
+            let is_several =
+                pattern.is_some_and(|pattern| matches!(pattern.quantity, Quantity::Many(_)));
+            is_several.then(|| RuleProblem::BaseNotSingle(entity.clone()))
+        }
+    };
+    errors(rule, problem.into_iter().collect())
+}
+
 pub(super) fn ignored(
     rules: &[Rule],
     values: &BTreeMap<Field, BTreeSet<Value>>,

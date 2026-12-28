@@ -2767,3 +2767,371 @@ rules:
         "{created:?}"
     );
 }
+
+/// The rules `errors`, `quiet`, `large` and `other` for jobs. Only the first match has a
+/// result, either because of `first_match` or because of `count: 0` for the previous results.
+fn job_rules(is_group: bool, at: &str) -> String {
+    let rules = [
+        (
+            "errors",
+            "{ as: j, kind: job }, { as: e, kind: error, count: { gte: 2 } }",
+            "{ same: entity, of: [j, e] }",
+            "{ from: j, to: e, max: 3m }",
+        ),
+        (
+            "quiet",
+            "{ as: j, kinds: [job, task] }, { as: p, kind: ping, count: 0 }",
+            "{ linked: uses, from: j, to: p }",
+            "{ from: j, to: p, max: 4m }",
+        ),
+        (
+            "large",
+            "{ as: j, kind: job, value: { size: { gte: 5 } } }, { as: e, kind: error }",
+            "{ different: entity, of: [j, e] }",
+            "{ from: j, to: e, min: -2m, max: 1m }",
+        ),
+        ("other", "{ as: j, kinds: [job, task] }", "", ""),
+    ];
+    let mut text = String::from("rules:\n");
+    if is_group {
+        text += "  - first_match:\n";
+    }
+    for (i, (id, events, relate, time)) in rules.into_iter().enumerate() {
+        let list = |first: &str, more: &dyn Fn(usize) -> String| {
+            let more = (0..i).filter(|_| !is_group).map(more);
+            let all = [first.to_owned()].into_iter().chain(more);
+            all.filter(|one| !one.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let events = list(events, &|i| {
+            format!("{{ as: x{i}, kind: result_{}, count: 0 }}", rules_ids()[i])
+        });
+        let relate = list(relate, &|i| format!("{{ same: number, of: [j, x{i}] }}"));
+        let time = list(time, &|i| format!("{{ from: j, to: x{i}, max: 0m }}"));
+        text += &format!(
+            "      - id: {id}
+        events: [{events}]
+        relate: [{relate}]
+        time: [{time}]
+        emit: {{ kind: result_{id}, entity: j, keep: [number]{at} }}
+"
+        );
+    }
+    text.replace(
+        "\n      - id",
+        if is_group { "\n      - id" } else { "\n  - id" },
+    )
+    .replace("\n        ", if is_group { "\n        " } else { "\n    " })
+}
+
+fn rules_ids() -> [&'static str; 4] {
+    ["errors", "quiet", "large", "other"]
+}
+
+const JOB_TOPOLOGY: &str = "links: [[x, uses, y], [y, uses, z], [z, uses, x]]";
+
+/// Creates 10 events within 12 minutes.
+fn random_jobs(random: &mut impl FnMut(u64) -> u64) -> Vec<String> {
+    let events = (0..10).map(|i| {
+        let kind = ["job", "job", "task", "error", "error", "ping"][random(6) as usize];
+        let entity = ["x", "y", "z"][random(3) as usize];
+        let size = random(10);
+        format!("e{i} {} {kind} {entity} number={i} size={size}", random(12))
+    });
+    events.collect()
+}
+
+#[test]
+fn a_group_agrees_with_rules_that_exclude_the_previous_results() {
+    let mut seed: u64 = 3;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let (group, separate) = (job_rules(true, ", at: j"), job_rules(false, ", at: j"));
+    let results = |rules: &str, lines: &[&str]| -> BTreeSet<_> {
+        let report = run_in(JOB_TOPOLOGY, rules, lines, 100);
+        let created = report.created().iter().map(|finding| {
+            let mut events = finding.events().clone();
+            events.retain(|name, _| !name.starts_with('x'));
+            (finding.rule().to_owned(), events, finding.event().at())
+        });
+        created.collect()
+    };
+    let mut created: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..300 {
+        let lines = random_jobs(&mut random);
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let of_group = results(&group, &lines);
+        assert_eq!(of_group, results(&separate, &lines), "{lines:?}");
+        for (rule, ..) in of_group {
+            *created.entry(rule).or_default() += 1;
+        }
+    }
+    assert!(
+        created.len() == 4 && created.values().all(|&created| created > 20),
+        "{created:?}"
+    );
+}
+
+/// A result is never withdrawn, and each job has either a result or a pending rule.
+#[test]
+fn a_group_waits_until_the_previous_rules_are_decided() {
+    let mut seed: u64 = 13;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let users = "
+  - id: without-other
+    events: [{ as: t, kinds: [job, task] }, { as: r, kind: result_other, count: 0 }]
+    relate: [{ same: number, of: [t, r] }]
+    time: [{ from: t, to: r, min: -1m, max: 1m }]
+    emit: { kind: classified, entity: t }
+";
+    let mut waiting = 0;
+    for at in ["", ", at: j", ", at: e"] {
+        let rules = job_rules(true, "").replace(
+            "kind: result_large, entity: j, keep: [number]",
+            &format!("kind: result_large, entity: j, keep: [number]{at}"),
+        );
+        let at = if at == ", at: j" { at } else { "" };
+        let rules = rules.replace(
+            "kind: result_other, entity: j, keep: [number]",
+            &format!("kind: result_other, entity: j, keep: [number]{at}"),
+        ) + users;
+        for _ in 0..40 {
+            let lines = random_jobs(&mut random);
+            let run = |as_of: i64| {
+                let known = lines.iter().map(String::as_str);
+                let known: Vec<&str> = known
+                    .filter(|line| event(line).at() <= minute(as_of))
+                    .collect();
+                (known.len(), run_in(JOB_TOPOLOGY, &rules, &known, as_of))
+            };
+            let (_, last) = run(60);
+            for as_of in 0..25 {
+                let (known, report) = run(as_of);
+                let expected: Vec<_> = last
+                    .created()
+                    .iter()
+                    .filter(|finding| finding.decided_at() <= minute(as_of))
+                    .map(|finding| (finding.rule(), finding.event().at(), finding.decided_at()))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let created: Vec<_> = report
+                    .created()
+                    .iter()
+                    .map(|finding| (finding.rule(), finding.event().at(), finding.decided_at()))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                assert_eq!(created, expected, "{as_of}: {lines:?}");
+
+                let mut classified: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+                for finding in report.created() {
+                    if let Some(job) = finding.events().get("j") {
+                        classified
+                            .entry(&job[0])
+                            .or_default()
+                            .insert(finding.rule());
+                    }
+                }
+                let mut pending = BTreeSet::new();
+                for one in report.pending().iter().filter(|one| one.rule() == "other") {
+                    assert!(one.until() > minute(as_of));
+                    pending.insert(one.events()["j"][0].as_str());
+                }
+                waiting += pending.len();
+                for line in &lines {
+                    let event = event(line);
+                    if event.at() > minute(as_of) || !["job", "task"].contains(&event.kind()) {
+                        continue;
+                    }
+                    let rules = classified.get(event.id()).map_or(0, BTreeSet::len);
+                    let is_pending = usize::from(pending.contains(event.id()));
+                    assert_eq!(
+                        rules + is_pending,
+                        1,
+                        "{as_of}, {known}: {event:?} {lines:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(waiting > 1000, "{waiting}");
+}
+
+#[test]
+fn an_explanation_of_a_group_agrees_with_its_results() {
+    let mut seed: u64 = 17;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let rules = RuleSet::from_yaml(&job_rules(true, "")).unwrap();
+    let topology = Topology::from_yaml(JOB_TOPOLOGY).unwrap();
+    let correlator = Correlator::new(rules, topology).unwrap();
+    let mut matched = [0; 2];
+    for _ in 0..40 {
+        let lines = random_jobs(&mut random);
+        let events: Vec<Event> = lines.iter().map(|line| event(line)).collect();
+        let report = correlator.run(events.clone(), minute(12)).unwrap();
+        let explainer = correlator.explainer(events.clone(), minute(12)).unwrap();
+        for event in &events {
+            for rule in rules_ids() {
+                let has_result = report.created().iter().any(|finding| {
+                    finding.rule() == rule
+                        && finding
+                            .events()
+                            .values()
+                            .flatten()
+                            .any(|id| id == event.id())
+                });
+                let explanation = explainer.explain(rule, &[event.id()]).unwrap();
+                let selects_only_as_absent = rule == "quiet" && event.kind() == "ping";
+                if !selects_only_as_absent {
+                    assert_eq!(
+                        explanation.is_match(),
+                        has_result,
+                        "{explanation:?} {lines:?}"
+                    );
+                    matched[usize::from(has_result)] += 1;
+                }
+            }
+        }
+    }
+    assert!(matched.iter().all(|&matched| matched > 100), "{matched:?}");
+}
+
+#[test]
+fn an_event_without_an_identifying_value_has_one_result() {
+    let rules = "
+rules:
+  - first_match:
+      - id: short
+        events: [{ as: j, kind: job, value: { minutes: { lt: 10 } } }]
+        emit: { kind: short_job, entity: j }
+      - id: medium
+        events: [{ as: j, kind: job, value: { minutes: { lt: 60 } } }]
+        emit: { kind: medium_job, entity: j }
+      - id: other
+        events: [{ as: j, kind: job }]
+        emit: { kind: long_job, entity: j }
+";
+    let events = [
+        "a 0 job x minutes=5",
+        "b 0 job x minutes=5",
+        "c 0 job x minutes=30",
+        "d 0 job x minutes=90",
+        "e 0 job x",
+    ];
+    let report = run_in("{}", rules, &events, 0);
+    let ids: Vec<&str> = report
+        .created()
+        .iter()
+        .map(|one| one.event().id())
+        .collect();
+    assert_eq!(
+        ids,
+        ["short#a", "short#b", "medium#c", "other#d", "other#e"]
+    );
+    assert!(report.pending().is_empty() && report.unexplained().is_empty());
+}
+
+/// The rule has one result for two events, because both orders contain the same events.
+#[test]
+fn both_events_of_a_pair_have_a_result() {
+    let rules = "
+rules:
+  - first_match:
+      - id: pair
+        events: [{ as: a, kind: k }, { as: b, kind: k }]
+        relate: [{ same: entity, of: [a, b] }]
+        time: [{ from: a, to: b, min: -5m, max: 5m }]
+        emit: { kind: pair, entity: a }
+      - id: alone
+        events: [{ as: a, kind: k }]
+        emit: { kind: alone, entity: a }
+";
+    let report = run_in("{}", rules, &["a 0 k x", "b 1 k x", "c 2 k y"], 60);
+    let ids: Vec<&str> = report
+        .created()
+        .iter()
+        .map(|one| one.event().id())
+        .collect();
+    assert_eq!(ids, ["pair#a+b", "alone#c"]);
+}
+
+#[test]
+fn the_following_rules_of_a_skipped_rule_are_skipped() {
+    let rules = "
+rules:
+  - first_match:
+      - id: first
+        events: [{ as: a, kind: k, value: { v: { gte: 5 } } }]
+        emit: { kind: o, entity: a }
+      - id: pair
+        events: [{ as: a, kind: k }, { as: b, kind: k }]
+        time: [{ from: a, to: b, max: 1h }]
+        emit: { kind: p, entity: a }
+      - id: rest
+        events: [{ as: a, kind: k }]
+        emit: { kind: q, entity: a }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap().with_max_comparisons(3);
+    let events = ["a 0 k x v=7", "b 1 k x v=1", "c 2 k x v=1"].map(event);
+    let report = correlator.run(events, minute(100)).unwrap();
+    assert_eq!(skipped(&report), ["pair: 3", "rest: pair"]);
+    assert_eq!(found(&report), ["x@0: a"]);
+}
+
+#[test]
+fn a_group_waits_only_for_rules_that_can_match_the_event() {
+    let rules = "
+rules:
+  - first_match:
+      - id: failed
+        events: [{ as: j, kind: job, value: { size: { gte: 5 } } }, { as: e, kind: error }]
+        time: [{ from: j, to: e, max: 10m }]
+        emit: { kind: failed, entity: j }
+      - id: silent
+        events: [{ as: j, kind: job }, { as: p, kind: ping, count: 0 }]
+        time: [{ from: j, to: p, max: 3m }]
+        emit: { kind: silent, entity: j }
+";
+    let events = ["a 0 job x size=1", "b 0 job y size=9"];
+    let report = run_in("{}", rules, &events, 1);
+    let until = |report: &Report| -> Vec<(String, i64)> {
+        let pending = report.pending().iter();
+        let until = |at: Timestamp| at.as_millis() / 60_000;
+        pending
+            .map(|one| (one.events()["j"][0].clone(), until(one.until())))
+            .collect()
+    };
+    assert_eq!(until(&report), [("a".to_owned(), 3), ("b".to_owned(), 10)]);
+    let report = run_in("{}", rules, &events, 3);
+    assert_eq!(found(&report), ["x@3: a"]);
+    assert_eq!(until(&report), [("b".to_owned(), 10)]);
+    assert_eq!(
+        found(&run_in("{}", rules, &events, 10)),
+        ["x@3: a", "y@10: b"]
+    );
+}
+
+#[test]
+fn an_event_after_the_time_of_the_evaluation_can_complete_a_match() {
+    let rules = "
+rules:
+  - id: pair
+    events: [{ as: a, kind: a }, { as: b, kind: b }]
+    time: [{ from: a, to: b, max: 10m }]
+    emit: { kind: pair, entity: a }
+";
+    let report = run_in("{}", rules, &["a 0 a x", "b 5 b x"], 2);
+    assert_eq!(found(&report), ["x@5: a b"]);
+    assert!(report.pending().is_empty());
+}

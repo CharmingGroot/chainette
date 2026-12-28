@@ -16,23 +16,36 @@ pub(crate) struct Delays {
 
 impl Delays {
     /// Adds the longest delay of the events that the rule creates. The rules that create
-    /// events for `rule` must have been added before.
-    pub(crate) fn add_rule(&mut self, rule: &Rule) {
+    /// events for `rule` must have been added before. `previous` is the longest time from
+    /// the event that provides the entity to the decision of the previous rules in a group.
+    pub(crate) fn add_rule(&mut self, rule: &Rule, previous: TimeSpan) {
         let Outcome::Emit {
-            kind, at: Some(at), ..
+            kind,
+            entity,
+            at: Some(at),
+            ..
         } = &rule.outcome
         else {
             return;
         };
-        let latest = latest_after(rule, at);
+        let base = latest_after(rule, at).get(entity.as_str()).copied();
+        let delay = self
+            .longest(rule, at)
+            .max(sum(base.unwrap_or(TimeSpan::ZERO), previous));
+        let longest = self.kinds.entry(kind.clone()).or_insert(delay);
+        *longest = delay.max(*longest);
+    }
+
+    /// Returns the longest time from the event of the pattern `start` to the decision
+    /// whether the rule matches.
+    pub(crate) fn longest(&self, rule: &Rule, start: &str) -> TimeSpan {
+        let latest = latest_after(rule, start);
         let ends = rule.patterns.iter().map(|pattern| {
             let after = latest.get(pattern.name.as_str()).copied();
             let after = after.unwrap_or(TimeSpan::from_millis(i64::MAX));
             sum(after, self.of(pattern))
         });
-        let delay = ends.max().unwrap_or(TimeSpan::ZERO).max(TimeSpan::ZERO);
-        let longest = self.kinds.entry(kind.clone()).or_insert(delay);
-        *longest = delay.max(*longest);
+        ends.max().unwrap_or(TimeSpan::ZERO).max(TimeSpan::ZERO)
     }
 
     /// Adds the time of the decision for a created event.
@@ -119,9 +132,16 @@ mod tests {
             .event(Pattern::one("one").kind("one"))
             .time(TimeLimit::new("one", "e", minutes(20)).min(minutes(3)));
         let mut delays = Delays::default();
-        delays.add_rule(&first);
-        delays.add_rule(&second);
+        delays.add_rule(&first, TimeSpan::ZERO);
+        delays.add_rule(&second, TimeSpan::ZERO);
         assert_eq!(delays.kinds["one"], minutes(17));
         assert_eq!(delays.kinds["two"], minutes(14));
+
+        let third = Rule::new("third", Outcome::emit("three", "f").at("g"))
+            .event(Pattern::one("f").kind("f"))
+            .event(Pattern::one("g").kind("g"))
+            .time(TimeLimit::new("g", "f", minutes(6)));
+        delays.add_rule(&third, minutes(8));
+        assert_eq!(delays.kinds["three"], minutes(14));
     }
 }

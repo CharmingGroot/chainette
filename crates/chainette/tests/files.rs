@@ -193,7 +193,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 15);
+    assert_eq!(rules, 18);
 }
 
 #[test]
@@ -665,5 +665,79 @@ fn metadata_accepts_only_known_keys_and_types() {
         let errors = RuleSet::from_yaml(&format!("meta: {meta}\n{valid}")).unwrap_err();
         assert_eq!(lines(&errors), [Some(1)], "{errors}");
         assert!(errors.to_string().contains(message), "{errors}");
+    }
+}
+
+#[test]
+fn a_group_is_an_item_of_the_rules() {
+    let text = "
+rules:
+  - { id: z, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }
+  - first_match:
+      - { id: y, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }
+      - { id: x, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }
+  - { id: w, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }
+";
+    let (rules, files) = RuleSet::from_yaml_files([("a", text)], Functions::new()).unwrap();
+    assert_eq!(files[0].rules(), ["z", "y", "x", "w"]);
+    let ids: Vec<&str> = rules.rules().iter().map(Rule::id).collect();
+    assert_eq!(ids, ["w", "y", "x", "z"]);
+}
+
+#[test]
+fn errors_in_a_group_have_a_line_and_a_reason() {
+    let rule = |id: &str| {
+        format!("{{ id: {id}, events: [{{ as: j, kind: k }}], emit: {{ kind: o, entity: j }} }}")
+    };
+    let messages = |items: &str| {
+        let errors = RuleSet::from_yaml(&format!("rules:\n{items}")).unwrap_err();
+        let messages = errors.as_slice().iter().map(ToString::to_string);
+        messages.collect::<Vec<_>>()
+    };
+    let (a, b) = (rule("a"), rule("b"));
+    let known = "expected one of `id`, `version`, `events`, `relate`, `time`, `cause`, `emit`";
+    for (items, expected) in [
+        (
+            format!("  - first_match:\n    - {a}\n    - {a}\n"),
+            vec!["line 4: rule `a`: another rule has the same id".to_owned()],
+        ),
+        (
+            format!("  - first_match:\n    - {a}\n    id: g\n"),
+            vec!["line 4: unknown key `id`, expected `first_match`".to_owned()],
+        ),
+        (
+            format!("  - first_match:\n    - first_match: [{a}]\n"),
+            vec![format!("line 3: unknown key `first_match`, {known}")],
+        ),
+        (
+            "  - first_match:\n".to_owned(),
+            vec!["line 2: expected a list".to_owned()],
+        ),
+        (
+            format!(
+                "  - first_match:\n    - {}\n    - {}\n    - {b}\n",
+                "{ id: c, events: [{ as: j, kind: k, count: { gte: 2 }, span: 5m }], emit: { kind: o, entity: j } }",
+                "{ id: d, events: [{ as: j, kind: k }, { as: x, kind: l }], time: [{ from: j, to: x, max: 1m }], cause: j }",
+            ),
+            vec![
+                "line 3: rule `c`: event `j` has a count and cannot provide the entity of a rule \
+                 in `first_match`"
+                    .to_owned(),
+                "line 4: rule `d`: a rule in `first_match` requires `emit` instead of `cause`"
+                    .to_owned(),
+            ],
+        ),
+        (
+            format!(
+                "  - first_match:\n    - {}\n    - {b}\n",
+                "{ id: a, events: [{ as: j, kind: k }, { as: x, kind: o }], time: [{ from: j, to: x, max: 1m }], emit: { kind: p, entity: j } }",
+            ),
+            vec![
+                "line 3: rule `a`: circular dependency between rules: `a` uses `b` uses `a`"
+                    .to_owned(),
+            ],
+        ),
+    ] {
+        assert_eq!(messages(&items), expected, "{items}");
     }
 }

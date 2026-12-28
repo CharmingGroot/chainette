@@ -592,6 +592,8 @@ impl Rule {
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     rules: Vec<Rule>,
+    /// The ids of the previous rules for each rule of a group.
+    previous: BTreeMap<String, Vec<String>>,
     context: BTreeSet<String>,
     pub(crate) ignored: BTreeMap<Field, BTreeSet<Value>>,
     pub(crate) ignored_above: BTreeMap<Field, u32>,
@@ -605,9 +607,16 @@ impl RuleSet {
     }
 
     /// Returns the rules in the order of application. A rule follows the rules
-    /// that create its events. Independent rules are sorted by id.
+    /// that create its events and the previous rules of its group. Independent rules
+    /// are sorted by id.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    /// Returns the previous rules of the group that contains the rule.
+    pub(crate) fn previous(&self, rule: &Rule) -> impl Iterator<Item = &Rule> {
+        let ids = self.previous.get(&rule.id).into_iter().flatten();
+        ids.filter_map(|id| self.rules.iter().find(|rule| rule.id == *id))
     }
 
     /// Returns `true` if events of this kind do not require an explanation.
@@ -631,6 +640,8 @@ impl RuleSet {
 #[derive(Debug, Clone, Default)]
 pub struct RuleSetBuilder {
     rules: Vec<Rule>,
+    /// The ids of the rules of each group.
+    groups: Vec<Vec<String>>,
     context: BTreeSet<String>,
     ignored: BTreeMap<Field, BTreeSet<Value>>,
     ignored_above: BTreeMap<Field, u32>,
@@ -647,6 +658,41 @@ impl RuleSetBuilder {
     /// Adds a rule.
     pub fn rule(mut self, rule: Rule) -> Self {
         self.rules.push(rule);
+        self
+    }
+
+    /// Adds an ordered group of rules. For each base event, only the first rule with a match
+    /// creates events. The base event is the event that provides the entity of the created
+    /// event.
+    ///
+    /// Each rule of the group requires [`Outcome::Emit`] with the entity of a pattern with a
+    /// single event. A match of a rule is pending until the previous rules can no longer
+    /// match the base event.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Event, Limit, Outcome, Pattern, Rule, RuleSet, Timestamp, Topology,
+    /// };
+    ///
+    /// let job = || Pattern::one("job").kind("job_done");
+    /// let short = Rule::new("short", Outcome::emit("short_job", "job"))
+    ///     .event(job().limit(Limit::on("minutes").lt(10.0)));
+    /// let other = Rule::new("other", Outcome::emit("long_job", "job")).event(job());
+    /// let rules = RuleSet::builder().first_match([short, other]).build()?;
+    ///
+    /// let at = Timestamp::from_millis(0);
+    /// let event = Event::new("j1", "job_done", "server-1", at)
+    ///     .with_value("minutes", chainette::Number::new(5.0).unwrap());
+    /// let report = Correlator::new(rules, Topology::default())?.run([event], at)?;
+    /// assert_eq!(report.created().len(), 1);
+    /// assert_eq!(report.created()[0].rule(), "short");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn first_match(mut self, rules: impl IntoIterator<Item = Rule>) -> Self {
+        let first = self.rules.len();
+        self.rules.extend(rules);
+        let ids = self.rules[first..].iter().map(|rule| rule.id.clone());
+        self.groups.push(ids.collect());
         self
     }
 
@@ -678,6 +724,15 @@ impl RuleSetBuilder {
     pub fn build(self) -> Result<RuleSet, Errors<RuleError>> {
         let checked = |rule| check::rule(rule, &self.functions);
         let mut errors: Vec<RuleError> = self.rules.iter().flat_map(checked).collect();
+        let mut previous: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for group in self.groups {
+            for (position, id) in group.iter().enumerate() {
+                let of_rule = previous.entry(id.clone());
+                of_rule.or_insert_with(|| group[..position].to_vec());
+            }
+        }
+        let of_groups = |rule: &&Rule| previous.contains_key(&rule.id);
+        errors.extend(self.rules.iter().filter(of_groups).flat_map(check::group));
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
             if !ids.insert(rule.id.as_str()) {
@@ -689,11 +744,12 @@ impl RuleSetBuilder {
             &self.ignored,
             &self.ignored_above,
         ));
-        let ordered = order::by_dependency(self.rules);
+        let ordered = order::by_dependency(self.rules, &previous);
         errors.extend(ordered.as_ref().err().cloned());
         Errors::check(errors)?;
         Ok(RuleSet {
             rules: ordered.unwrap_or_default(),
+            previous,
             context: self.context,
             ignored: self.ignored,
             ignored_above: self.ignored_above,

@@ -1,15 +1,21 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Rule, RuleError, RuleProblem};
 
-/// Sorts the rules by dependency and by id.
-pub(super) fn by_dependency(mut rules: Vec<Rule>) -> Result<Vec<Rule>, RuleError> {
+/// Sorts the rules by dependency and by id. `previous` contains the ids of the previous
+/// rules for each rule of a group.
+pub(super) fn by_dependency(
+    mut rules: Vec<Rule>,
+    previous: &BTreeMap<String, Vec<String>>,
+) -> Result<Vec<Rule>, RuleError> {
     rules.sort_by(|a, b| a.id.cmp(&b.id));
     let needs: Vec<BTreeSet<usize>> = rules
         .iter()
         .map(|user| {
+            let previous = previous.get(&user.id);
+            let is_previous = |id| previous.is_some_and(|previous| previous.contains(id));
             (0..rules.len())
-                .filter(|&i| rules[i].creates_for(user))
+                .filter(|&i| rules[i].creates_for(user) || is_previous(&rules[i].id))
                 .collect()
         })
         .collect();

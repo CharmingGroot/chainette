@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{Deserializer, Error, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, IntoDeserializer, MapAccess, Visitor};
 use serde_saphyr::Spanned;
 
 use super::FileProblem;
@@ -22,7 +22,7 @@ pub(super) struct RulesFile {
     #[serde(default)]
     pub(super) ignore: Vec<Spanned<IgnoreEntry>>,
     #[serde(default)]
-    pub(super) rules: Vec<Spanned<RuleEntry>>,
+    pub(super) rules: Vec<Spanned<RuleItem>>,
 }
 
 /// `{ type: rules, name: Refunds, description: Repeated refunds, owner: payments }`.
@@ -189,6 +189,67 @@ struct EmitEntry {
     at: Option<String>,
     #[serde(default)]
     keep: Vec<String>,
+}
+
+/// An item of `rules`: a rule, or `{ first_match: [...] }` with an ordered group of rules.
+pub(super) enum RuleItem {
+    Rule(Box<RuleEntry>),
+    FirstMatch(Vec<Spanned<RuleEntry>>),
+}
+
+const FIRST_MATCH: &str = "first_match";
+
+impl<'de> Deserialize<'de> for RuleItem {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(RuleItemVisitor)
+    }
+}
+
+struct RuleItemVisitor;
+
+impl<'de> Visitor<'de> for RuleItemVisitor {
+    type Value = RuleItem;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a rule or `first_match`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RuleItem, A::Error> {
+        let first: Option<String> = map.next_key()?;
+        if first.as_deref() != Some(FIRST_MATCH) {
+            let rule = MapAccessDeserializer::new(Resumed { first, map });
+            return RuleEntry::deserialize(rule).map(|rule| RuleItem::Rule(Box::new(rule)));
+        }
+        let rules = map.next_value()?;
+        match map.next_key::<String>()? {
+            Some(other) => Err(A::Error::unknown_field(&other, &[FIRST_MATCH])),
+            None => Ok(RuleItem::FirstMatch(rules)),
+        }
+    }
+}
+
+/// A mapping of which the first key is already read.
+struct Resumed<A> {
+    first: Option<String>,
+    map: A,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for Resumed<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        match self.first.take() {
+            Some(first) => seed.deserialize(first.into_deserializer()).map(Some),
+            None => self.map.next_key_seed(seed),
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
 }
 
 impl RuleEntry {
