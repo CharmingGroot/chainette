@@ -142,7 +142,7 @@ fn the_failed_condition_contains_the_reason() {
             "unpaid",
             &["o1"],
             "no event matches `p` with its relations and time limits",
-            "the time limit ends at 1970-01-01T00:35:00Z, after the end of the events at \
+            "the absence is confirmed at 1970-01-01T00:35:00Z, after the end of the events at \
              1970-01-01T00:30:00Z",
         ),
         (

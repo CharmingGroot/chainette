@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::budget::Budget;
 use crate::causes::{Graph, Group};
+use crate::delay::Delays;
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
     Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Quantity,
@@ -62,6 +63,7 @@ pub(crate) struct Applied {
     links: BTreeSet<(usize, usize, usize)>,
     silent: BTreeSet<(SilentMatch, usize)>,
     ids: BTreeSet<String>,
+    pub(crate) delays: Delays,
 }
 
 impl Correlator {
@@ -172,6 +174,7 @@ impl Correlator {
         let mut sources: Vec<BTreeSet<usize>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
+        let mut delays = Delays::default();
         for (position, rule) in self.rules.rules().iter().enumerate() {
             let sources_skipped = self.skipped_sources(rule, &skipped);
             let budget = Budget::new(self.max_comparisons);
@@ -179,6 +182,7 @@ impl Correlator {
                 ignored: &ignored,
                 functions: &self.rules.functions,
                 topology: &self.topology,
+                delays: &delays,
                 as_of,
                 budget: &budget,
             };
@@ -200,7 +204,13 @@ impl Correlator {
                 skip(SkipReason::MaxComparisons(self.max_comparisons));
                 continue;
             }
-            let Outcome::Emit { kind, entity, keep } = &rule.outcome else {
+            let Outcome::Emit {
+                kind,
+                entity,
+                at: time_of,
+                keep,
+            } = &rule.outcome
+            else {
                 pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
                 silent.extend(without_event.into_iter().map(|found| (found, position)));
                 for Match { events: of, .. } in found {
@@ -213,8 +223,13 @@ impl Correlator {
                 let entity = events[place].entity().to_owned();
                 seen.insert((entity, single_events(rule, of), all.to_vec()))
             };
+            delays.add_rule(rule);
             let mut numbers = 1..;
-            for Match { at, events: of } in found {
+            for Match {
+                at: decided_at,
+                events: of,
+            } in found
+            {
                 let Some((place, all)) = placed(rule, entity, &of, &events) else {
                     continue;
                 };
@@ -230,6 +245,12 @@ impl Correlator {
                     .find(|id| !ids.contains(id))
                     .unwrap_or_default();
                 ids.insert(id.clone());
+                let occurred = time_of.as_ref().and_then(|name| {
+                    let mut patterns = rule.patterns.iter().zip(&of);
+                    let (_, of) = patterns.find(|(pattern, _)| pattern.name == *name)?;
+                    of.first().map(|&event| events[event].at())
+                });
+                let at = occurred.unwrap_or(decided_at);
                 let mut event = Event::new(id, kind, events[place].entity(), at);
                 for name in keep {
                     let mut sources = [&place].into_iter().chain(all.iter().rev());
@@ -238,7 +259,8 @@ impl Correlator {
                         event = event.with_value(name, value.clone());
                     }
                 }
-                created.push(finding(rule, event.clone(), &of, &events));
+                delays.add_event(&event, decided_at);
+                created.push(finding(rule, event.clone(), decided_at, &of, &events));
                 sources.push(all.into_iter().collect());
                 events.push(event);
             }
@@ -263,6 +285,7 @@ impl Correlator {
             links,
             silent,
             ids,
+            delays,
         })
     }
 
@@ -477,9 +500,16 @@ fn single_events(rule: &Rule, of: &[Vec<usize>]) -> BTreeSet<usize> {
         .collect()
 }
 
-fn finding(rule: &Rule, event: Event, of: &[Vec<usize>], events: &[Event]) -> Finding {
+fn finding(
+    rule: &Rule,
+    event: Event,
+    decided_at: Timestamp,
+    of: &[Vec<usize>],
+    events: &[Event],
+) -> Finding {
     Finding {
         event,
+        decided_at,
         rule: rule.id.clone(),
         version: rule.version,
         events: ids_by_pattern(rule, of, events),

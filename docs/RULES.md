@@ -394,8 +394,9 @@ between several causes.
 | `kind` | kind of the created event |
 | `entity` | name of the entry that provides the entity (the latest event, if there are several) |
 | `keep` | names of the values to copy |
+| `at` | name of the entry that provides the time (default: the time at which all conditions were satisfied) |
 
-- The time of the created event is the time at which all conditions were
+- Without `at`, the time of the created event is the time at which all conditions were
   satisfied: the time of the event, the time at which a `count` or a `sum` was reached,
   the end of the time limit for an absent event, or the end of `within` for a comparison
   with `peers`. If there are several conditions, the latest of these times is used.
@@ -433,6 +434,38 @@ rules:
       - { same: entity, of: [o] }
     emit: { kind: shipping_stopped, entity: o }
 ```
+
+`at` sets the time of the created event to the time of the event of an entry, for example
+to the beginning of a failure that later events confirm. The entry must not have a
+`count`. In the following example, a disk peak at 10:00 is confirmed by slow responses
+until 10:08. The created event has the time 10:00, and the rule `job-overloads-disk`
+compares this time with the start of the job:
+
+```yaml
+rules:
+  - id: overloaded-disk
+    events:
+      - { as: peak, kind: disk_peak }
+      - { as: slow, kind: slow_response, count: { gte: 3 } }
+    time:
+      - { from: peak, to: slow, max: 10m }
+    emit: { kind: overloaded_disk, entity: peak, at: peak }
+
+  - id: job-overloads-disk
+    events:
+      - { as: job, kind: job_start }
+      - { as: overload, kind: overloaded_disk }
+    time:
+      - { from: job, to: overload, max: 5m }
+    cause: job
+```
+
+- The event is created when all conditions are satisfied, in the example at 10:08. The
+  report contains this time in addition to the time of the event.
+- The absence of an event with `at` is confirmed after the last time at which the event can
+  be created. A rule with `count: 0` for `overloaded_disk` therefore waits 10 minutes
+  longer than its own time limit. The same applies to a comparison with `peers`.
+- A `count` of events with `at` is reached in the order in which the events were created.
 
 A rule is applied after the rules that create its events. The order in the file
 has no effect. Circular dependencies between rules are reported as errors.
@@ -566,7 +599,8 @@ path from an origin.
 
 A rule is pending if it would match without further events, but a later event can
 still prevent or change the match. This applies to a rule with `count: 0` before the end of
-its time limit, and to a rule with `peers` before the end of `within`. Each entry
+its time limit, and to a rule with `peers` before the end of `within`. If the absent or
+compared event is created with `at`, the rule is pending for longer. Each entry
 contains the rule, the events found so far and the time at which the match is
 decided.
 

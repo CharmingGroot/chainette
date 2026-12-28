@@ -21,6 +21,7 @@ struct Readme;
 mod budget;
 mod causes;
 mod correlate;
+mod delay;
 mod errors;
 mod event;
 mod explain;

@@ -61,6 +61,7 @@ struct FindingEntry<'a> {
     rule: &'a str,
     version: u32,
     event: CreatedEntry<'a>,
+    decided_at: String,
     from: &'a BTreeMap<String, Vec<String>>,
     used: bool,
 }
@@ -195,6 +196,7 @@ fn finding_entry(finding: &Finding) -> FindingEntry<'_> {
                 .map(|(name, value)| (name.as_str(), value.into()))
                 .collect(),
         },
+        decided_at: finding.decided_at().to_string(),
         from: finding.events(),
         used: finding.is_used(),
     }
@@ -263,8 +265,14 @@ pub fn report_text(report: &Report, impacts: &Impacts, events: &[Event]) -> Stri
     }
     for finding in report.findings() {
         let event = event_text(finding.event());
+        let decided_at = finding.decided_at();
+        let decided = if decided_at == finding.event().at() {
+            String::new()
+        } else {
+            format!(", decided at {decided_at}")
+        };
         let from = ids_text(finding.events());
-        lines.push(format!("finding: {event}, from {from}"));
+        lines.push(format!("finding: {event}{decided}, from {from}"));
     }
     for pending in report.pending() {
         let (rule, until) = (pending.rule(), pending.until());

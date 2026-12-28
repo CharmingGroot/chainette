@@ -265,6 +265,26 @@ fn each_invalid_rule_has_a_specific_problem() {
             vec![NoEvent, AbsentEntity(name("a"))],
         ),
         (
+            "time of an unknown event",
+            Rule::new("rule", Outcome::emit("created", "a").at("x")).event(a()),
+            vec![UnknownEvent(name("x"))],
+        ),
+        (
+            "time of several events",
+            Rule::new("rule", Outcome::emit("created", "a").at("a")).event(
+                Pattern::many("a", Count::at_least(2).within(TimeSpan::from_mins(1))).kind("first"),
+            ),
+            vec![TimeNotSingle(name("a"))],
+        ),
+        (
+            "time of an absent event",
+            Rule::new("rule", Outcome::emit("created", "a").at("b"))
+                .event(a())
+                .event(Pattern::none("b").kind("second"))
+                .time(TimeLimit::new("a", "b", TimeSpan::from_mins(1))),
+            vec![TimeNotSingle(name("b"))],
+        ),
+        (
             "name used twice",
             pair(a(), b()).event(b()),
             vec![DuplicateEvent(name("b"))],

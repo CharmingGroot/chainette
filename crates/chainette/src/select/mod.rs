@@ -2,6 +2,7 @@ mod peers;
 
 use peers::{Others, OthersOf};
 
+use crate::delay::{self, Delays};
 use crate::rules::{Peers, Range};
 use crate::{Event, Limit, Pattern, TimeSpan, Timestamp, Topology, Value};
 
@@ -13,6 +14,8 @@ const TOLERANCE: f64 = 4.0 * f64::EPSILON;
 /// relations of the pattern.
 pub(crate) struct Selection<'a> {
     pattern: &'a Pattern,
+    /// The time from an event to the final result of its comparisons.
+    delay: TimeSpan,
     as_of: Timestamp,
     peers: Vec<(&'a Limit, &'a Peers, OthersOf<'a>)>,
 }
@@ -36,6 +39,7 @@ impl<'a> Selection<'a> {
         pattern: &'a Pattern,
         events: impl IntoIterator<Item = &'a Event, IntoIter: Clone>,
         topology: &'a Topology,
+        delays: &Delays,
         as_of: Timestamp,
     ) -> Self {
         let events = events.into_iter();
@@ -48,6 +52,7 @@ impl<'a> Selection<'a> {
         });
         Self {
             pattern,
+            delay: delays.of(pattern),
             as_of,
             peers: compared.collect(),
         }
@@ -88,7 +93,7 @@ impl<'a> Selection<'a> {
         event: &Event,
         number: f64,
     ) -> Comparison {
-        let end = later(event.at(), peers.within);
+        let end = delay::later(event.at(), self.delay);
         if end > self.as_of {
             return Comparison::Undecided(end);
         }
@@ -108,20 +113,6 @@ impl<'a> Selection<'a> {
             is_met,
         }
     }
-}
-
-/// Returns the time at which the selection of an event at `at` is final.
-pub(crate) fn decided_at(pattern: &Pattern, at: Timestamp) -> Timestamp {
-    let peers = pattern
-        .limits
-        .iter()
-        .filter_map(|limit| limit.peers.as_ref());
-    let within = peers.map(|peers| peers.within).max();
-    within.map_or(at, |within| later(at, within))
-}
-
-fn later(at: Timestamp, by: TimeSpan) -> Timestamp {
-    Timestamp::from_millis(at.as_millis().saturating_add(by.as_millis()))
 }
 
 fn has_kind_and_tag(pattern: &Pattern, event: &Event) -> bool {

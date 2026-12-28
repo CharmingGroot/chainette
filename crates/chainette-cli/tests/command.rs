@@ -176,6 +176,7 @@ rules:
             "id": "twice#1", "kind": "double", "entity": "s", "at": "2026-01-05T10:04:00Z",
             "values": { "sum": 2.5, "user": "u" },
         },
+        "decided_at": "2026-01-05T10:04:00Z",
         "from": { "p": ["3", "5"] },
         "used": false,
     }]);
@@ -595,4 +596,31 @@ skipped: rule `quiet` depends on skipped rules: `burst`
     let (code, _, error) = run("explain", &[limit, "--rule=burst"], &["-", "1"]);
     let expected = "rule `burst` requires more than 1 comparisons\n";
     assert_eq!((code, error.as_str()), (1, expected));
+}
+
+#[test]
+fn the_time_of_the_decision_is_printed_if_it_differs() {
+    let rules = "
+rules:
+  - id: overload
+    events: [{ as: p, kind: peak }, { as: s, kind: slow }]
+    time: [{ from: p, to: s, max: 10m }]
+    emit: { kind: overload, entity: p, at: p }
+";
+    let events = r#"
+{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "peak", "entity": "db"}
+{"id": "2", "at": "2026-01-05T10:08:00Z", "kind": "slow", "entity": "web"}
+"#;
+    let rules = file("decided.yaml", rules);
+    let (_, text, _) = result(&run_with_input(&["run", "--rules", &rules], events));
+    let finding = "finding: overload#1 (overload at db, 2026-01-05T10:00:00Z), \
+                   decided at 2026-01-05T10:08:00Z, from 1, 2";
+    assert!(text.contains(finding), "{text}");
+    let (_, text, _) = result(&run_with_input(
+        &["run", "--json", "--rules", &rules],
+        events,
+    ));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(found["created"][0]["event"]["at"], "2026-01-05T10:00:00Z");
+    assert_eq!(found["created"][0]["decided_at"], "2026-01-05T10:08:00Z");
 }

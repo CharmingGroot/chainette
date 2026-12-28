@@ -186,7 +186,7 @@ fn every_example_in_the_reference_is_accepted() {
             rules += read.rules().len();
         }
     }
-    assert_eq!(rules, 13);
+    assert_eq!(rules, 15);
 }
 
 #[test]

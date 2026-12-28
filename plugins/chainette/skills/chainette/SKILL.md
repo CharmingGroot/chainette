@@ -138,6 +138,9 @@ limits, and which events remain unexplained.
   a separate rule with `{ same: entity, of: [a, b] }`.
 - **`count` on the cause.** The entry in `cause` must not have a `count`. Create an event
   from the repeated events with `emit`, and use it as the cause.
+- **Time of a created event.** A created event has the time at which all conditions were
+  satisfied, which can be later than its first event. If other rules compare the time at
+  which the situation began, set `at` in `emit` to the entry of this event.
 - **Effects without `count`.** Without `count`, a rule with `emit` creates one event for
   each matching event. Use `count: { gte: 1 }` if one result is required.
 - **Missing time limit.** `time` must connect all entries. An entry that is alone in a
