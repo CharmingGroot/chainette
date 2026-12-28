@@ -21,6 +21,9 @@ chainette is at version 0.x.
 - `chainette`: `first_match` in rule files and `RuleSetBuilder::first_match` define an ordered
   list of rules. For each event, only the first matching rule has a result. `explain` names the
   previous rule with a result (#53)
+- `chainette`: the relation `shared` in rule files and `Relation::shared` require at least one
+  common group, tag or value. An entity in several groups has one result with the events of all
+  groups, and an entity without a group has no other members for `count: 0` (#54)
 
 ### Changed
 

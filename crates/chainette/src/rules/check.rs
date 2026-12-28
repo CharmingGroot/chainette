@@ -21,7 +21,9 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
     let mut found = Vec::new();
     for relation in &rule.relations {
         match relation {
-            Relation::Same { field, .. } | Relation::Different { field, .. } => {
+            Relation::Same { field, .. }
+            | Relation::Different { field, .. }
+            | Relation::Shared { field, .. } => {
                 group_kind(field, topology, &mut found);
             }
             Relation::Linked { kind, .. } | Relation::CutOff { kind, .. }
@@ -79,7 +81,7 @@ pub(super) fn ignored(
         .iter()
         .flat_map(|rule| &rule.relations)
         .filter_map(|relation| match relation {
-            Relation::Same { field, .. } => Some(field),
+            Relation::Same { field, .. } | Relation::Shared { field, .. } => Some(field),
             _ => None,
         })
         .collect();
@@ -149,9 +151,12 @@ fn empty_names(rule: &Rule, found: &mut Vec<RuleProblem>) {
     }
     for relation in &rule.relations {
         match relation {
-            Relation::Same { field, .. } | Relation::Different { field, .. } => {
+            Relation::Same { field, .. }
+            | Relation::Different { field, .. }
+            | Relation::Shared { field, .. } => {
                 let key = match relation {
                     Relation::Same { .. } => "same",
+                    Relation::Shared { .. } => "shared",
                     _ => "different",
                 };
                 if let Field::Group(name) | Field::Value(name) = field {
@@ -259,15 +264,22 @@ fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
                 }
                 compared(rule, of, found);
             }
-            Relation::Different { field, of } => {
+            Relation::Different { field, of } | Relation::Shared { field, of } => {
+                let is_shared = matches!(relation, Relation::Shared { .. });
                 match of.as_slice() {
                     [] => found.push(RuleProblem::EmptyRelation),
+                    [one] if is_shared => found.push(RuleProblem::SharedAlone(one.clone())),
                     [one] => found.push(RuleProblem::DifferentAlone(one.clone())),
                     _ => {}
                 }
                 let known = named(rule, of, found);
                 if known.iter().filter(|pattern| !is_single(pattern)).count() > 1 {
-                    found.push(RuleProblem::DifferentCounts(field.clone()));
+                    let field = field.clone();
+                    found.push(if is_shared {
+                        RuleProblem::SharedCounts(field)
+                    } else {
+                        RuleProblem::DifferentCounts(field)
+                    });
                 }
             }
             Relation::Linked {
@@ -422,7 +434,10 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
                 .is_some_and(|other| other.quantity != Quantity::None)
         };
         let has_link = rule.relations.iter().any(|relation| match relation {
-            Relation::Same { .. } | Relation::Different { .. } | Relation::Function { .. } => false,
+            Relation::Same { .. }
+            | Relation::Different { .. }
+            | Relation::Shared { .. }
+            | Relation::Function { .. } => false,
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 (from == name && occurs(to)) || (to == name && occurs(from))
             }

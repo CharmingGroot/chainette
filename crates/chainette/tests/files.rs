@@ -55,6 +55,7 @@ rules:
       - { same: entity, of: [a, c] }
       - { same: order_id, of: [a, d] }
       - { different: { group: site }, of: [d, a] }
+      - { shared: tag, of: [a, d] }
       - { same: { value: entity }, of: [a, d] }
     time:
       - { from: a, to: b, min: -1m, max: 2h }
@@ -105,6 +106,7 @@ rules:
         .relate(Relation::same(Field::Entity, ["a", "c"]))
         .relate(Relation::same(Field::value("order_id"), ["a", "d"]))
         .relate(Relation::different(Field::group("site"), ["d", "a"]))
+        .relate(Relation::shared(Field::Tag, ["a", "d"]))
         .relate(Relation::same(Field::value("entity"), ["a", "d"]))
         .time(TimeLimit::new("a", "b", TimeSpan::from_hours(2)).min(TimeSpan::from_mins(-1)))
         .time(TimeLimit::new("a", "c", TimeSpan::from_days(1)))
@@ -193,7 +195,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 18);
+    assert_eq!(rules, 20);
 }
 
 #[test]
@@ -298,6 +300,11 @@ fn rejects_keys_that_contradict_each_other() {
         (
             "linked: uses, ",
             "different: entity, ",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "same: entity, shared: tag, of: [a, b]",
             FileProblem::RelationForm(rule()),
         ),
         (
@@ -499,7 +506,7 @@ rules:
     for (entry, message) in [
         (
             "{ same: acount, values: [robot] }",
-            "line 2: `ignore` refers to the value `acount`, which no `same` relation uses",
+            "line 2: `ignore` refers to the value `acount`, which no `same` or `shared` relation uses",
         ),
         (
             "{ same: account }",
@@ -615,7 +622,8 @@ fn errors_across_texts_refer_to_the_affected_paths() {
          c.yaml:2: rule `one`: another rule has the same id at a.yaml:2"
     );
     let unused = "ignore: [{ same: account, values: [robot] }]";
-    let message = "`ignore` refers to the value `account`, which no `same` relation uses";
+    let message =
+        "`ignore` refers to the value `account`, which no `same` or `shared` relation uses";
     assert_eq!(
         errors_of(&[("a.yaml", unused), ("b.yaml", &one), ("c.yaml", unused)]),
         format!("a.yaml:1: {message}\nc.yaml:1: {message}")

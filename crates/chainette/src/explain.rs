@@ -329,14 +329,16 @@ impl<'a> Case<'a> {
         })
     }
 
-    /// Returns `true` for a link relation or a function of an absent event. The relation is
+    /// Returns `true` for a link relation, [`Relation::Shared`] or a function of an absent event. The relation is
     /// evaluated together with the absence.
     fn is_of_absent(&self, relation: &Relation) -> bool {
         match relation {
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 self.has_absent(&[from, to])
             }
-            Relation::Function { of, .. } => self.has_absent(&of.iter().collect::<Vec<_>>()),
+            Relation::Shared { of, .. } | Relation::Function { of, .. } => {
+                self.has_absent(&of.iter().collect::<Vec<_>>())
+            }
             Relation::Same { .. } | Relation::Different { .. } => false,
         }
     }
@@ -517,7 +519,11 @@ impl<'a> Case<'a> {
             {
                 true
             }
-            Relation::Function { of, .. } if has(&of.iter().collect::<Vec<_>>()) => true,
+            Relation::Shared { of, .. } | Relation::Function { of, .. }
+                if has(&of.iter().collect::<Vec<_>>()) =>
+            {
+                true
+            }
             _ => steps
                 .iter()
                 .any(|step| matches!(step, Step::Relation(of) if *of == relation)),
@@ -596,7 +602,8 @@ impl<'a> Case<'a> {
                     let all: Vec<usize> = names.iter().flat_map(of).copied().collect();
                     Some(self.common_values(field, &all))
                 }
-                Relation::Different { field, of: names } => {
+                Relation::Different { field, of: names }
+                | Relation::Shared { field, of: names } => {
                     let events = names.iter().flat_map(of).copied();
                     let real = self.explainer.applied.events.len();
                     Some(self.each_value(field, events.filter(|&event| event < real)))
@@ -863,7 +870,7 @@ impl<'a> Case<'a> {
         is_silent: &impl Fn(&String) -> bool,
     ) -> Option<String> {
         match relation {
-            Relation::Same { field, of: names } => {
+            Relation::Same { field, of: names } | Relation::Shared { field, of: names } => {
                 let events: Vec<usize> = names.iter().flat_map(of).collect();
                 let describe = |&event: &usize| {
                     let (used, excluded) = self.values(field, event);
@@ -1059,6 +1066,10 @@ fn describe(relation: &Relation) -> String {
         Relation::Different { field, of } => {
             let names = quoted(&of.iter().collect());
             format!("{names} have different values ({field})")
+        }
+        Relation::Shared { field, of } => {
+            let names = quoted(&of.iter().collect());
+            format!("{names} have at least one value in common ({field})")
         }
         Relation::Linked {
             kind,
@@ -1294,6 +1305,14 @@ mod tests {
                 .relate(Relation::function("in_order", ["c", "a"]))
                 .time(TimeLimit::new("a", "b", minutes(7)))
                 .time(TimeLimit::new("a", "c", minutes(5)).min(minutes(-2))),
+            Rule::new("nearby", Outcome::emit("s", "a"))
+                .event(Pattern::one("a").kind("x").kind("z"))
+                .event(Pattern::many("b", Count::at_least(2)).kind("y"))
+                .event(Pattern::none("no").kind("w"))
+                .relate(Relation::shared(Field::group("g"), ["a", "b"]))
+                .relate(Relation::shared(Field::group("g"), ["no", "a"]))
+                .time(TimeLimit::new("a", "b", minutes(7)))
+                .time(TimeLimit::new("a", "no", minutes(5)).min(minutes(-2))),
             Rule::new("elsewhere", Outcome::cause("c"))
                 .event(Pattern::one("c").kind("x").or_silent())
                 .event(Pattern::many("e", Count::at_least(1)).kind("y").kind("z"))

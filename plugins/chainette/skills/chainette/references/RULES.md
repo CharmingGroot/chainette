@@ -249,6 +249,7 @@ rules:
 | `{ same: tag, of: [a, b] }` | the events have a common tag |
 | `{ same: order_id, of: [a, b] }` | the values of `order_id` are equal |
 | `{ different: entity, of: [a, b] }` | the events occurred at different entities |
+| `{ shared: { group: site }, of: [a, b] }` | the entities have at least one group of kind `site` in common |
 | `{ linked: uses, from: a, to: b }` | one `uses` link leads from the entity of `a` to the entity of `b` |
 | `{ linked: uses, from: a, to: b, hops: 3 }` | at most 3 `uses` links lead from the entity of `a` to the entity of `b` |
 | `{ cut_off: connected, from: a, to: b }` | no origin reaches the entity of `b` if the entity of `a` fails |
@@ -259,6 +260,8 @@ rules:
   `{ same: order_id, of: [x] }` evaluates `count` separately for each order.
 - `different` accepts the same names as `same` and requires that the events have no
   common value. The section [different](#different) contains an example.
+- `shared` accepts the same names as `same` and requires at least one common value for each
+  two events. The section [shared](#shared) describes the difference from `same`.
 - A relation between two or more entries requires at least one entry without
   `count`.
 - If a value is named `entity`, `kind` or `tag`, use `{ value: entity }`.
@@ -297,6 +300,52 @@ rules:
 - Events without a value for the field do not match. With `count: 0`, such an event
   does not prevent the result.
 - `ignore` does not affect `different`.
+
+### shared
+
+If an entity can belong to several groups, or to no group, `shared` relates it to all other
+members of its groups. The following rules match if a machine jams, depending on the other
+machines of its lines:
+
+```yaml
+rules:
+  - id: neighbors-slow
+    events:
+      - { as: jam, kind: jam }
+      - { as: slow, kind: slow, count: { gte: 1 } }
+    relate:
+      - { shared: { group: line }, of: [jam, slow] }
+      - { different: entity, of: [jam, slow] }
+    time:
+      - { from: jam, to: slow, max: 5m }
+    emit: { kind: neighbors_slow, entity: jam }
+
+  - id: neighbors-normal
+    events:
+      - { as: jam, kind: jam }
+      - { as: slow, kind: slow, count: 0 }
+    relate:
+      - { shared: { group: line }, of: [jam, slow] }
+      - { different: entity, of: [jam, slow] }
+    time:
+      - { from: jam, to: slow, max: 5m }
+    emit: { kind: neighbors_normal, entity: jam }
+```
+
+| Machine with `jam` | `shared` | `same` |
+|---|---|---|
+| belongs to two lines, and a machine in each of them is slow | one result with both `slow` events | one result for each line |
+| belongs to no line | the machine has no neighbors, and `neighbors-normal` has a result | no result |
+
+- `of` contains at least two entries, and at most one of them can have `count` or `sum`,
+  including `count: 0`. Each event of this entry is compared with the events of the other
+  entries. The events of this entry are not compared with each other.
+- Three entries without `count` require a common value for each two of them. The common
+  values can be different.
+- An event without a value for the field has no value in common with other events, including
+  events at the same entity.
+- `shared` is also suitable for tags. For fields with a single value, such as `entity`, it
+  is equivalent to `same` between events with a value.
 
 ### function
 
@@ -526,7 +575,7 @@ context: [backup_start]
 
 ## ignore
 
-`ignore` excludes values from `same`. This prevents a value shared by unrelated
+`ignore` excludes values from `same` and `shared`. This prevents a value shared by unrelated
 events, such as a guest customer or a proxy address, from relating these events.
 
 ```yaml
@@ -555,7 +604,7 @@ rules:
 | `values` | texts or numbers to exclude (texts that consist of digits require quotes) |
 | `above` | excludes each value that occurs in more than this number of input events |
 
-`same` treats an excluded value as missing. `distinct` is not affected. The
+`same` and `shared` treat an excluded value as missing. `distinct` is not affected. The
 result lists the values excluded by `above`. No limit applies by default.
 
 ## meta
@@ -755,7 +804,7 @@ The time limits and the relations determine the events that are compared:
 | Part of the rule | Effect on the number of comparisons |
 |---|---|
 | `time` | only events within the time limits are compared |
-| `same` | only events with the same value are compared |
+| `same`, `shared` | only events with a common value are compared |
 | `linked`, `cut_off` | only events at entities that the topology relates to each other are compared |
 | `kind`, `tag` and `value` limits | only events that an entry selects are compared |
 | `different`, `function` | no effect, because each event is compared |
@@ -780,7 +829,7 @@ match, without an error message. The result contains a warning in the following 
 | unknown entity | an entry in `linked` or `cut_off` has an event at an entity that the topology does not contain |
 | text instead of a number | an event has a text for a value in `value` or `sum` |
 | missing field | none of the events of an entry has the value or the tag of a relation, a limit or `distinct`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
-| mixed types | `same` or `different` compares a number with a text of the same form, such as `7` and `"7"` |
+| mixed types | `same`, `different` or `shared` compares a number with a text of the same form, such as `7` and `"7"` |
 
 ```text
 warning: rule `overload-slows-users`, entry `slow`: the topology does not contain the entity `Web-1` (3 events, first `e2`)

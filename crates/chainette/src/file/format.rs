@@ -163,6 +163,7 @@ enum Silent {
 struct RelationEntry {
     same: Option<FieldEntry>,
     different: Option<FieldEntry>,
+    shared: Option<FieldEntry>,
     function: Option<String>,
     of: Option<Vec<String>>,
     linked: Option<String>,
@@ -420,6 +421,7 @@ impl RelationEntry {
             Self {
                 same: Some(FieldEntry(field)),
                 different: None,
+                shared: None,
                 function: None,
                 of: Some(of),
                 linked: None,
@@ -431,6 +433,7 @@ impl RelationEntry {
             Self {
                 same: None,
                 different: Some(FieldEntry(field)),
+                shared: None,
                 function: None,
                 of: Some(of),
                 linked: None,
@@ -442,6 +445,19 @@ impl RelationEntry {
             Self {
                 same: None,
                 different: None,
+                shared: Some(FieldEntry(field)),
+                function: None,
+                of: Some(of),
+                linked: None,
+                hops: None,
+                cut_off: None,
+                from: None,
+                to: None,
+            } => Some(Relation::shared(field, of)),
+            Self {
+                same: None,
+                different: None,
+                shared: None,
                 function: Some(name),
                 of: Some(of),
                 linked: None,
@@ -453,6 +469,7 @@ impl RelationEntry {
             Self {
                 same: None,
                 different: None,
+                shared: None,
                 function: None,
                 of: None,
                 linked: Some(kind),
@@ -464,6 +481,7 @@ impl RelationEntry {
             Self {
                 same: None,
                 different: None,
+                shared: None,
                 function: None,
                 of: None,
                 linked: None,

@@ -54,7 +54,9 @@ pub(crate) fn warnings(
         }
     }
     for relation in &rule.relations {
-        if let Relation::Same { field, of } | Relation::Different { field, of } = relation
+        if let Relation::Same { field, of }
+        | Relation::Different { field, of }
+        | Relation::Shared { field, of } = relation
             && let Field::Value(name) = field
             && let Some((kind, of)) = mixed_types(rule, of, events, name)
         {
@@ -178,9 +180,9 @@ fn requires_link(rule: &Rule, pattern: &Pattern) -> bool {
 /// Returns the fields that the pattern is compared or counted by.
 fn fields<'a>(rule: &'a Rule, pattern: &'a Pattern) -> impl Iterator<Item = &'a Field> {
     let compared = rule.relations.iter().filter_map(|relation| match relation {
-        Relation::Same { field, of } | Relation::Different { field, of } => {
-            of.contains(&pattern.name).then_some(field)
-        }
+        Relation::Same { field, of }
+        | Relation::Different { field, of }
+        | Relation::Shared { field, of } => of.contains(&pattern.name).then_some(field),
         _ => None,
     });
     let distinct = match &pattern.quantity {
