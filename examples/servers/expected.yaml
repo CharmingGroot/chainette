@@ -1,11 +1,11 @@
 as_of: 2026-01-05T13:00:00Z
 incidents:
   - causes:
-      - { id: "disk-peak-without-batch#1", events: [s1, s2] }
+      - { id: "disk-peak-without-batch#k2", events: [s1, s2] }
     events: [s1, s2]
     links:
-      - { cause: "disk-peak-without-batch#1", effect: s1, rule: users-slowed-by-disk-load }
-      - { cause: "disk-peak-without-batch#1", effect: s2, rule: users-slowed-by-disk-load }
+      - { cause: "disk-peak-without-batch#k2", effect: s1, rule: users-slowed-by-disk-load }
+      - { cause: "disk-peak-without-batch#k2", effect: s2, rule: users-slowed-by-disk-load }
 impacts:
   - { entity: db-1, lost: [], dependent: [web-1, web-2], rerouted: [] }
 created:

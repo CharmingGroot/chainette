@@ -187,7 +187,7 @@ rules:
         "rule": "twice",
         "version": 1,
         "event": {
-            "id": "twice#1", "kind": "double", "entity": "s", "at": "2026-01-05T10:04:00Z",
+            "id": "twice#3", "kind": "double", "entity": "s", "at": "2026-01-05T10:04:00Z",
             "values": { "sum": 2.5, "user": "u" },
         },
         "decided_at": "2026-01-05T10:04:00Z",
@@ -305,7 +305,7 @@ unexplained: [k1, s3, s4, x7, x6]
 ";
     let lines = "FILE: failed
   incident: the result has no key `incident`
-  incidents[0].causes[0].id: expected \"other\", found \"disk-peak-without-batch#1\"
+  incidents[0].causes[0].id: expected \"other\", found \"disk-peak-without-batch#k2\"
   incidents[0].events[1]: expected nothing, found \"s2\"
   incidents[1]: expected {\"tied\":1}, found nothing
 ";
@@ -806,7 +806,7 @@ rules:
 "#;
     let rules = file("decided.yaml", rules);
     let (_, text, _) = result(&run_with_input(&["run", "--rules", &rules], events));
-    let finding = "finding: overload#1 (overload at db, 2026-01-05T10:00:00Z), \
+    let finding = "finding: overload#1+2 (overload at db, 2026-01-05T10:00:00Z), \
                    decided at 2026-01-05T10:08:00Z, from 1, 2";
     assert!(text.contains(finding), "{text}");
     let (_, text, _) = result(&run_with_input(

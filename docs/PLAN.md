@@ -122,6 +122,7 @@ A module depends only on modules in the rows above.
 | `select` | selection of events by kind, tag and value |
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
+| `ids` | ids of created events and causes without an event |
 | `impact` | lost, dependent and rerouted entities |
 | `correlate` | application of the rules and creation of the report |
 | `explain` | satisfied and failed conditions for given events |

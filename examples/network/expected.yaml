@@ -4,47 +4,47 @@ incidents:
   # event, because both explain two events.
   - causes:
       - { id: f1, events: [u1, u2] }
-      - { id: "equipment_fault@switch-c#1", events: [u1, u2] }
-      - { id: "equipment_fault@ap-1#1", events: [u2] }
+      - { id: "equipment_fault@switch-c#u1", events: [u1, u2] }
+      - { id: "equipment_fault@ap-1#u2", events: [u2] }
     events: [u1, u2]
     links:
-      - { cause: "equipment_fault@switch-c#1", effect: u1, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-c#u1", effect: u1, rule: fault-cuts-off }
       - { cause: f1, effect: u1, rule: fault-cuts-off }
-      - { cause: "equipment_fault@ap-1#1", effect: u2, rule: fault-cuts-off }
-      - { cause: "equipment_fault@switch-c#1", effect: u2, rule: fault-cuts-off }
+      - { cause: "equipment_fault@ap-1#u2", effect: u2, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-c#u1", effect: u2, rule: fault-cuts-off }
       - { cause: f1, effect: u2, rule: fault-cuts-off }
   # The fault of switch-b does not cut off switch-d.
   - causes:
-      - { id: "equipment_fault@switch-d#1", events: [u3] }
+      - { id: "equipment_fault@switch-d#u3", events: [u3] }
     events: [u3]
     links:
-      - { cause: "equipment_fault@switch-d#1", effect: u3, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-d#u3", effect: u3, rule: fault-cuts-off }
   # Only a fault of switch-b explains all three events.
   - causes:
-      - { id: "equipment_fault@switch-b#1", events: [v1, v2, v3] }
-      - { id: "equipment_fault@switch-c#2", events: [v2, v3] }
-      - { id: "equipment_fault@ap-1#2", events: [v3] }
-      - { id: "equipment_fault@switch-a#1", events: [v1] }
+      - { id: "equipment_fault@switch-b#v1", events: [v1, v2, v3] }
+      - { id: "equipment_fault@switch-c#v2", events: [v2, v3] }
+      - { id: "equipment_fault@ap-1#v3", events: [v3] }
+      - { id: "equipment_fault@switch-a#v1", events: [v1] }
     events: [v1, v2, v3]
     links:
-      - { cause: "equipment_fault@switch-a#1", effect: v1, rule: fault-seen-by-neighbor }
-      - { cause: "equipment_fault@switch-b#1", effect: v1, rule: fault-seen-by-neighbor }
-      - { cause: "equipment_fault@switch-b#1", effect: v2, rule: fault-cuts-off }
-      - { cause: "equipment_fault@switch-c#2", effect: v2, rule: fault-cuts-off }
-      - { cause: "equipment_fault@ap-1#2", effect: v3, rule: fault-cuts-off }
-      - { cause: "equipment_fault@switch-b#1", effect: v3, rule: fault-cuts-off }
-      - { cause: "equipment_fault@switch-c#2", effect: v3, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-a#v1", effect: v1, rule: fault-seen-by-neighbor }
+      - { cause: "equipment_fault@switch-b#v1", effect: v1, rule: fault-seen-by-neighbor }
+      - { cause: "equipment_fault@switch-b#v1", effect: v2, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-c#v2", effect: v2, rule: fault-cuts-off }
+      - { cause: "equipment_fault@ap-1#v3", effect: v3, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-b#v1", effect: v3, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-c#v2", effect: v3, rule: fault-cuts-off }
   # Three causes explain the event equally well.
   - causes:
-      - { id: "equipment_fault@ap-1#3", events: [w1] }
-      - { id: "equipment_fault@switch-b#2", events: [w1] }
-      - { id: "equipment_fault@switch-c#3", events: [w1] }
+      - { id: "equipment_fault@ap-1#w1", events: [w1] }
+      - { id: "equipment_fault@switch-b#w1", events: [w1] }
+      - { id: "equipment_fault@switch-c#w1", events: [w1] }
     tied: 3
     events: [w1]
     links:
-      - { cause: "equipment_fault@ap-1#3", effect: w1, rule: fault-cuts-off }
-      - { cause: "equipment_fault@switch-b#2", effect: w1, rule: fault-cuts-off }
-      - { cause: "equipment_fault@switch-c#3", effect: w1, rule: fault-cuts-off }
+      - { cause: "equipment_fault@ap-1#w1", effect: w1, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-b#w1", effect: w1, rule: fault-cuts-off }
+      - { cause: "equipment_fault@switch-c#w1", effect: w1, rule: fault-cuts-off }
 impacts:
   - { entity: ap-1, lost: [], dependent: [door-reader], rerouted: [] }
   - { entity: switch-b, lost: [ap-1, switch-c], dependent: [door-reader], rerouted: [switch-d] }

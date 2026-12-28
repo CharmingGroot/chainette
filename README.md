@@ -95,8 +95,12 @@ fn evaluate(
 - `window` must be longer than the time that the events of one incident can span.
 - `arrival_delay` is the time after which all events are expected to have arrived.
   The absence of an event is confirmed only up to `as_of`.
-- Each run evaluates all events that it receives. The application stores the events
-  and compares the reports of consecutive runs.
+- Each run evaluates all events that it receives, and the application stores the
+  events. A result has the same
+  [id](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#ids-of-results)
+  in each run, so the application can recognize the results that it has already
+  processed. An incident is identified by the id of its first cause, which can change
+  if further events arrive.
 
 A condition that the rule format does not support can be registered as a Rust
 [function](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#function).
@@ -121,7 +125,7 @@ The first incident of the result:
 incident 1: u1, u2
   cause: f1 (equipment_fault at switch-b, 2026-01-05T14:00:00Z), explains u1, u2
     impact of a failure: 2 lost (ap-1, switch-c), 1 dependent (door-reader), 1 rerouted (switch-d)
-  other cause: equipment_fault@switch-c#1 (equipment_fault at switch-c, no event), explains u1, u2
+  other cause: equipment_fault@switch-c#u1 (equipment_fault at switch-c, no event), explains u1, u2
   ...
 ```
 

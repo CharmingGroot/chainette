@@ -72,8 +72,11 @@ pub struct Finding {
 impl Finding {
     /// Returns the created event.
     ///
-    /// The id consists of the rule id and a number, such as `paid-twice#1`. The
-    /// id is not stable between runs with different events.
+    /// The id consists of the rule id and the ids of the events that identify the
+    /// result, such as `paid-twice#p4`. An event that is not part of the result does not
+    /// change the id. The [reference] describes the composition of the id.
+    ///
+    /// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#ids-of-results
     pub fn event(&self) -> &Event {
         &self.event
     }
@@ -232,7 +235,8 @@ pub struct Cause {
 
 impl Cause {
     /// Returns the id of the event. For a cause without an event, the id consists
-    /// of the kind, the entity and a number, such as `device_down@switch-1#1`.
+    /// of the kind, the entity and the id of the first explained event, such as
+    /// `device_down@switch-1#u3`.
     pub fn id(&self) -> &str {
         &self.id
     }

@@ -27,6 +27,7 @@ mod event;
 mod explain;
 #[cfg(feature = "yaml")]
 mod file;
+mod ids;
 mod impact;
 mod matching;
 mod report;
