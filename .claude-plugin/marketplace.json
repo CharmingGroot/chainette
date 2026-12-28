@@ -1,0 +1,15 @@
+{
+  "name": "chainette",
+  "description": "Claude Code plugin for chainette, which correlates events into incidents with rules",
+  "owner": {
+    "name": "CharmingGroot",
+    "url": "https://github.com/CharmingGroot"
+  },
+  "plugins": [
+    {
+      "name": "chainette",
+      "source": "./plugins/chainette",
+      "description": "Write, validate, debug and test chainette correlation rules"
+    }
+  ]
+}

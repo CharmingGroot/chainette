@@ -64,7 +64,7 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `incidents` | list of incidents, sorted by time |
 | `incidents[].causes` | possible causes by rank, with `id`, `kind`, `entity`, `at` and the explained `events`. `at` is `null` for a cause without an event |
 | `incidents[].tied` | number of causes with the highest rank |
-| `incidents[].events` | ids of the explained events |
+| `incidents[].events` | ids of the explained input events. The events from which a cause was created are not included |
 | `incidents[].links` | links with `cause`, `effect`, `rule` and `version` |
 | `impacts` | impact of a failure for the entity of each selected cause, sorted by `entity`, with `lost`, `dependent` and `rerouted`. The list is empty if the topology does not define an impact |
 | `created` | events created with `emit`, with `rule`, `version`, `event`, `from` and `used` |
@@ -79,8 +79,9 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
 
 [Result](RULES.md#result) describes the meaning of these parts. Skipped rules do not
-change the exit status. The text output omits created events that another rule uses,
-and prints at most 10 entities for each part of an impact.
+change the exit status. The text output omits created events that another rule uses
+and the values of created events, and prints at most 10 entities for each part of an
+impact.
 
 ## test
 
@@ -99,7 +100,23 @@ unexplained: [p3]
 - Only the given keys are compared. A file without `created` accepts any created
   events, and `created: []` requires that no event is created.
 - A file without `skipped` requires that no rule is skipped.
-- Lists are compared completely and in order.
+- Lists are compared completely and in order. `created` lists the events of a rule by
+  time. A rule precedes the rules that use its events. Otherwise, the rules are sorted
+  by id.
+- Created events and pending rules have the following form:
+
+  ```yaml
+  created:
+    - rule: paid-twice
+      event: { kind: double_charge, entity: shop-b, values: { order_id: A4 } }
+      from: { p: [p4, p5] }
+  pending:
+    - { rule: paid-not-shipped, until: 2026-01-09T09:00:00Z, from: { paid: [p6] } }
+  ```
+
+- The id of a created event consists of the id of the rule and a number, such as
+  `paid-twice#1`. A cause without an event has an id such as
+  `device_down@switch-1#1`, which consists of the kind, the entity and a number.
 - `as_of` is used for the evaluation, unless `--as-of` is given.
 
 Each difference is printed on a separate line:

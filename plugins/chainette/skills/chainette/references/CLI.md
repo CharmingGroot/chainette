@@ -1,0 +1,168 @@
+# Command line
+
+`chainette` applies rules to events without Rust code. The results are identical to
+the results of the library.
+
+```text
+chainette check --rules <file> [--topology <file>]
+chainette run --rules <file> [options] [events]
+chainette test --rules <file> [options] <events> <expected>
+chainette explain --rules <file> [options] <events> [id]...
+```
+
+| Option | Commands | Description |
+|---|---|---|
+| `--rules <file>` | all | rule file, required |
+| `--topology <file>` | all | topology file, required if the rules use links or groups |
+| `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
+| `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
+| `--json` | `run` | prints the result as JSON |
+| `--rule <id>` | `explain` | explains only this rule |
+| `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
+
+[RULES.md](RULES.md) describes the rule file and the topology file.
+
+The absence of an event is confirmed only if its time limit ends at or before the
+time given by `--as-of`. The default is the time of the latest event. Rules that wait
+for the end of a time limit are listed as pending.
+
+## Events
+
+The event file contains one JSON object per line. `-` reads the standard input,
+which is the default for `run`.
+
+```json
+{"id": "p1", "at": "2026-01-05T10:00:00Z", "kind": "paid", "entity": "shop-a", "values": {"order_id": "A1"}}
+```
+
+| Key | Required | Description |
+|---|---|---|
+| `id` | yes | unique identifier |
+| `at` | yes | date and time with an offset, as defined by RFC 3339 |
+| `kind` | yes | type of the event |
+| `entity` | yes | entity where the event occurred |
+| `tags` | no | list of additional labels |
+| `values` | no | texts or numbers by name |
+| `source` | no | identifier of the original record |
+
+Unknown keys are reported as errors. The order of the lines has no effect on the
+result.
+
+## check
+
+`check` validates the rules and the topology. Errors include the file and the line.
+Without `--topology`, link kinds and group kinds are not verified.
+
+## run
+
+`run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings, the pending rules, the unexplained events,
+the ignored values and the skipped rules. `--json` prints an object with the following keys:
+
+| Key | Content |
+|---|---|
+| `as_of` | time up to which the events are complete |
+| `incidents` | list of incidents, sorted by time |
+| `incidents[].causes` | possible causes by rank, with `id`, `kind`, `entity`, `at` and the explained `events`. `at` is `null` for a cause without an event |
+| `incidents[].tied` | number of causes with the highest rank |
+| `incidents[].events` | ids of the explained input events. The events from which a cause was created are not included |
+| `incidents[].links` | links with `cause`, `effect`, `rule` and `version` |
+| `impacts` | impact of a failure for the entity of each selected cause, sorted by `entity`, with `lost`, `dependent` and `rerouted`. The list is empty if the topology does not define an impact |
+| `created` | events created with `emit`, with `rule`, `version`, `event`, `from` and `used` |
+| `created[].from` | ids of the matched events for each entry of the rule |
+| `created[].used` | `true` if another rule uses the event |
+| `pending` | rules that are not decided yet, sorted by time, with `rule`, `version`, `until` and `from` |
+| `pending[].until` | time at which the rule is decided |
+| `unexplained` | ids of the unexplained events |
+| `ignored` | values excluded by `above`, with `field`, `value` and `events` |
+| `skipped` | rules without a result, with `rule`, `version`, `max_comparisons` and `skipped_rules` |
+| `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
+| `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
+
+[Result](RULES.md#result) describes the meaning of these parts. Skipped rules do not
+change the exit status. The text output omits created events that another rule uses
+and the values of created events, and prints at most 10 entities for each part of an
+impact.
+
+## test
+
+`test` compares the result with an expected result. The expected result is a YAML or
+JSON file with the keys of `run --json`:
+
+```yaml
+as_of: 2026-01-05T19:00:00Z
+incidents:
+  - causes:
+      - { id: f1, events: [u1, u2] }
+    events: [u1, u2]
+unexplained: [p3]
+```
+
+- Only the given keys are compared. A file without `created` accepts any created
+  events, and `created: []` requires that no event is created.
+- A file without `skipped` requires that no rule is skipped.
+- Lists are compared completely and in order. `created` lists the events of a rule by
+  time. A rule precedes the rules that use its events. Otherwise, the rules are sorted
+  by id.
+- Created events and pending rules have the following form:
+
+  ```yaml
+  created:
+    - rule: paid-twice
+      event: { kind: double_charge, entity: shop-b, values: { order_id: A4 } }
+      from: { p: [p4, p5] }
+  pending:
+    - { rule: paid-not-shipped, until: 2026-01-09T09:00:00Z, from: { paid: [p6] } }
+  ```
+
+- The id of a created event consists of the id of the rule and a number, such as
+  `paid-twice#1`. A cause without an event has an id such as
+  `device_down@switch-1#1`, which consists of the kind, the entity and a number.
+- `as_of` is used for the evaluation, unless `--as-of` is given.
+
+Each difference is printed on a separate line:
+
+```text
+expected.yaml: failed
+  incidents[0].causes[1].id: expected "equipment_fault@ap-1#1", found "equipment_fault@switch-c#1"
+```
+
+The output of `run --json` can be used as the expected result after the result has
+been verified.
+
+## explain
+
+`explain` evaluates whether one match of a rule contains all given events. The
+conditions are evaluated one after another. The first condition that no combination
+of events satisfies is reported as failed.
+
+```sh
+chainette explain --rules rules.yaml --topology topology.yaml events.jsonl f1 u3
+```
+
+```text
+rule fault-cuts-off does not match
+  satisfied      `fault` selects events with kind `equipment_fault`: f1
+  satisfied      `lost` selects events with kind `unreachable`: u3
+  satisfied      `lost` occurs between -1m and 10m after `fault`: 2m
+  failed         a failure of `fault` cuts off `lost` over links `connected`: `switch-b` does not cut off `switch-d`
+  note: `--silent <entity>` evaluates a cause without an event
+```
+
+- Without `--rule`, all rules that select the given events are explained.
+- Without an id, `explain` evaluates whether a rule matches any events.
+- `--silent switch-c` evaluates whether a failure of `switch-c` without an event
+  explains the given events.
+- The ids of created events, such as `line-down#1`, are accepted.
+- [Skipped rules](RULES.md#skipped-rules) have no explanation and are listed as skipped.
+
+A rule that matches does not always determine the cause of an incident. If several
+causes explain the same event, `run` lists all of them by rank.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | completed |
+| 1 | error in a file or in the input |
+| 2 | invalid command line |
+| 3 | `test` found a difference |
