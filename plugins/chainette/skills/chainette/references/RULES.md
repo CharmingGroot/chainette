@@ -706,6 +706,20 @@ The limit is 1,000,000 comparisons for each rule and can be changed with
 - All other rules have the same results as in a rule set without the skipped rules.
   Events that only a skipped rule explains are listed as unexplained.
 
+The time limits and the relations determine the events that are compared:
+
+| Part of the rule | Effect on the number of comparisons |
+|---|---|
+| `time` | only events within the time limits are compared |
+| `same` | only events with the same value are compared |
+| `linked`, `cut_off` | only events at entities that the topology relates to each other are compared |
+| `kind`, `tag` and `value` limits | only events that an entry selects are compared |
+| `different`, `function` | no effect, because each event is compared |
+
+If several relations refer to an entry, the relation with the fewest values is used. For
+tags, groups and links with several values, some of the other events within the time limits
+are compared as well.
+
 If a rule relates `n` events of one entity to each other, the number of comparisons
 grows with the square of `n`. A shorter time limit, a relation with a more specific
 field or an additional `value` limit reduces the number. Rules with `count: 0` or

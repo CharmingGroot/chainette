@@ -16,6 +16,13 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Changed
+
+- `chainette`: a rule compares only events with the same value or with related entities, if
+  the rule contains `same`, `linked` or `cut_off`. The number of comparisons decreases with
+  the number of different values, and a rule that was skipped can now have results. The
+  results of all other rules are unchanged (#52)
+
 ## 0.4.0 (2026-12-28)
 
 ### Added
