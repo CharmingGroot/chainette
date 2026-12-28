@@ -73,6 +73,31 @@ rules:
 The feature `yaml` reads rules and topologies from YAML. Without it, the library
 has no dependencies, and rules are created with `Rule::new`.
 
+An application can run the rules periodically. It creates the `Correlator` once
+and passes the recent events to each run:
+
+```rust
+use std::time::SystemTime;
+
+use chainette::{Correlator, Errors, Event, EventError, Report, TimeSpan, Timestamp};
+
+fn evaluate(
+    correlator: &Correlator,
+    events_since: impl Fn(Timestamp) -> Vec<Event>,
+    window: TimeSpan,
+    arrival_delay: TimeSpan,
+) -> Result<Report, Errors<EventError>> {
+    let as_of = Timestamp::from(SystemTime::now()) - arrival_delay;
+    correlator.run(events_since(as_of - window), as_of)
+}
+```
+
+- `window` must be longer than the time that the events of one incident can span.
+- `arrival_delay` is the time after which all events are expected to have arrived.
+  The absence of an event is confirmed only up to `as_of`.
+- Each run evaluates all events that it receives. The application stores the events
+  and compares the reports of consecutive runs.
+
 A condition that the rule format does not support can be registered as a Rust
 [function](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#function).
 
