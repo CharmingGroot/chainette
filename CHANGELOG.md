@@ -29,6 +29,8 @@ chainette is at version 0.x.
   the topology (#11).
 - `chainette-cli`: `run` prints the impact for the selected causes, with the key `impacts`
   in the output of `--json` (#11).
+- Plugin for Claude Code in `plugins/chainette`, with instructions for writing, validating
+  and testing rules (#35).
 - `chainette-cli`: the option `--max-comparisons`, and the key `skipped` in the output of
   `run --json` (#11).
 

@@ -102,6 +102,22 @@ incident 1: u1, u2
 `chainette explain` prints the first condition that failed for given events, and
 `chainette test` compares the result with an expected result.
 
+## AI agents
+
+An agent can use the command line directly: `run --json` prints the result as JSON, and
+`test` reports a difference with the exit status. The
+[plugin for Claude Code](https://github.com/CharmingGroot/chainette/tree/main/plugins/chainette)
+contains instructions for writing, validating and testing rules:
+
+```text
+/plugin marketplace add CharmingGroot/chainette
+/plugin install chainette@chainette
+```
+
+Other agents can use the same instructions in
+[SKILL.md](https://github.com/CharmingGroot/chainette/blob/main/plugins/chainette/skills/chainette/SKILL.md).
+The agent writes the rules. The result is determined by the rules only.
+
 ## Out of scope
 
 - collection, parsing and classification of logs

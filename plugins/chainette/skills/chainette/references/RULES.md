@@ -1,0 +1,618 @@
+# Rule and topology files
+
+A topology file defines entities, their links and their groups. A rule file
+defines how events are correlated. Both files are YAML. Unknown keys, undefined
+names and duplicate keys are reported as errors.
+
+## Events
+
+Events are classified before they are passed to chainette. An event has the
+following fields:
+
+| Field | Description | Example |
+|---|---|---|
+| kind | type of the event | `disk_peak` |
+| entity | entity where the event occurred | `db-01` |
+| time | time of occurrence, `at` in an event file | `2026-01-05T10:00:00Z` |
+| tags | additional labels, optional | `alarm` |
+| values | named texts or numbers, optional | `order_id: B7`, `celsius: 81` |
+| source | identifier of the original record, optional | `line-1093` |
+
+A record classified into several kinds produces several events with the same
+source. These events are counted once by `count` and cannot match two entries of
+the same rule.
+
+## Topology
+
+```yaml
+undirected: [connected]
+dependent: { uses: from }
+origins: [noc]
+links:
+  - [web-01, uses, db-01]
+  - [app-02, uses, db-01]
+  - [switch-1, connected, noc]
+  - [db-01, connected, switch-1]
+  - [pump-1, supplies, press-1]
+groups:
+  site:
+    north: [db-01, web-01]
+  line:
+    line-1: [press-1, press-2]
+```
+
+| Key | Description |
+|---|---|
+| `links` | list of `[from, kind, to]`, for example `[web-01, uses, db-01]` if `web-01` uses `db-01` |
+| `undirected` | link kinds that apply in both directions |
+| `dependent` | link kinds that define a dependence, and the dependent entity of the link, `from` or `to` |
+| `origins` | entities from which reachability is evaluated for `cut_off` and the impact |
+| `groups` | group kind, group name and members |
+
+Link kinds and group kinds are defined by the user. A relation in a rule follows
+links of one kind. A path over several link kinds has to be added to the file as
+a separate link kind.
+
+Entities do not have to be defined in the topology. An entity without links or
+groups does not match `linked`, `cut_off` or a group relation.
+
+## Rules
+
+```yaml
+rules:
+  - id: disk-peak-with-slow-users
+    events:
+      - { as: peak, kind: disk_peak }
+      - { as: slow, kind: slow_response, count: { gte: 1 } }
+    relate:
+      - { linked: uses, from: slow, to: peak }
+    time:
+      - { from: peak, to: slow, max: 10m }
+    emit: { kind: overloaded_disk, entity: peak }
+```
+
+This rule creates an `overloaded_disk` event if slow responses occur within 10
+minutes after a disk peak, at entities that use the entity with the disk peak.
+With `cause: peak` instead of `emit`, the rule defines the disk peak as the cause
+of the slow responses.
+
+An event can match any number of rules.
+
+| Key | Required | Description |
+|---|---|---|
+| `id` | yes | unique identifier, included in each result |
+| `version` | no | integer, included in each result (default: 1) |
+| `events` | yes | events that the rule requires |
+| `relate` | no | relations between the events, all of which must be satisfied |
+| `time` | with two or more entries in `events` | time limits between the events, all of which must be satisfied |
+| `cause` or `emit` | exactly one | result of the rule |
+
+## events
+
+| Key | Description |
+|---|---|
+| `as` | name of the entry within the rule, required |
+| `kind`, `kinds` | one kind, or a list of accepted kinds |
+| `tag`, `tags` | one tag, or a list of accepted tags |
+| `value` | numeric limits, and the comparison with the other members of a group |
+| `count`, `sum`, `span` | required number of events, required sum of a value, and the time in which they must be reached |
+| `silent` | `allowed` includes entities without the event |
+
+Each entry requires a kind or a tag. If both are given, an event must match
+both.
+
+### count and span
+
+| Form | Matches |
+|---|---|
+| no `count` | a single event, with one evaluation of the rule per matching event |
+| `count: { gte: 3 }` | all matching events, if there are at least 3 |
+| `count: { gte: 3, distinct: entity }` | all matching events, if they occurred at 3 or more different entities |
+| `count: 0` | the absence of a matching event |
+
+`distinct` accepts the same names as `same` in `relate`. Events without the
+value are excluded. If an entry lists `tags`, `distinct: tag` counts only the
+listed tags.
+
+`span` limits the time between the first and the last event of the count. The
+limit is inclusive. `span` is required
+if the rule has no other entry. Overlapping time spans that reach the minimum are
+combined into one result. For example, five restarts at intervals of 5 minutes
+produce one result for `count: { gte: 3 }` and `span: 15m`.
+
+```yaml
+rules:
+  - id: many-hot-machines
+    events:
+      - as: hot
+        kind: temperature
+        value: { celsius: { gte: 80 } }
+        count: { gte: 2, distinct: entity }
+        span: 10m
+    relate:
+      - { same: { group: line }, of: [hot] }
+    emit: { kind: line_hot, entity: hot }
+```
+
+### sum
+
+`sum` maps the name of a value to the minimum sum of the matching events. The
+following rule matches if the refunds of a customer reach 1000 within a day:
+
+```yaml
+rules:
+  - id: large-refunds
+    events:
+      - { as: r, kind: refund, sum: { amount: { gte: 1000 } }, span: 1d }
+    relate:
+      - { same: customer, of: [r] }
+    emit: { kind: refund_spike, entity: r, keep: [customer] }
+```
+
+- `sum` selects all matching events in the same way as `count`. If both are given,
+  both minimums must be reached within `span`.
+- Events without the value, and events with a text instead of a number, are
+  excluded.
+- Events with the same `source` and the same number are added once.
+- Negative numbers reduce the sum. The minimum must be positive.
+- Decimal numbers are added without visible rounding errors: 0.7 and 0.1 reach a
+  minimum of 0.8.
+
+### value
+
+`value` maps the name of a value to its limits: `gt`, `gte`, `lt` and `lte`.
+Events without the value, and events with a text instead of a number, do not
+match.
+
+```yaml
+rules:
+  - id: cold-storage-warms-up
+    events:
+      - { as: t, kind: temperature, value: { celsius: { gt: -10, lt: 60 } } }
+    emit: { kind: storage_warm, entity: t }
+```
+
+`peers` compares the value with the median of the other members of a group. The
+following rule matches if a machine vibrates at least twice as much as the other
+machines of its line:
+
+```yaml
+rules:
+  - id: vibration-stands-out
+    events:
+      - as: v
+        kind: vibration
+        value:
+          mm_per_s:
+            gte: 2
+            peers: { group: line, ratio: { gte: 2 }, count: { gte: 3 }, within: 1m }
+    emit: { kind: vibration_outlier, entity: v }
+```
+
+| Key | Description |
+|---|---|
+| `group` | group kind in the topology |
+| `ratio` | limits for the value divided by the median: `gt`, `gte`, `lt` and `lte`, each positive |
+| `count` | minimum number of other members with a value |
+| `within` | maximum time between the event and the values of the other members, before or after the event |
+
+- All keys are required. The other limits of the value are optional.
+- Each member is represented by its value closest in time to the event. If two
+  values are equally close, the earlier one is used.
+- Only events of the same kind are compared. If the entry lists tags, the events
+  of the other members also require one of these tags.
+- If the entity belongs to several groups of this kind, the members of all these
+  groups are included.
+- The comparison is decided when `within` has passed after the event, because a
+  closer value can occur until then. An event created by the rule has this time or
+  a later one.
+- If the median is 0, a positive value exceeds every ratio. If the median is
+  negative, the event does not match.
+
+### silent
+
+A failed entity may be unable to send an event. With `silent: allowed`, the rule
+also evaluates entities without the event. The key is accepted only for the
+cause of a rule. The entry requires exactly one `kind` and a `linked` or
+`cut_off` relation to an entry other than `count: 0`. The relation determines the
+entities to evaluate. Origins are excluded.
+
+```yaml
+rules:
+  - id: silent-device-cuts-off
+    events:
+      - { as: device, kind: device_down, silent: allowed }
+      - { as: lost, kind: unreachable, count: { gte: 1 } }
+    relate:
+      - { cut_off: connected, from: device, to: lost }
+    time:
+      - { from: device, to: lost, min: -1m, max: 10m }
+    cause: device
+```
+
+- The time of the failure is unknown. The rule matches if at least one time
+  satisfies all time limits. In the example, the `unreachable` events of one
+  failure occur within 11 minutes.
+- Later events of the same entity result in a separate cause.
+- Several rules with the same kind refer to the same cause if a common time
+  satisfies the time limits of all rules.
+- If the entity sent the event, the event is used for all events that it explains.
+
+## relate
+
+| Relation | Condition |
+|---|---|
+| `{ same: entity, of: [a, b] }` | the events occurred at the same entity |
+| `{ same: { group: site }, of: [a, b] }` | the entities belong to the same group of kind `site` |
+| `{ same: kind, of: [a, b] }` | the events have the same kind |
+| `{ same: tag, of: [a, b] }` | the events have a common tag |
+| `{ same: order_id, of: [a, b] }` | the values of `order_id` are equal |
+| `{ different: entity, of: [a, b] }` | the events occurred at different entities |
+| `{ linked: uses, from: a, to: b }` | one `uses` link leads from the entity of `a` to the entity of `b` |
+| `{ linked: uses, from: a, to: b, hops: 3 }` | at most 3 `uses` links lead from the entity of `a` to the entity of `b` |
+| `{ cut_off: connected, from: a, to: b }` | no origin reaches the entity of `b` if the entity of `a` fails |
+
+- `same` requires one common value for all events in `of`. Events without a
+  value for the field do not match.
+- `of` with one name groups the events of that entry. For example,
+  `{ same: order_id, of: [x] }` evaluates `count` separately for each order.
+- `different` accepts the same names as `same` and requires that the events have no
+  common value. The section [different](#different) contains an example.
+- A relation between two or more entries requires at least one entry without
+  `count`.
+- If a value is named `entity`, `kind` or `tag`, use `{ value: entity }`.
+- An entity is also cut off by its own failure. An unreachable device is therefore a
+  possible cause of its own event.
+- `cut_off` considers all paths. An entity with a remaining path to an origin is
+  not cut off. Each failure is evaluated separately, without the failures of
+  other entities.
+
+### different
+
+`{ same: { group: line }, of: [a, b] }` also matches two events at the same machine.
+Add `different` if the events must occur at different machines of the line:
+
+```yaml
+rules:
+  - id: jam-spreads
+    events:
+      - { as: first, kind: jam }
+      - { as: next, kind: jam, count: { gte: 1 } }
+    relate:
+      - { same: { group: line }, of: [first, next] }
+      - { different: entity, of: [first, next] }
+    time:
+      - { from: first, to: next, max: 5m }
+    emit: { kind: line_jam, entity: first }
+```
+
+- `of` contains at least two entries, and at most one of them can have `count` or
+  `sum`, including `count: 0`. Each event of this entry is compared with the events
+  of the other entries. The events of this entry are not compared with each other.
+  `distinct` counts the different values among them.
+- Three entries without `count` must have three different values.
+- Events with several values, such as tags or groups, must not have any of these
+  values in common.
+- Events without a value for the field do not match. With `count: 0`, such an event
+  does not prevent the result.
+- `ignore` does not affect `different`.
+
+### function
+
+A condition that the other relations do not support can be implemented as a Rust
+function. The rule refers to the function by name. The following rule matches if
+a refund exceeds the payment:
+
+```yaml
+rules:
+  - id: refund-exceeds-payment
+    events:
+      - { as: paid, kind: paid }
+      - { as: refund, kind: refund }
+    relate:
+      - { same: order_id, of: [paid, refund] }
+      - { function: exceeds, of: [refund, paid] }
+    time:
+      - { from: paid, to: refund, max: 30d }
+    emit: { kind: wrong_refund, entity: refund, keep: [order_id] }
+```
+
+The application registers the function before it reads the rules:
+
+```rust
+let functions = Functions::new().with("exceeds", |events| {
+    let amount = |event: &Event| event.value("amount").and_then(|value| value.as_number());
+    match (amount(events[0]), amount(events[1])) {
+        (Some(first), Some(second)) => first > second,
+        _ => false,
+    }
+});
+let rules = RuleSet::from_yaml_with(text, functions)?;
+```
+
+- The function receives one event for each name in `of`, in the same order, and
+  returns `true` if the condition is satisfied.
+- `of` with one name evaluates each event of that entry separately.
+- At most one entry in `of` can have `count` or `sum`, including `count: 0`. The
+  function is called for each event of this entry separately, and only events
+  with the result `true` are counted.
+- If no event of an entry with `count: 0` satisfies the other relations and time
+  limits, the event is absent, and the function is not called.
+- An entry with `silent: allowed` is not accepted, because its event can be
+  missing.
+- The function must return the same result for the same events. A function that
+  reads the current time or external data can change the result between two
+  evaluations of the same events.
+- A name without a registered function is an error. The `chainette` command
+  cannot register functions and rejects such rules.
+
+## time
+
+`{ from: a, to: b, max: 10m }` requires `b` to occur between 0 and 10 minutes
+after `a`. `min` sets the lower limit. Both limits are inclusive.
+
+A negative `min` accepts events in reverse order. To compensate for clock
+differences of up to one minute, extend both limits: `min: -1m, max: 11m`.
+
+Durations are integers with one of the units `ms`, `s`, `m`, `h` or `d`.
+Combined units are not supported: use `90m` instead of `1h30m`.
+
+Time limits must connect all entries of a rule, either directly or through
+entries other than `count: 0`.
+
+The absence of an event is confirmed after the time limit has passed. Each
+evaluation receives the time up to which the events are complete. If a shipment
+is expected within 48 hours of a payment, the rule produces no result before the
+48 hours have passed. Until then, the rule is reported as [pending](#result).
+
+An absent event can also precede another event. The following rule matches a disk
+peak without a backup in the previous 30 minutes:
+
+```yaml
+rules:
+  - id: disk-peak-without-backup
+    events:
+      - { as: peak, kind: disk_peak }
+      - { as: backup, kind: backup_start, count: 0 }
+    relate:
+      - { same: entity, of: [backup, peak] }
+    time:
+      - { from: backup, to: peak, max: 30m }
+    emit: { kind: unplanned_disk_load, entity: peak }
+```
+
+## cause and emit
+
+`cause: a` defines `a` as the cause of all other events of the rule. The entry
+must not have a `count`. The section [Result](#result) describes the selection
+between several causes.
+
+`emit` creates an event that other rules can use:
+
+| Key | Description |
+|---|---|
+| `kind` | kind of the created event |
+| `entity` | name of the entry that provides the entity (the latest event, if there are several) |
+| `keep` | names of the values to copy |
+
+- The time of the created event is the time at which all conditions were
+  satisfied: the time of the latest event, the end of the time limit for an
+  absent event, or the end of `within` for a comparison with `peers`.
+- If further events extend a `count` with `span`, the created event has the time of the
+  last one. An effect that occurs before this time requires a negative `min` in the
+  rule that uses the created event.
+- Values in `keep` are copied from the event that provides the entity. If this
+  event does not have the value, the latest event with the value is used.
+- The created event has no tags.
+- The entity is always the entity of an event. The name of a group, such as a site, is
+  not part of the created event.
+- A rule produces one result for each matching event of an entry without
+  `count`, also if the results contain the same events. If all entries have a
+  `count`, the rule produces one result for each group of events.
+- If two entries without `count` match the same two events in both orders, the rule
+  produces one result for each entity.
+
+```yaml
+rules:
+  - id: paid-not-shipped
+    events:
+      - { as: paid, kind: paid }
+      - { as: shipped, kind: shipped, count: 0 }
+    relate:
+      - { same: order_id, of: [paid, shipped] }
+    time:
+      - { from: paid, to: shipped, max: 48h }
+    emit: { kind: shipment_overdue, entity: paid, keep: [order_id] }
+
+  - id: many-overdue-shipments
+    events:
+      - { as: o, kind: shipment_overdue, count: { gte: 10 }, span: 1d }
+    relate:
+      - { same: entity, of: [o] }
+    emit: { kind: shipping_stopped, entity: o }
+```
+
+A rule is applied after the rules that create its events. The order in the file
+has no effect. Circular dependencies between rules are reported as errors.
+
+## context
+
+`context` lists the kinds of events that do not require an explanation, such as
+the start of a scheduled job. Rules can use these events, but the result does
+not list them as unexplained.
+
+```yaml
+context: [backup_start]
+```
+
+## ignore
+
+`ignore` excludes values from `same`. This prevents a value shared by unrelated
+events, such as a guest customer or a proxy address, from relating these events.
+
+```yaml
+ignore:
+  - { same: customer, values: [guest, "0"] }
+  - { same: address, above: 500 }
+rules:
+  - id: repeated-refunds
+    events:
+      - { as: r, kind: refund, count: { gte: 3 }, span: 1d }
+    relate:
+      - { same: customer, of: [r] }
+    emit: { kind: refund_series, entity: r, keep: [customer] }
+
+  - id: failures-from-one-address
+    events:
+      - { as: f, kind: request_failed, count: { gte: 5 }, span: 10m }
+    relate:
+      - { same: address, of: [f] }
+    emit: { kind: repeated_failures, entity: f, keep: [address] }
+```
+
+| Key | Description |
+|---|---|
+| `same` | field, in the same form as in `relate` |
+| `values` | texts or numbers to exclude (texts that consist of digits require quotes) |
+| `above` | excludes each value that occurs in more than this number of input events |
+
+`same` treats an excluded value as missing. `distinct` is not affected. The
+result lists the values excluded by `above`. No limit applies by default.
+
+## Result
+
+The result of a run contains:
+
+| Part | Content |
+|---|---|
+| incidents | events with a common cause |
+| findings | events created with `emit` that no other rule uses |
+| pending rules | matches that depend on events after the time of the evaluation |
+| unexplained events | input events that are not part of an incident or a created event, except for `context` kinds |
+| ignored values | values excluded by `above` |
+| skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
+
+An incident contains the explained events, the possible causes and the links
+between them. Each link includes the id and the version of the rule.
+
+Causes and effects are combined across rules. If a pressure loss causes
+overheating, and the overheating causes defects, the pressure loss is the cause of
+all these events. A created event is explained if all events that it was created
+from are explained.
+
+If several causes explain the same event, they are ranked as follows:
+
+1. The cause that explains the most input events is selected.
+2. If the numbers are equal, a cause with an event ranks higher than a cause
+   without an event.
+3. If the causes are still equal, the incident is reported as a tie with all of
+   these causes.
+
+Each explained event belongs to one incident. The incident also lists the other
+causes that explain at least one of its events. If such a cause explains further
+events, these events form a separate incident.
+
+A failure without an event often results in a tie. If only one device is
+unreachable, a failure of the device and a failure of each device on its only path
+explain the event equally well. Additional rules, such as a rule for events of
+neighboring devices, resolve the tie.
+
+### Impact
+
+The impact contains the entities that are affected if the entity of a cause fails. It
+depends only on the topology. The rules and the events do not change it.
+
+| Part | Entities |
+|---|---|
+| lost | no origin reaches the entity after the failure |
+| dependent | the entity depends on the failed entity or on a lost entity, directly or over other dependent entities |
+| rerouted | a shortest path from an origin leads over the failed entity, and another path remains |
+
+In the following topology, a failure of `switch-b` has three effects: `db` is lost, `web`
+is dependent and `switch-c` is rerouted.
+
+```yaml
+undirected: [connected]
+dependent: { uses: from }
+origins: [gateway]
+links:
+  - [gateway, connected, switch-a]
+  - [gateway, connected, switch-b]
+  - [switch-a, connected, switch-c]
+  - [switch-b, connected, switch-c]
+  - [switch-b, connected, db]
+  - [web, uses, db]
+```
+
+- `dependent: { uses: from }` states that `web` depends on `db` in `[web, uses, db]`.
+  With `{ supplies: to }`, `press` depends on `pump` in `[pump, supplies, press]`.
+- Link kinds in `dependent` define no paths for the impact. All other link kinds with a
+  path from an origin define lost and rerouted entities.
+- Each entity is contained in one part only. The parts apply in the order of the table.
+- An entity is dependent if one of the entities that it depends on is affected. The
+  topology cannot state that another entity replaces it.
+- Entities behind a dependent entity are not reported as lost, because it does not
+  necessarily fail.
+- The impact assumes a failure of the entity. A cause such as high load does not always
+  have this effect.
+
+The impact is determined with `Topology::impact_of` or `chainette run`, which prints it
+for the selected causes. It is omitted if the topology contains neither `dependent` nor a
+path from an origin.
+
+### Pending rules
+
+A rule is pending if it would match without further events, but a later event can
+still prevent or change the match. This applies to a rule with `count: 0` before the end of
+its time limit, and to a rule with `peers` before the end of `within`. Each entry
+contains the rule, the events found so far and the time at which the match is
+decided.
+
+- Pending rules create no event and no causal link. Their events are listed as
+  unexplained unless another rule explains them or `context` contains their kind.
+- A rule that uses the event of a pending rule is not listed.
+- A cause without an event (`silent: allowed`) is not listed.
+
+### Skipped rules
+
+A rule compares events with the events that are already assigned to its entries.
+The number of comparisons determines the time and the memory that the rule requires.
+The limit is 1,000,000 comparisons for each rule and can be changed with
+`Correlator::with_max_comparisons` or `--max-comparisons`.
+
+- A rule above the limit has no result. Partial results are not reported.
+- A rule that uses the events of a skipped rule is skipped as well. Otherwise, a rule
+  with `count: 0` would treat the missing events as absent.
+- All other rules have the same results as in a rule set without the skipped rules.
+  Events that only a skipped rule explains are listed as unexplained.
+
+If a rule relates `n` events of one entity to each other, the number of comparisons
+grows with the square of `n`. A shorter time limit, a relation with a more specific
+field or an additional `value` limit reduces the number. Rules with `count: 0` or
+`peers` are evaluated a second time to find pending matches, and both evaluations
+are counted. The comparison with the median of a group is not counted.
+
+## Errors
+
+All errors in the rules are reported together. Each error includes the first
+line of the rule:
+
+```text
+line 2: rule `disk-peak-with-slow-users`: no event is named `slwo`
+line 14: rule `paid-not-shipped`: neither `cause` nor `emit` is given
+```
+
+Reading stops at an unknown key or a value of an invalid type.
+
+## Limitations
+
+The following conditions have no key in the rule format:
+
+- the comparison of values between two events
+- the time between two events as a value, for example to compare two durations
+- the selection of the previous or next event of a kind
+- the simultaneous failure of several entities in `cut_off`
+
+A [function](#function) can compare the values or the times of the events of a
+rule. The other conditions can be computed before the events are passed to
+chainette and represented by a separate event kind.

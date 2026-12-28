@@ -13,7 +13,7 @@ following fields:
 |---|---|---|
 | kind | type of the event | `disk_peak` |
 | entity | entity where the event occurred | `db-01` |
-| time | time of occurrence | |
+| time | time of occurrence, `at` in an event file | `2026-01-05T10:00:00Z` |
 | tags | additional labels, optional | `alarm` |
 | values | named texts or numbers, optional | `order_id: B7`, `celsius: 81` |
 | source | identifier of the original record, optional | `line-1093` |
@@ -261,6 +261,8 @@ rules:
 - A relation between two or more entries requires at least one entry without
   `count`.
 - If a value is named `entity`, `kind` or `tag`, use `{ value: entity }`.
+- An entity is also cut off by its own failure. An unreachable device is therefore a
+  possible cause of its own event.
 - `cut_off` considers all paths. An entity with a remaining path to an origin is
   not cut off. Each failure is evaluated separately, without the failures of
   other entities.
@@ -396,9 +398,14 @@ between several causes.
 - The time of the created event is the time at which all conditions were
   satisfied: the time of the latest event, the end of the time limit for an
   absent event, or the end of `within` for a comparison with `peers`.
+- If further events extend a `count` with `span`, the created event has the time of the
+  last one. An effect that occurs before this time requires a negative `min` in the
+  rule that uses the created event.
 - Values in `keep` are copied from the event that provides the entity. If this
   event does not have the value, the latest event with the value is used.
 - The created event has no tags.
+- The entity is always the entity of an event. The name of a group, such as a site, is
+  not part of the created event.
 - A rule produces one result for each matching event of an entry without
   `count`, also if the results contain the same events. If all entries have a
   `count`, the rule produces one result for each group of events.
@@ -562,7 +569,7 @@ contains the rule, the events found so far and the time at which the match is
 decided.
 
 - Pending rules create no event and no causal link. Their events are listed as
-  unexplained unless another rule explains them.
+  unexplained unless another rule explains them or `context` contains their kind.
 - A rule that uses the event of a pending rule is not listed.
 - A cause without an event (`silent: allowed`) is not listed.
 
