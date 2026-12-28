@@ -6,6 +6,8 @@ incidents:
     links:
       - { cause: "disk-peak-without-batch#1", effect: s1, rule: users-slowed-by-disk-load }
       - { cause: "disk-peak-without-batch#1", effect: s2, rule: users-slowed-by-disk-load }
+impacts:
+  - { entity: db-1, lost: [], dependent: [web-1, web-2], rerouted: [] }
 created:
   - rule: disk-peak-without-batch
     event: { kind: unplanned_disk_load, entity: db-1, at: 2026-01-05T09:00:00Z }

@@ -18,7 +18,8 @@ An entity can be a server, a machine, an account or a payment provider. Event
 kinds, link kinds and entity names are defined by the user.
 
 The output contains incidents with their likely causes, findings such as
-repeated or missing events, and the rules and paths that led to each result. A
+repeated or missing events, the entities affected by a failure of a cause, and the rules
+and paths that led to each result. A
 cause can be an entity without an event, such as a switch without power.
 
 The result is deterministic: the same events, topology and rules produce the same
@@ -93,6 +94,7 @@ The first incident of the result:
 ```text
 incident 1: u1, u2
   cause: f1 (equipment_fault at switch-b, 2026-01-05T14:00:00Z), explains u1, u2
+    impact of a failure: 2 lost (ap-1, switch-c), 1 dependent (door-reader), 1 rerouted (switch-d)
   other cause: equipment_fault@switch-c#1 (equipment_fault at switch-c, no event), explains u1, u2
   ...
 ```

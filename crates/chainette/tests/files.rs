@@ -366,8 +366,20 @@ fn messages_use_the_keys_of_the_file() {
         ),
         (
             "link: []\n",
-            "line 1: unknown field `link`, expected one of `links`, `undirected`, `origins`, \
-             `groups`",
+            "line 1: unknown field `link`, expected one of `links`, `undirected`, \
+             `dependent`, `origins`, `groups`",
+        ),
+        (
+            "links: [[a, uses, b]]\ndependent:\n  uses: form\n",
+            "line 3: unknown variant `form`, expected `from` or `to`",
+        ),
+        (
+            "links: [[a, uses, b]]\nundirected: [uses]\ndependent:\n  uses: from\n",
+            "line 4: the kind `uses` is both undirected and dependent",
+        ),
+        (
+            "links: [[a, uses, b]]\ndependent:\n  use: from\n",
+            "line 3: the kind `use` is not used by any link",
         ),
     ] {
         assert_eq!(Topology::from_yaml(text).unwrap_err().to_string(), expected);
@@ -376,6 +388,19 @@ fn messages_use_the_keys_of_the_file() {
         let errors = Topology::from_yaml(&format!("links:\n  - {link}\n")).unwrap_err();
         assert_eq!(lines(&errors), [Some(2)], "{errors}");
     }
+}
+
+#[test]
+fn the_dependent_entity_is_one_end_of_a_link() {
+    let topology = Topology::from_yaml(
+        "links: [[web, uses, db], [pump, supplies, press]]
+dependent: { uses: from, supplies: to }
+",
+    )
+    .unwrap();
+    assert_eq!(topology.impact_of("db").unwrap().dependent(), ["web"]);
+    assert_eq!(topology.impact_of("pump").unwrap().dependent(), ["press"]);
+    assert!(topology.impact_of("web").unwrap().is_empty());
 }
 
 #[test]

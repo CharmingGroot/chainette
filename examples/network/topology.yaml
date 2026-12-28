@@ -1,5 +1,6 @@
 undirected: [connected]
 origins: [gateway]
+dependent: { uses: from }
 links:
   - [gateway, connected, switch-a]
   - [gateway, connected, switch-b]
@@ -8,6 +9,7 @@ links:
   # switch-d has a second path over switch-a.
   - [switch-a, connected, switch-d]
   - [switch-b, connected, switch-d]
+  - [door-reader, uses, ap-1]
 groups:
   line:
     line-7: [switch-b/p1, switch-c/p1]

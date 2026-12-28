@@ -26,6 +26,7 @@ mod event;
 mod explain;
 #[cfg(feature = "yaml")]
 mod file;
+mod impact;
 mod matching;
 mod report;
 mod rules;
@@ -38,6 +39,7 @@ pub use event::{Event, Number, TimeSpan, Timestamp, TimestampError, Value};
 pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanation};
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem};
+pub use impact::Impact;
 pub use report::{
     Cause, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped,
 };
@@ -45,4 +47,4 @@ pub use rules::{
     Count, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError,
     RuleProblem, RuleSet, RuleSetBuilder, TimeLimit,
 };
-pub use topology::{Topology, TopologyBuilder, TopologyError};
+pub use topology::{LinkEnd, Topology, TopologyBuilder, TopologyError};

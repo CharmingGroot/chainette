@@ -120,7 +120,7 @@ A module depends only on modules in the rows above.
 | `select` | selection of events by kind, tag and value |
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
-| `impact` | lost, reroutable and dependent entities |
+| `impact` | lost, dependent and rerouted entities |
 | `correlate` | application of the rules and creation of the report |
 | `explain` | satisfied and failed conditions for given events |
 | `compare` | differences between two reports |
@@ -138,14 +138,14 @@ remaining steps follow in later minor releases.
 4. `cause`, selection between causes, causes without events
 5. Command line with `run`, `check`, `test` and `explain`
 6. `sum`, comparison with a group, pending rules, registered functions
-7. Impact and limits
+7. Impact and limits for comparisons
 8. Evaluation on synthetic networks and on independent data, comparison of two
    rule versions
 
 ## Out of scope
 
 - comparison of values or durations between events
-- simultaneous failure of several entities in `cut_off`
+- simultaneous failure of several entities in `cut_off` and in the impact
 - comparison of an entity with its own history, which requires stored data
 - incremental processing of single events
 - persistent incident identifiers across runs

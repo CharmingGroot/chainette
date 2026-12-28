@@ -9,10 +9,21 @@ use crate::Errors;
 /// A topology is immutable. Use [`Topology::builder`] to create one.
 #[derive(Debug, Clone, Default)]
 pub struct Topology {
-    names: Vec<String>,
-    links: BTreeMap<String, Vec<Vec<usize>>>,
-    origins: Vec<usize>,
+    pub(crate) names: Vec<String>,
+    pub(crate) links: BTreeMap<String, Vec<Vec<usize>>>,
+    pub(crate) origins: Vec<usize>,
+    /// The dependent entities of each entity, for each kind that defines a dependence.
+    pub(crate) dependents: BTreeMap<String, BTreeMap<usize, Vec<usize>>>,
     groups: Groups,
+}
+
+/// One of the two entities of a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkEnd {
+    /// The first entity, such as `web` in `link("web", "uses", "db")`.
+    From,
+    /// The second entity, such as `db` in `link("web", "uses", "db")`.
+    To,
 }
 
 /// The kind and name of the groups of each entity.
@@ -193,7 +204,7 @@ impl Topology {
         seen
     }
 
-    fn index(&self, entity: &str) -> Option<usize> {
+    pub(crate) fn index(&self, entity: &str) -> Option<usize> {
         self.names
             .binary_search_by(|name| name.as_str().cmp(entity))
             .ok()
@@ -212,6 +223,7 @@ impl Topology {
 pub struct TopologyBuilder {
     links: BTreeSet<(String, String, String)>,
     undirected: BTreeSet<String>,
+    dependent: BTreeMap<String, LinkEnd>,
     origins: BTreeSet<String>,
     groups: Groups,
 }
@@ -232,6 +244,15 @@ impl TopologyBuilder {
     /// Defines links of this kind as undirected.
     pub fn undirected(mut self, kind: impl Into<String>) -> Self {
         self.undirected.insert(kind.into());
+        self
+    }
+
+    /// Defines that one entity of each link of this kind depends on the other one. For
+    /// example, `dependent("uses", LinkEnd::From)` states that `web` is affected by a
+    /// failure of `db` if `web` uses `db`. The definition is used by
+    /// [`Topology::impact_of`] and has no effect on the rules.
+    pub fn dependent(mut self, kind: impl Into<String>, end: LinkEnd) -> Self {
+        self.dependent.insert(kind.into(), end);
         self
     }
 
@@ -285,9 +306,17 @@ impl TopologyBuilder {
                 });
             }
         }
-        for kind in &self.undirected {
+        for kind in self
+            .undirected
+            .union(&self.dependent.keys().cloned().collect())
+        {
             if !kinds.contains(kind.as_str()) {
                 errors.push(TopologyError::UnknownLinkKind(kind.clone()));
+            }
+        }
+        for kind in self.dependent.keys() {
+            if self.undirected.contains(kind) {
+                errors.push(TopologyError::UndirectedDependence(kind.clone()));
             }
         }
         for origin in &self.origins {
@@ -310,6 +339,7 @@ impl TopologyBuilder {
             .map(|(i, name)| (name.as_str(), i))
             .collect();
         let mut links: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
+        let mut dependents: BTreeMap<String, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
         for (kind, from, to) in &self.links {
             let (from, to) = (index[from.as_str()], index[to.as_str()]);
             let of_kind = links
@@ -318,6 +348,14 @@ impl TopologyBuilder {
             of_kind[from].push(to);
             if self.undirected.contains(kind) {
                 of_kind[to].push(from);
+            }
+            if let Some(end) = self.dependent.get(kind) {
+                let (dependent, on) = match end {
+                    LinkEnd::From => (from, to),
+                    LinkEnd::To => (to, from),
+                };
+                let of_kind = dependents.entry(kind.clone()).or_default();
+                of_kind.entry(on).or_default().push(dependent);
             }
         }
         let origins = self
@@ -328,6 +366,7 @@ impl TopologyBuilder {
         Ok(Topology {
             links,
             origins,
+            dependents,
             groups: self.groups,
             names,
         })
@@ -347,8 +386,10 @@ pub enum TopologyError {
         /// The kind of the link.
         kind: String,
     },
-    /// An undirected link kind is not used by any link.
+    /// A link kind that is defined as undirected or dependent is not used by any link.
     UnknownLinkKind(String),
+    /// A link kind is defined as undirected and as dependent.
+    UndirectedDependence(String),
     /// An origin has no link.
     UnlinkedOrigin(String),
 }
@@ -361,7 +402,10 @@ impl fmt::Display for TopologyError {
                 write!(f, "`{entity}` has a `{kind}` link to itself")
             }
             Self::UnknownLinkKind(kind) => {
-                write!(f, "undirected kind `{kind}` is not used by any link")
+                write!(f, "the kind `{kind}` is not used by any link")
+            }
+            Self::UndirectedDependence(kind) => {
+                write!(f, "the kind `{kind}` is both undirected and dependent")
             }
             Self::UnlinkedOrigin(origin) => write!(f, "the origin `{origin}` has no link"),
         }
@@ -489,6 +533,10 @@ mod tests {
             .link("a", "uses", "a")
             .link("b", "uses", " ")
             .undirected("conected")
+            .undirected("uses")
+            .dependent("conected", LinkEnd::To)
+            .dependent("uses", LinkEnd::From)
+            .dependent("use", LinkEnd::From)
             .origin("nco")
             .build()
             .unwrap_err();
@@ -501,9 +549,12 @@ mod tests {
                     kind: "uses".into()
                 },
                 TopologyError::UnknownLinkKind("conected".into()),
+                TopologyError::UnknownLinkKind("use".into()),
+                TopologyError::UndirectedDependence("conected".into()),
+                TopologyError::UndirectedDependence("uses".into()),
                 TopologyError::UnlinkedOrigin("nco".into()),
             ]
         );
-        assert_eq!(errors.to_string().lines().count(), 4);
+        assert_eq!(errors.to_string().lines().count(), 7);
     }
 }

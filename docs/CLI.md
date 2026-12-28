@@ -55,7 +55,7 @@ Without `--topology`, link kinds and group kinds are not verified.
 
 ## run
 
-`run` prints the incidents, the findings, the pending rules, the unexplained events,
+`run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings, the pending rules, the unexplained events,
 the ignored values and the skipped rules. `--json` prints an object with the following keys:
 
 | Key | Content |
@@ -66,6 +66,7 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `incidents[].tied` | number of causes with the highest rank |
 | `incidents[].events` | ids of the explained events |
 | `incidents[].links` | links with `cause`, `effect`, `rule` and `version` |
+| `impacts` | impact of a failure for the entity of each selected cause, sorted by `entity`, with `lost`, `dependent` and `rerouted`. The list is empty if the topology does not define an impact |
 | `created` | events created with `emit`, with `rule`, `version`, `event`, `from` and `used` |
 | `created[].from` | ids of the matched events for each entry of the rule |
 | `created[].used` | `true` if another rule uses the event |
@@ -78,8 +79,8 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
 
 [Result](RULES.md#result) describes the meaning of these parts. Skipped rules do not
-change the exit status. The text output
-omits created events that another rule uses.
+change the exit status. The text output omits created events that another rule uses,
+and prints at most 10 entities for each part of an impact.
 
 ## test
 

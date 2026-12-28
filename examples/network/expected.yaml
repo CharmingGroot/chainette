@@ -45,6 +45,11 @@ incidents:
       - { cause: "equipment_fault@ap-1#3", effect: w1, rule: fault-cuts-off }
       - { cause: "equipment_fault@switch-b#2", effect: w1, rule: fault-cuts-off }
       - { cause: "equipment_fault@switch-c#3", effect: w1, rule: fault-cuts-off }
+impacts:
+  - { entity: ap-1, lost: [], dependent: [door-reader], rerouted: [] }
+  - { entity: switch-b, lost: [ap-1, switch-c], dependent: [door-reader], rerouted: [switch-d] }
+  - { entity: switch-c, lost: [ap-1], dependent: [door-reader], rerouted: [] }
+  - { entity: switch-d, lost: [], dependent: [], rerouted: [] }
 created:
   - rule: line-down
     event: { kind: line_down, entity: switch-c/p1, at: 2026-01-05T14:00:20Z }

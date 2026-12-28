@@ -26,6 +26,7 @@ the same rule.
 
 ```yaml
 undirected: [connected]
+dependent: { uses: from }
 origins: [noc]
 links:
   - [web-01, uses, db-01]
@@ -44,7 +45,8 @@ groups:
 |---|---|
 | `links` | list of `[from, kind, to]`, for example `[web-01, uses, db-01]` if `web-01` uses `db-01` |
 | `undirected` | link kinds that apply in both directions |
-| `origins` | entities from which reachability is evaluated for `cut_off` |
+| `dependent` | link kinds that define a dependence, and the dependent entity of the link, `from` or `to` |
+| `origins` | entities from which reachability is evaluated for `cut_off` and the impact |
 | `groups` | group kind, group name and members |
 
 Link kinds and group kinds are defined by the user. A relation in a rule follows
@@ -507,6 +509,49 @@ A failure without an event often results in a tie. If only one device is
 unreachable, a failure of the device and a failure of each device on its only path
 explain the event equally well. Additional rules, such as a rule for events of
 neighboring devices, resolve the tie.
+
+### Impact
+
+The impact contains the entities that are affected if the entity of a cause fails. It
+depends only on the topology. The rules and the events do not change it.
+
+| Part | Entities |
+|---|---|
+| lost | no origin reaches the entity after the failure |
+| dependent | the entity depends on the failed entity or on a lost entity, directly or over other dependent entities |
+| rerouted | a shortest path from an origin leads over the failed entity, and another path remains |
+
+In the following topology, a failure of `switch-b` has three effects: `db` is lost, `web`
+is dependent and `switch-c` is rerouted.
+
+```yaml
+undirected: [connected]
+dependent: { uses: from }
+origins: [gateway]
+links:
+  - [gateway, connected, switch-a]
+  - [gateway, connected, switch-b]
+  - [switch-a, connected, switch-c]
+  - [switch-b, connected, switch-c]
+  - [switch-b, connected, db]
+  - [web, uses, db]
+```
+
+- `dependent: { uses: from }` states that `web` depends on `db` in `[web, uses, db]`.
+  With `{ supplies: to }`, `press` depends on `pump` in `[pump, supplies, press]`.
+- Link kinds in `dependent` define no paths for the impact. All other link kinds with a
+  path from an origin define lost and rerouted entities.
+- Each entity is contained in one part only. The parts apply in the order of the table.
+- An entity is dependent if one of the entities that it depends on is affected. The
+  topology cannot state that another entity replaces it.
+- Entities behind a dependent entity are not reported as lost, because it does not
+  necessarily fail.
+- The impact assumes a failure of the entity. A cause such as high load does not always
+  have this effect.
+
+The impact is determined with `Topology::impact_of` or `chainette run`, which prints it
+for the selected causes. It is omitted if the topology contains neither `dependent` nor a
+path from an origin.
 
 ### Pending rules
 

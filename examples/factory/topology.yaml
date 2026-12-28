@@ -1,3 +1,4 @@
+dependent: { supplies: to }
 links:
   - [pump-1, supplies, press-1]
   - [pump-1, supplies, press-2]

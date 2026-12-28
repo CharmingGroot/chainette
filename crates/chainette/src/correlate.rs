@@ -100,6 +100,12 @@ impl Correlator {
         &self.rules
     }
 
+    /// Returns the topology. For example, [`Topology::impact_of`] returns the entities
+    /// that are affected by a failure of the entity of a cause.
+    pub fn topology(&self) -> &Topology {
+        &self.topology
+    }
+
     /// Applies the rules to the events. The order of the events has no effect
     /// on the result.
     ///

@@ -22,6 +22,13 @@ chainette is at version 0.x.
   events with different values, for example at different entities of one group (#27).
 - `chainette`: `Correlator::with_max_comparisons` sets a limit for the comparisons of
   each rule, and `Report::skipped` returns the rules without a result (#11).
+- `chainette`: `Topology::impact_of` returns the entities that are affected by a failure of
+  an entity: entities without a path to an origin, dependent entities and entities with
+  another path. `TopologyBuilder::dependent`, or the key `dependent` in a topology file,
+  defines which entity of a link depends on the other one. `Correlator::topology` returns
+  the topology (#11).
+- `chainette-cli`: `run` prints the impact for the selected causes, with the key `impacts`
+  in the output of `--json` (#11).
 - `chainette-cli`: the option `--max-comparisons`, and the key `skipped` in the output of
   `run --json` (#11).
 
