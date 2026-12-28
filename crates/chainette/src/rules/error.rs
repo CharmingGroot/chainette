@@ -18,6 +18,14 @@ impl RuleError {
         }
     }
 
+    #[cfg(feature = "yaml")]
+    pub(crate) fn duplicate(id: String) -> Self {
+        Self {
+            rule: Some(id),
+            problem: RuleProblem::DuplicateId,
+        }
+    }
+
     pub(super) fn of_all(problem: RuleProblem) -> Self {
         Self {
             rule: None,

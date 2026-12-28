@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use chainette::{
     Cause, Event, Explanation, Finding, IgnoredValue, Impact, Incident, Link, Pending, Report,
-    SkipReason, Skipped, Timestamp, Topology, Value,
+    RuleFile, SkipReason, Skipped, Timestamp, Topology, Value,
 };
 use serde::Serialize;
 
@@ -337,6 +337,47 @@ fn cause_text(cause: &Cause) -> String {
         Some(at) => format!("{id} ({kind} at {entity}, {at})"),
         None => format!("{id} ({kind} at {entity}, no event)"),
     }
+}
+
+/// Returns the text form of the rule files. `path` is the path of the option
+/// `--rules`.
+pub fn files_text(path: &str, files: &[RuleFile]) -> String {
+    let mut text = String::new();
+    for file in files {
+        let _ = writeln!(
+            text,
+            "{}: {}",
+            file.path(),
+            counted(file.rules().len(), "rule")
+        );
+        let entries = [
+            ("name", file.name()),
+            ("description", file.description()),
+            ("owner", file.owner()),
+        ];
+        for (key, value) in entries {
+            if let Some(value) = value {
+                let words: Vec<&str> = value.split_whitespace().collect();
+                let _ = writeln!(text, "  {key}: {}", words.join(" "));
+            }
+        }
+    }
+    if files.iter().any(|file| file.path() != path) {
+        let rules = files.iter().map(|file| file.rules().len()).sum();
+        let _ = writeln!(
+            text,
+            "{path}: {} in {}",
+            counted(rules, "rule"),
+            counted(files.len(), "file")
+        );
+    }
+    text
+}
+
+/// Returns a number with a noun, such as `1 rule` or `3 rules`.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
 }
 
 /// `can_be_silent` adds a note about a cause without an event.

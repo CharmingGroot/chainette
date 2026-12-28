@@ -1,0 +1,7 @@
+meta:
+  type: rules
+  name: Normal events
+  description: Kinds of events that do not require an explanation
+  owner: production
+
+context: [temperature, tool_change, vibration]

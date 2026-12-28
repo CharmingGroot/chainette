@@ -1,5 +1,6 @@
 mod format;
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -59,68 +60,267 @@ impl RuleSet {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_yaml_with(text: &str, functions: Functions) -> Result<Self, Errors<FileError>> {
-        let file: RulesFile = read(text)?;
-        let mut rules = Self::builder().functions(functions.clone());
+        read_rules(&[(None, text)], functions).map(|(rules, _)| rules)
+    }
+
+    /// Reads and validates rules from several texts in YAML format, such as the
+    /// files of a directory. Each text has a path, which is used in errors and in
+    /// the returned [`RuleFile`]s.
+    ///
+    /// The rule set is identical to the rule set of one text with the content of all
+    /// texts. The order of the texts has no effect.
+    ///
+    /// ```
+    /// use chainette::{Functions, RuleSet};
+    ///
+    /// let shared = "
+    /// meta: { name: Shared settings, owner: platform }
+    /// ignore: [{ same: customer, values: [guest] }]
+    /// ";
+    /// let refunds = "
+    /// rules:
+    ///   - id: repeated-refunds
+    ///     events: [{ as: r, kind: refund, count: { gte: 3 }, span: 1d }]
+    ///     relate: [{ same: customer, of: [r] }]
+    ///     emit: { kind: refund_series, entity: r }
+    /// ";
+    /// let texts = [("shared.yaml", shared), ("refunds.yaml", refunds)];
+    /// let (rules, files) = RuleSet::from_yaml_files(texts, Functions::new())?;
+    /// assert_eq!(rules.rules().len(), 1);
+    /// assert_eq!(files[0].owner(), Some("platform"));
+    /// assert_eq!(files[1].rules(), ["repeated-refunds"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_yaml_files<P: Into<String>, T: AsRef<str>>(
+        texts: impl IntoIterator<Item = (P, T)>,
+        functions: Functions,
+    ) -> Result<(Self, Vec<RuleFile>), Errors<FileError>> {
+        let texts: Vec<(String, T)> = texts
+            .into_iter()
+            .map(|(path, text)| (path.into(), text))
+            .collect();
+        let texts: Vec<(Option<&str>, &str)> = texts
+            .iter()
+            .map(|(path, text)| (Some(path.as_str()), text.as_ref()))
+            .collect();
+        read_rules(&texts, functions)
+    }
+}
+
+/// The metadata and the rules of a rule file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleFile {
+    path: String,
+    name: Option<String>,
+    description: Option<String>,
+    owner: Option<String>,
+    rules: Vec<String>,
+}
+
+impl RuleFile {
+    /// Returns the path of the file.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the name in `meta`.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Returns the description in `meta`.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Returns the owner in `meta`.
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// Returns the ids of the rules in the order of the file.
+    pub fn rules(&self) -> &[String] {
+        &self.rules
+    }
+}
+
+/// The position of an entry in the texts of a rule set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    file: usize,
+    line: u64,
+}
+
+/// The errors of several texts with their positions.
+struct Found<'a> {
+    texts: &'a [(Option<&'a str>, &'a str)],
+    errors: Vec<(Option<Position>, FileError)>,
+}
+
+impl<'a> Found<'a> {
+    fn path(&self, file: usize) -> Option<&'a str> {
+        self.texts.get(file).and_then(|(path, _)| *path)
+    }
+
+    fn add(&mut self, at: Option<Position>, problem: FileProblem) {
+        let only = (self.texts.len() == 1).then_some(0);
+        let file = at.map(|at| at.file).or(only);
+        let error = FileError {
+            path: file.and_then(|file| self.path(file)).map(str::to_owned),
+            line: at.map(|at| at.line),
+            problem,
+        };
+        self.errors.push((at, error));
+    }
+
+    fn contains(&self, error: &RuleError) -> bool {
+        let mut found = self.errors.iter().map(|(_, found)| &found.problem);
+        found.any(|problem| matches!(problem, FileProblem::Rule(rule) if rule == error))
+    }
+
+    fn check(mut self) -> Result<(), Errors<FileError>> {
+        self.errors.sort_by_key(|(at, _)| *at);
+        Errors::check(self.errors.into_iter().map(|(_, error)| error).collect())
+    }
+}
+
+/// Reads one rule set from texts with their paths.
+fn read_rules(
+    texts: &[(Option<&str>, &str)],
+    functions: Functions,
+) -> Result<(RuleSet, Vec<RuleFile>), Errors<FileError>> {
+    let mut read_files: Vec<RulesFile> = Vec::new();
+    let mut invalid = Vec::new();
+    for &(path, text) in texts {
+        match read(text) {
+            Ok(file) => read_files.push(file),
+            Err(errors) => invalid.extend(errors.into_iter().map(|error| FileError {
+                path: path.map(str::to_owned),
+                ..error
+            })),
+        }
+    }
+    Errors::check(invalid)?;
+
+    let mut found = Found {
+        texts,
+        errors: Vec::new(),
+    };
+    let mut rules = RuleSet::builder().functions(functions.clone());
+    let mut files = Vec::new();
+    let mut ignored = Vec::new();
+    let mut positions: BTreeMap<String, Position> = BTreeMap::new();
+    for (index, file) in read_files.into_iter().enumerate() {
         for kind in file.context {
             rules = rules.context(kind);
         }
-        let mut errors = Vec::new();
-        let mut ignored = Vec::new();
         for entry in file.ignore {
-            let line = entry.referenced.line();
+            let at = Position {
+                file: index,
+                line: entry.referenced.line(),
+            };
             let field = entry.value.field().clone();
             if entry.value.is_empty() {
-                errors.push(FileError {
-                    line: Some(line),
-                    problem: FileProblem::EmptyIgnore(field.clone()),
-                });
+                found.add(Some(at), FileProblem::EmptyIgnore(field.clone()));
             }
+            ignored.push((field, entry.value.has_number(), at));
             rules = entry.value.add_to(rules);
-            ignored.push((field, line));
         }
-        let mut lines = Vec::new();
+        let mut ids = Vec::new();
         for entry in file.rules {
-            let line = entry.referenced.line();
+            let at = Position {
+                file: index,
+                line: entry.referenced.line(),
+            };
             let id = entry.value.id.clone();
             match entry.value.into_rule() {
                 Ok(rule) => {
-                    let alone = Self::builder().functions(functions.clone());
-                    if let Err(found) = alone.rule(rule.clone()).build() {
-                        errors.extend(found.map(|error| FileError::rule(Some(line), error)));
+                    let alone = RuleSet::builder().functions(functions.clone());
+                    if let Err(errors) = alone.rule(rule.clone()).build() {
+                        for error in errors {
+                            found.add(Some(at), FileProblem::Rule(error));
+                        }
                     }
                     rules = rules.rule(rule);
                 }
-                Err(problems) => errors.extend(problems.into_iter().map(|problem| FileError {
-                    line: Some(line),
-                    problem,
-                })),
+                Err(problems) => {
+                    for problem in problems {
+                        found.add(Some(at), problem);
+                    }
+                }
             }
-            lines.push((id, line));
-        }
-        let built = rules.build();
-        for error in built.as_ref().err().into_iter().flat_map(Errors::as_slice) {
-            let known = |found: &FileError| matches!(&found.problem, FileProblem::Rule(rule) if rule == error);
-            if errors.iter().any(known) {
-                continue;
+            if let Some(&first) = positions.get(&id) {
+                let path = found.path(first.file);
+                let problem = match path.filter(|_| first.file != index) {
+                    Some(path) => FileProblem::DuplicateRule {
+                        rule: id.clone(),
+                        path: path.to_owned(),
+                        line: first.line,
+                    },
+                    None => FileProblem::Rule(RuleError::duplicate(id.clone())),
+                };
+                found.add(Some(at), problem);
+            } else {
+                positions.insert(id.clone(), at);
             }
-            let mut same_id = lines
-                .iter()
-                .filter(|(id, _)| Some(id.as_str()) == error.rule())
-                .map(|(_, line)| *line);
-            let line = match error.problem() {
-                RuleProblem::UnusedIgnore(field) | RuleProblem::IgnoredNumber(field) => ignored
-                    .iter()
-                    .find(|(of, _)| of == field)
-                    .map(|(_, line)| *line),
-                RuleProblem::DuplicateId => same_id.next_back(),
-                _ => same_id.next(),
-            };
-            errors.push(FileError::rule(line, error.clone()));
+            ids.push(id);
         }
-        errors.sort_by_key(|error| error.line);
-        Errors::check(errors)?;
-        Ok(built.unwrap_or_default())
+        files.push(RuleFile {
+            path: found.path(index).unwrap_or_default().to_owned(),
+            name: file.meta.name,
+            description: file.meta.description,
+            owner: file.meta.owner,
+            rules: ids,
+        });
     }
+    if positions.is_empty() {
+        found.add(None, FileProblem::NoRules);
+    }
+
+    let built = rules.build();
+    for error in built.as_ref().err().into_iter().flat_map(Errors::as_slice) {
+        if found.contains(error) {
+            continue;
+        }
+        let problem = FileProblem::Rule(error.clone());
+        match error.problem() {
+            RuleProblem::DuplicateId => {}
+            RuleProblem::UnusedIgnore(field) => {
+                let of_field = ignored.iter().filter(|(of, ..)| of == field);
+                for &(_, _, at) in of_field {
+                    found.add(Some(at), problem.clone());
+                }
+            }
+            RuleProblem::IgnoredNumber(field) => {
+                let numbers = ignored
+                    .iter()
+                    .filter(|(of, has_number, _)| of == field && *has_number);
+                for &(_, _, at) in numbers {
+                    found.add(Some(at), problem.clone());
+                }
+            }
+            RuleProblem::Cycle(ids) => {
+                let of_rules: Vec<Position> = ids
+                    .iter()
+                    .filter_map(|id| positions.get(id).copied())
+                    .collect();
+                let one_file = of_rules.windows(2).all(|two| two[0].file == two[1].file);
+                let path = |at: &Position| found.path(at.file).unwrap_or_default().to_owned();
+                let problem = if one_file {
+                    problem
+                } else {
+                    FileProblem::Cycle(ids.iter().cloned().zip(of_rules.iter().map(path)).collect())
+                };
+                found.add(of_rules.first().copied(), problem);
+            }
+            _ => {
+                let at = error.rule().and_then(|id| positions.get(id)).copied();
+                found.add(at, problem);
+            }
+        }
+    }
+    found.check()?;
+    Ok((built.unwrap_or_default(), files))
 }
 
 impl Topology {
@@ -132,6 +332,7 @@ impl Topology {
         let file: TopologyFile = read(text)?;
         file.builder().build().map_err(|found| {
             found.map(|error| FileError {
+                path: None,
                 line: file.line_of(&error),
                 problem: FileProblem::Topology(error),
             })
@@ -154,6 +355,7 @@ fn read<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Errors<FileError>
             .and_then(|position| message.strip_suffix(&position))
             .unwrap_or(&message);
         Errors::one(FileError {
+            path: None,
             line: location.map(|at| at.line()),
             problem: FileProblem::Yaml(message.to_owned()),
         })
@@ -163,16 +365,16 @@ fn read<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Errors<FileError>
 /// An error in a rule or topology file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileError {
+    path: Option<String>,
     line: Option<u64>,
     problem: FileProblem,
 }
 
 impl FileError {
-    fn rule(line: Option<u64>, error: RuleError) -> Self {
-        Self {
-            line,
-            problem: FileProblem::Rule(error),
-        }
+    /// Returns the path of the text, if the texts have paths and the error refers to
+    /// one of them.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
     }
 
     /// Returns the line number, starting at 1. For an error in a rule, the
@@ -189,8 +391,11 @@ impl FileError {
 
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(line) = self.line {
-            write!(f, "line {line}: ")?;
+        match (&self.path, self.line) {
+            (Some(path), Some(line)) => write!(f, "{path}:{line}: ")?,
+            (Some(path), None) => write!(f, "{path}: ")?,
+            (None, Some(line)) => write!(f, "line {line}: ")?,
+            (None, None) => {}
         }
         write!(f, "{}", self.problem)
     }
@@ -225,6 +430,20 @@ pub enum FileProblem {
     },
     /// An entry of `ignore` has neither `values` nor `above`.
     EmptyIgnore(Field),
+    /// The files contain no rule.
+    NoRules,
+    /// Another file contains a rule with the same id.
+    DuplicateRule {
+        /// The rule.
+        rule: String,
+        /// The path of the other file.
+        path: String,
+        /// The line of the rule in the other file.
+        line: u64,
+    },
+    /// Rules of several files depend on each other in a cycle. The variant contains
+    /// the ids and the paths of the files in the order of dependency.
+    Cycle(Vec<(String, String)>),
     /// A rule is invalid.
     Rule(RuleError),
     /// The topology is invalid.
@@ -261,6 +480,21 @@ impl fmt::Display for FileProblem {
                     f,
                     "`ignore` for the {field} has neither `values` nor `above`"
                 )
+            }
+            Self::NoRules => f.write_str("no rule is defined"),
+            Self::DuplicateRule { rule, path, line } => write!(
+                f,
+                "rule `{rule}`: another rule has the same id at {path}:{line}"
+            ),
+            Self::Cycle(rules) => {
+                f.write_str("circular dependency between rules: ")?;
+                for (rule, path) in rules {
+                    write!(f, "`{rule}` in {path} uses ")?;
+                }
+                match rules.first() {
+                    Some((first, _)) => write!(f, "`{first}`"),
+                    None => Ok(()),
+                }
             }
             Self::Rule(error) => write!(f, "{error}"),
             Self::Topology(error) => write!(f, "{error}"),
