@@ -300,14 +300,18 @@ fn related_entities<'a>(
     let reached = |entity: &str| match relation {
         Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
         Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
-        Relation::Same { .. } | Relation::Function { .. } => Vec::new(),
+        Relation::Same { .. } | Relation::Different { .. } | Relation::Function { .. } => {
+            Vec::new()
+        }
     };
     let mut related: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     if is_from {
         let entities = match relation {
             Relation::Linked { kind, hops, .. } => topology.linked_to(others, kind, *hops),
             Relation::CutOff { kind, .. } => topology.on_paths_to(others, kind),
-            Relation::Same { .. } | Relation::Function { .. } => BTreeSet::new(),
+            Relation::Same { .. } | Relation::Different { .. } | Relation::Function { .. } => {
+                BTreeSet::new()
+            }
         };
         for entity in entities {
             related.insert(entity, reached(entity).into_iter().collect());
@@ -449,18 +453,23 @@ impl<'a> Search<'a> {
                     .relations
                     .iter()
                     .zip(&mut shared)
-                    .map(|(relation, numbers)| match relation {
-                        Relation::Same { field, of } if of.contains(&pattern.name) => {
-                            let ignored = ignored.get(field);
-                            let mut found: Vec<usize> = values(event, field, topology)
-                                .into_iter()
-                                .filter(|value| ignored.is_none_or(|all| !all.contains(value)))
-                                .map(|value| numbers.of(value))
-                                .collect();
-                            found.sort_unstable();
-                            (!found.is_empty()).then_some(found)
-                        }
-                        _ => Some(Vec::new()),
+                    .map(|(relation, numbers)| {
+                        let (field, ignored) = match relation {
+                            Relation::Same { field, of } if of.contains(&pattern.name) => {
+                                (field, ignored.get(field))
+                            }
+                            Relation::Different { field, of } if of.contains(&pattern.name) => {
+                                (field, None)
+                            }
+                            _ => return Some(Vec::new()),
+                        };
+                        let mut found: Vec<usize> = values(event, field, topology)
+                            .into_iter()
+                            .filter(|value| ignored.is_none_or(|all| !all.contains(value)))
+                            .map(|value| numbers.of(value))
+                            .collect();
+                        found.sort_unstable();
+                        (!found.is_empty()).then_some(found)
                     })
                     .collect();
                 let record = records.of(record(event));
@@ -539,7 +548,9 @@ impl<'a> Search<'a> {
                 let reached = match relation {
                     Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
                     Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
-                    Relation::Same { .. } | Relation::Function { .. } => Vec::new(),
+                    Relation::Same { .. }
+                    | Relation::Different { .. }
+                    | Relation::Function { .. } => Vec::new(),
                 };
                 let reached = reached.into_iter().map(|entity| numbers.of(entity));
                 let reached = reached.collect();
@@ -609,6 +620,7 @@ impl<'a> Search<'a> {
             if self.is_other_record(candidate, bound)
                 && self.is_linked(pattern, candidate, bound)
                 && self.agrees(pattern, candidate, bound)
+                && self.differs(pattern, candidate, bound)
                 && self.is_accepted(pattern, candidate, bound)
             {
                 bound[pattern] = Some(candidate);
@@ -729,6 +741,7 @@ impl<'a> Search<'a> {
         self.is_other_record(candidate, bound)
             && self.is_linked(pattern, candidate, bound)
             && self.agrees(pattern, candidate, bound)
+            && self.differs(pattern, candidate, bound)
             && chosen.iter().enumerate().all(|(relation, value)| {
                 value.is_none_or(|value| {
                     !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
@@ -792,6 +805,27 @@ impl<'a> Search<'a> {
                         .any(|value| agreed.contains(value))
                 })
             })
+    }
+
+    /// Returns `true` if the event has no value in common with the assigned events
+    /// that a relation requires to be different.
+    fn differs(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
+        let mut relations = self.rule.relations.iter().enumerate();
+        relations.all(|(relation, of)| {
+            let Relation::Different { of, .. } = of else {
+                return true;
+            };
+            let is_named = |pattern: usize| of.contains(&self.rule.patterns[pattern].name);
+            let values = &candidate.shared[relation];
+            !is_named(pattern)
+                || bound.iter().enumerate().all(|(position, other)| {
+                    let other = other.filter(|_| is_named(position));
+                    other.is_none_or(|other| {
+                        let mut others = other.shared[relation].iter();
+                        others.all(|value| !values.contains(value))
+                    })
+                })
+        })
     }
 
     fn is_other_record(&self, candidate: &Candidate, bound: &Bound<'_>) -> bool {

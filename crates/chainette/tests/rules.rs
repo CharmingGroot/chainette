@@ -515,6 +515,50 @@ fn rejects_unsuitable_functions() {
 }
 
 #[test]
+fn rejects_unsuitable_differences() {
+    let different = |of: &[&str]| Relation::different(Field::Entity, of.iter().copied());
+    let many = |name: &str| Pattern::many(name, Count::at_least(1)).kind("k");
+    let three = pair(a(), many("b"))
+        .event(Pattern::none("c").kind("k"))
+        .time(TimeLimit::new("a", "c", TEN_MINUTES));
+    for of in [["a", "b"], ["c", "a"]] {
+        assert_eq!(problems(three.clone().relate(different(&of))), []);
+    }
+    for of in [&["a", "b", "c"][..], &["b", "c"]] {
+        assert_eq!(
+            problems(three.clone().relate(different(of))),
+            [RuleProblem::DifferentCounts(Field::Entity)]
+        );
+    }
+    let two = |of: &[&str]| problems(pair(a(), b()).relate(different(of)));
+    let name = |name: &str| name.to_owned();
+    assert_eq!(two(&[]), [RuleProblem::EmptyRelation]);
+    assert_eq!(two(&["a"]), [RuleProblem::DifferentAlone(name("a"))]);
+    assert_eq!(two(&["a", "a"]), [RuleProblem::SameEvent(name("a"))]);
+    assert_eq!(two(&["a", "z"]), [RuleProblem::UnknownEvent(name("z"))]);
+    let unnamed = Relation::different(Field::value(" "), ["a", "b"]);
+    assert_eq!(
+        problems(pair(a(), b()).relate(unnamed)),
+        [RuleProblem::EmptyName]
+    );
+
+    let grouped = Relation::different(Field::group("site"), ["a", "b"]);
+    let rules = RuleSet::builder().rule(pair(a(), b()).relate(grouped.clone()));
+    let rules = rules.build().unwrap();
+    let errors = rules.check_topology(&Topology::default()).unwrap_err();
+    assert_eq!(
+        *errors.as_slice()[0].problem(),
+        RuleProblem::UnknownGroupKind(name("site"))
+    );
+    let rules = RuleSet::builder().rule(pair(a(), b()).relate(grouped));
+    let errors = rules.ignore(Field::group("site"), "x").build().unwrap_err();
+    assert_eq!(
+        *errors.as_slice()[0].problem(),
+        RuleProblem::UnusedIgnore(Field::group("site"))
+    );
+}
+
+#[test]
 fn a_value_is_a_number_or_a_text() {
     let number = Value::from(Number::new(2.5).unwrap());
     assert_eq!((number.as_number(), number.as_text()), (Some(2.5), None));

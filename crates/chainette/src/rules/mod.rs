@@ -304,6 +304,15 @@ pub enum Relation {
         /// The pattern names. A single name groups the events of the pattern.
         of: Vec<String>,
     },
+    /// The events have no common value for a field. Events without a value do not
+    /// match.
+    Different {
+        /// The field to compare.
+        field: Field,
+        /// The pattern names. The events of each pattern are compared with the events
+        /// of the other patterns. At most one pattern can have a count or be absent.
+        of: Vec<String>,
+    },
     /// The entity of one event is reachable from the entity of another event.
     Linked {
         /// The kind of the links.
@@ -339,6 +348,15 @@ impl Relation {
     /// Requires a common value of `field` for all patterns in `of`.
     pub fn same<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
         Self::Same {
+            field,
+            of: of.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Requires different values of `field` for the patterns in `of`. An event of one
+    /// pattern has no value in common with an event of another pattern.
+    pub fn different<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
+        Self::Different {
             field,
             of: of.into_iter().map(Into::into).collect(),
         }
