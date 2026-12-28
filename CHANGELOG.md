@@ -45,6 +45,18 @@ chainette is at version 0.x.
 - `chainette`: `EventError::EmptyName` is replaced by `EmptyId`, `EmptyKind` and
   `EmptyEntity`, and `EventError::id` returns the id of the event (#28)
 - `chainette-cli`: errors in events contain the line. At most 100 errors are printed (#28)
+- `chainette`: errors in rule and topology files describe the expected value, such as
+  "expected a whole number from 0 to 4294967295", in place of "invalid u32" (#50)
+- `chainette`: `RuleProblem::EmptyName` contains the key and the entry of the empty name.
+  `TopologyError::EmptyName` is replaced by `EmptyNameInLink` and `EmptyNameInGroup`, and
+  the error for a link contains the line (#50)
+- `chainette-cli`: `run`, `test` and `explain` print an error if the time of the evaluation is
+  not given and the latest event is more than five minutes in the future (#50)
+
+### Fixed
+
+- `chainette-cli`: control characters in ids and other texts are printed in an escaped form.
+  A line break in an id could add lines to the result (#50)
 
 ## 0.3.0 (2026-12-28)
 

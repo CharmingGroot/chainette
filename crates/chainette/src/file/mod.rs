@@ -344,22 +344,76 @@ fn read<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Errors<FileError>
     serde_saphyr::from_str(text).map_err(|error| {
         let error = error.without_snippet();
         let location = error.location();
-        let message = match error {
-            serde_saphyr::Error::DuplicateMappingKey { key: Some(key), .. } => {
-                format!("the key `{key}` is given twice")
-            }
-            _ => error.to_string(),
-        };
-        let position = location.map(|at| format!(" at line {}, column {}", at.line(), at.column()));
-        let message = position
-            .and_then(|position| message.strip_suffix(&position))
-            .unwrap_or(&message);
+        let scalar = location.map(|at| scalar_at(text, at.line(), at.column()));
         Errors::one(FileError {
             path: None,
             line: location.map(|at| at.line()),
-            problem: FileProblem::Yaml(message.to_owned()),
+            problem: FileProblem::Yaml(message(error, scalar.unwrap_or_default())),
         })
     })
+}
+
+/// Returns the description of a YAML error. `scalar` is the text at its position.
+fn message(error: &serde_saphyr::Error, scalar: &str) -> String {
+    use serde_saphyr::Error;
+
+    let expected = match error {
+        Error::DuplicateMappingKey { key: Some(key), .. } => {
+            return format!("the key `{key}` is given twice");
+        }
+        Error::NullIntoString { .. } => return "expected a text, found no value".to_owned(),
+        Error::Unexpected { expected, .. } => match *expected {
+            "sequence start" => return "expected a list".to_owned(),
+            "mapping start" => return "expected keys with values".to_owned(),
+            "string scalar" => return "expected a text".to_owned(),
+            _ => None,
+        },
+        Error::InvalidScalar { ty, .. } => match *ty {
+            "u32" => Some("a whole number from 0 to 4294967295"),
+            "floating point" => Some("a number without quotes"),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(expected) = expected {
+        return match scalar {
+            "" => format!("expected {expected}, found no value"),
+            _ => format!("expected {expected}, found `{scalar}`"),
+        };
+    }
+    let message = error.to_string();
+    let position = error
+        .location()
+        .map(|at| format!(" at line {}, column {}", at.line(), at.column()));
+    let message = position
+        .and_then(|position| message.strip_suffix(&position))
+        .unwrap_or(&message);
+    let terms = [
+        ("unknown field ", "unknown key "),
+        ("missing field ", "missing key "),
+        ("unknown variant ", "unknown value "),
+    ];
+    let mut terms = terms.iter();
+    let replaced =
+        terms.find_map(|(from, to)| Some(format!("{to}{}", message.strip_prefix(from)?)));
+    replaced.unwrap_or_else(|| message.to_owned())
+}
+
+/// Returns the text from this position to the end of the value.
+fn scalar_at(text: &str, line: u64, column: u64) -> &str {
+    let index = |number: u64| usize::try_from(number).ok()?.checked_sub(1);
+    let line = index(line).and_then(|line| text.lines().nth(line));
+    let rest = line.zip(index(column)).and_then(|(line, column)| {
+        let (start, _) = line.char_indices().nth(column)?;
+        line.get(start..)
+    });
+    let rest = rest.unwrap_or_default();
+    let quoted = rest.strip_prefix(['"', '\'']).and_then(|inner| {
+        let end = inner.find(&rest[..1])?;
+        rest.get(..end + 2)
+    });
+    let end = rest.find([',', '}', ']', '#', ':']).unwrap_or(rest.len());
+    quoted.unwrap_or_else(|| rest[..end].trim())
 }
 
 /// An error in a rule or topology file.

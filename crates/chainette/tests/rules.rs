@@ -39,6 +39,11 @@ fn emitting(id: &str, uses: &str, creates: &str) -> Rule {
     Rule::new(id, Outcome::emit(creates, "a")).event(Pattern::one("a").kind(uses))
 }
 
+fn empty(key: &'static str, event: Option<&str>) -> RuleProblem {
+    let event = event.map(str::to_owned);
+    RuleProblem::EmptyName { key, event }
+}
+
 #[test]
 fn accepts_rules_of_different_domains() {
     let rules = RuleSet::builder()
@@ -211,7 +216,7 @@ fn each_invalid_rule_has_a_specific_problem() {
         (
             "peers of an empty group",
             compared(Peers::new("", 1, hour).gte(2.0)),
-            vec![EmptyName],
+            vec![empty("peers", Some("a"))],
         ),
         (
             "peers without a member",
@@ -253,11 +258,15 @@ fn each_invalid_rule_has_a_specific_problem() {
             ),
             impossible("x"),
         ),
-        ("empty kind", alone(a().kind("")), vec![EmptyName]),
+        (
+            "empty kind",
+            alone(a().kind("")),
+            vec![empty("kind", Some("a"))],
+        ),
         (
             "empty value name",
             pair(a(), b()).relate(Relation::same(Field::value(" "), ["a", "b"])),
-            vec![EmptyName],
+            vec![empty("same", None)],
         ),
         (
             "only an absent event",
@@ -363,7 +372,7 @@ fn each_invalid_rule_has_a_specific_problem() {
         (
             "sum of an empty name",
             burst(Count::at_least(1).sum("", 5.0).within(hour)),
-            vec![EmptyName],
+            vec![empty("sum", Some("a"))],
         ),
         (
             "sum of zero",
@@ -521,7 +530,7 @@ fn rejects_unsuitable_functions() {
     );
     assert_eq!(
         found(pair(a(), b()).relate(Relation::function(" ", ["a"]))),
-        [RuleProblem::EmptyName]
+        [empty("function", None)]
     );
     let silent = pair(a().or_silent(), b()).relate(Relation::linked("on", "a", "b"));
     assert_eq!(found(silent.clone().relate(f(&["b"]))), []);
@@ -559,7 +568,7 @@ fn rejects_unsuitable_differences() {
     let unnamed = Relation::different(Field::value(" "), ["a", "b"]);
     assert_eq!(
         problems(pair(a(), b()).relate(unnamed)),
-        [RuleProblem::EmptyName]
+        [empty("different", None)]
     );
 
     let grouped = Relation::different(Field::group("site"), ["a", "b"]);
@@ -584,4 +593,46 @@ fn a_value_is_a_number_or_a_text() {
     assert_eq!((number.as_number(), number.as_text()), (Some(2.5), None));
     let text = Value::from("2.5");
     assert_eq!((text.as_number(), text.as_text()), (None, Some("2.5")));
+}
+
+#[test]
+fn an_empty_name_is_reported_with_its_key() {
+    let a = || Pattern::one("a").kind("x");
+    let hour = TimeSpan::from_mins(60);
+    let burst = |count: Count| Pattern::many("a", count.within(hour)).kind("x");
+    let rule = |outcome, pattern| Rule::new("r", outcome).event(pattern);
+    let emit = || Outcome::emit("y", "a");
+    let linked = |relation| {
+        let pair = rule(emit(), a()).event(Pattern::one("b").kind("x"));
+        pair.relate(relation).time(TimeLimit::new("a", "b", hour))
+    };
+    for (rule, key, event) in [
+        (Rule::new(" ", emit()).event(a()), "id", None),
+        (rule(emit(), a().tag("")), "tag", Some("a")),
+        (
+            rule(emit(), a().limit(Limit::on("").gt(1.0))),
+            "value",
+            Some("a"),
+        ),
+        (
+            rule(emit(), burst(Count::at_least(1).distinct(Field::group("")))),
+            "distinct",
+            Some("a"),
+        ),
+        (linked(Relation::linked("", "a", "b")), "linked", None),
+        (linked(Relation::cut_off("", "a", "b")), "cut_off", None),
+        (rule(Outcome::emit("", "a"), a()), "emit", None),
+        (rule(emit().keep(""), a()), "keep", None),
+        (
+            rule(Outcome::emit("y", ""), Pattern::one("").kind("x")),
+            "as",
+            None,
+        ),
+    ] {
+        let errors = RuleSet::builder().rule(rule).build().unwrap_err();
+        let problems: Vec<_> = errors.as_slice().iter().map(|one| one.problem()).collect();
+        assert_eq!(problems, [&empty(key, event)]);
+    }
+    let text = empty("kind", Some("a")).to_string();
+    assert_eq!(text, "a name in `kind` of event `a` is empty");
 }

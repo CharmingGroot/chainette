@@ -28,6 +28,13 @@ The absence of an event is confirmed only if its time limit ends at or before th
 time given by `--as-of`. The default is the time of the latest event. Rules that wait
 for the end of a time limit are listed as pending.
 
+If `--as-of` is omitted and the latest event is more than five minutes in the future, the
+command prints an error. An event with an incorrect date would otherwise end all time
+limits and confirm the absence of events that can still occur.
+
+Control characters in ids and other texts are printed in an escaped form, such as `\n`, so
+that an event cannot change the display of the result.
+
 ## Rule files
 
 If `--rules` is a directory, all files with the extension `.yaml` or `.yml` in the

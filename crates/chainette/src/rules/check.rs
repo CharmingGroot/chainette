@@ -8,9 +8,7 @@ use crate::{TimeSpan, Topology, Value};
 
 pub(super) fn rule(rule: &Rule, functions: &Functions) -> Vec<RuleError> {
     let mut found = Vec::new();
-    if has_empty_name(rule) {
-        found.push(RuleProblem::EmptyName);
-    }
+    empty_names(rule, &mut found);
     patterns(rule, &mut found);
     relations(rule, functions, &mut found);
     times(rule, &mut found);
@@ -103,45 +101,60 @@ fn errors(rule: &Rule, found: Vec<RuleProblem>) -> Vec<RuleError> {
     errors
 }
 
-fn has_empty_name(rule: &Rule) -> bool {
-    let mut names: Vec<&str> = vec![&rule.id];
-    let mut fields: Vec<&Field> = Vec::new();
+fn empty_names(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    let mut check = |name: &str, key: &'static str, pattern: Option<&Pattern>| {
+        if name.trim().is_empty() {
+            let event = pattern.map(|pattern| pattern.name.clone());
+            found.push(RuleProblem::EmptyName { key, event });
+        }
+    };
+    check(&rule.id, "id", None);
     for pattern in &rule.patterns {
-        names.push(&pattern.name);
-        names.extend(
-            pattern
-                .kinds
-                .iter()
-                .chain(&pattern.tags)
-                .map(String::as_str),
-        );
+        check(&pattern.name, "as", None);
+        let of = Some(pattern);
+        for kind in &pattern.kinds {
+            check(kind, "kind", of);
+        }
+        for tag in &pattern.tags {
+            check(tag, "tag", of);
+        }
         for limit in &pattern.limits {
-            names.push(&limit.value);
-            names.extend(limit.peers.iter().map(|peers| peers.group.as_str()));
+            check(&limit.value, "value", of);
+            if let Some(peers) = &limit.peers {
+                check(&peers.group, "peers", of);
+            }
         }
         if let Quantity::Many(count) = &pattern.quantity {
-            fields.extend(&count.distinct);
-            names.extend(count.sums.iter().map(|sum| sum.value.as_str()));
+            if let Some(Field::Group(name) | Field::Value(name)) = &count.distinct {
+                check(name, "distinct", of);
+            }
+            for sum in &count.sums {
+                check(&sum.value, "sum", of);
+            }
         }
     }
     for relation in &rule.relations {
         match relation {
             Relation::Same { field, .. } | Relation::Different { field, .. } => {
-                fields.push(field);
+                let key = match relation {
+                    Relation::Same { .. } => "same",
+                    _ => "different",
+                };
+                if let Field::Group(name) | Field::Value(name) = field {
+                    check(name, key, None);
+                }
             }
-            Relation::Linked { kind, .. } | Relation::CutOff { kind, .. } => names.push(kind),
-            Relation::Function { name, .. } => names.push(name),
+            Relation::Linked { kind, .. } => check(kind, "linked", None),
+            Relation::CutOff { kind, .. } => check(kind, "cut_off", None),
+            Relation::Function { name, .. } => check(name, "function", None),
         }
     }
     if let Outcome::Emit { kind, keep, .. } = &rule.outcome {
-        names.push(kind);
-        names.extend(keep.iter().map(String::as_str));
+        check(kind, "emit", None);
+        for name in keep {
+            check(name, "keep", None);
+        }
     }
-    names.extend(fields.into_iter().filter_map(|field| match field {
-        Field::Group(name) | Field::Value(name) => Some(name.as_str()),
-        Field::Entity | Field::Kind | Field::Tag => None,
-    }));
-    names.iter().any(|name| name.trim().is_empty())
 }
 
 fn patterns(rule: &Rule, found: &mut Vec<RuleProblem>) {

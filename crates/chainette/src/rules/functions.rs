@@ -55,6 +55,11 @@ impl Functions {
     }
 
     /// Adds a function. A function with the same name is replaced.
+    ///
+    /// A panic in the function is not caught. It ends
+    /// [`Correlator::run`](crate::Correlator::run) without a result and continues in the
+    /// caller. The function should return `false` for events with missing or unexpected
+    /// values.
     pub fn with(
         mut self,
         name: impl Into<String>,

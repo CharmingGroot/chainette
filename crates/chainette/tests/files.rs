@@ -361,6 +361,58 @@ links:
 }
 
 #[test]
+fn messages_describe_the_expected_value() {
+    let whole = "expected a whole number from 0 to 4294967295, found";
+    for (from, to, expected) in [
+        ("gte: 2", "gte: -1", format!("{whole} `-1`")),
+        ("gte: 2", "gte: 1.5", format!("{whole} `1.5`")),
+        ("gte: 2", "gte: 4294967296", format!("{whole} `4294967296`")),
+        ("gte: 2", "gte: ", format!("{whole} no value")),
+        (
+            "max: 10m }",
+            "max: 10m }, 5m",
+            "expected keys with values".into(),
+        ),
+        ("id: r", "id: [r]", "expected a text".into()),
+        ("id: r", "id: ", "expected a text, found no value".into()),
+        (
+            "cause: a",
+            "cuase: a",
+            "unknown key `cuase`, expected one of".into(),
+        ),
+        ("- id: r\n    ", "- ", "missing key `id`".into()),
+    ] {
+        let errors = changed(from, to);
+        let [error] = errors.as_slice() else {
+            panic!("{to}: {errors}");
+        };
+        let error = error.problem().to_string();
+        assert!(error.starts_with(&expected), "{to}: {error}");
+        assert!(
+            expected.ends_with("one of") || error == expected,
+            "{to}: {error}"
+        );
+    }
+    let limit = "rules:\n  - id: r\n    events:\n      - { as: äöü, kind: k, value: { ms: { gt: \"5\" } } }";
+    let expected = "line 4: expected a number without quotes, found `\"5\"`";
+    assert_eq!(RuleSet::from_yaml(limit).unwrap_err().to_string(), expected);
+    for (text, expected) in [
+        ("links: x", "line 1: expected a list"),
+        ("- a", "line 1: expected keys with values"),
+        (
+            "links:\n  - [web, uses, db]\n  - [web, uses, \"\"]",
+            "line 3: a name in the link from `web` to `` of kind `uses` is empty",
+        ),
+        (
+            "groups: { site: { \"\": [web] } }",
+            "a name in the group `` of kind `site` with the entity `web` is empty",
+        ),
+    ] {
+        assert_eq!(Topology::from_yaml(text).unwrap_err().to_string(), expected);
+    }
+}
+
+#[test]
 fn messages_use_the_keys_of_the_file() {
     for (text, expected) in [
         (
@@ -373,12 +425,12 @@ fn messages_use_the_keys_of_the_file() {
         ),
         (
             "link: []\n",
-            "line 1: unknown field `link`, expected one of `links`, `undirected`, \
+            "line 1: unknown key `link`, expected one of `links`, `undirected`, \
              `dependent`, `origins`, `groups`",
         ),
         (
             "links: [[a, uses, b]]\ndependent:\n  uses: form\n",
-            "line 3: unknown variant `form`, expected `from` or `to`",
+            "line 3: unknown value `form`, expected `from` or `to`",
         ),
         (
             "links: [[a, uses, b]]\nundirected: [uses]\ndependent:\n  uses: from\n",
@@ -583,7 +635,7 @@ fn errors_across_texts_refer_to_the_affected_paths() {
     let errors = errors_of(&[("a.yaml", "links: []"), ("b.yaml", &one), ("c.yaml", "[")]);
     let lines: Vec<&str> = errors.lines().collect();
     assert!(
-        lines[0].starts_with("a.yaml:1: unknown field `links`"),
+        lines[0].starts_with("a.yaml:1: unknown key `links`"),
         "{errors}"
     );
     assert!(lines[1].starts_with("c.yaml:1: "), "{errors}");
@@ -606,9 +658,9 @@ fn metadata_accepts_only_known_keys_and_types() {
     for (meta, message) in [
         (
             "{ type: topology }",
-            "unknown variant `topology`, expected `rules`",
+            "unknown value `topology`, expected `rules`",
         ),
-        ("{ nmae: Typo }", "unknown field `nmae`"),
+        ("{ nmae: Typo }", "unknown key `nmae`"),
     ] {
         let errors = RuleSet::from_yaml(&format!("meta: {meta}\n{valid}")).unwrap_err();
         assert_eq!(lines(&errors), [Some(1)], "{errors}");

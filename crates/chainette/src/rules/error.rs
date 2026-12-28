@@ -61,8 +61,13 @@ impl Error for RuleError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuleProblem {
-    /// The rule id, or a name, kind, tag or value in the rule, is empty.
-    EmptyName,
+    /// A name in the rule is empty.
+    EmptyName {
+        /// The key of the name in a rule file, such as `id`, `kind` or `linked`.
+        key: &'static str,
+        /// The pattern that contains the name.
+        event: Option<String>,
+    },
     /// Another rule has the same id.
     DuplicateId,
     /// Rules depend on each other in a cycle. The variant contains the ids in
@@ -172,7 +177,13 @@ pub enum RuleProblem {
 impl fmt::Display for RuleProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyName => f.write_str("a name is empty"),
+            Self::EmptyName { key, event } => {
+                write!(f, "a name in `{key}` ")?;
+                if let Some(event) = event {
+                    write!(f, "of event `{event}` ")?;
+                }
+                f.write_str("is empty")
+            }
             Self::DuplicateId => f.write_str("another rule has the same id"),
             Self::Cycle(ids) => {
                 f.write_str("circular dependency between rules: ")?;
