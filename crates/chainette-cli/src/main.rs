@@ -56,15 +56,12 @@ fn main() -> ExitCode {
 }
 
 fn check(arguments: &Arguments) -> Result {
-    let count = match arguments.topology.as_deref() {
-        None => input::rules(&arguments.rules)?.rules().len(),
-        topology => {
-            let correlator = input::correlator(&arguments.rules, topology)?;
-            correlator.rules().rules().len()
-        }
+    let path = &arguments.rules;
+    let files = match arguments.topology.as_deref() {
+        None => input::rules(path)?.1,
+        topology => input::correlator(path, topology)?.1,
     };
-    let text = format!("{}: {count} rules\n", arguments.rules);
-    Ok((text, ExitCode::SUCCESS))
+    Ok((output::files_text(path, &files), ExitCode::SUCCESS))
 }
 
 fn run(arguments: &Arguments) -> Result {
@@ -166,7 +163,7 @@ fn report(
 }
 
 fn correlator(arguments: &Arguments) -> std::result::Result<Correlator, String> {
-    let correlator = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
+    let (correlator, _) = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
     Ok(match arguments.max_comparisons {
         Some(comparisons) => correlator.with_max_comparisons(comparisons),
         None => correlator,

@@ -16,10 +16,31 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(super) struct RulesFile {
     #[serde(default)]
+    pub(super) meta: MetaEntry,
+    #[serde(default)]
     pub(super) context: Vec<String>,
     #[serde(default)]
     pub(super) ignore: Vec<Spanned<IgnoreEntry>>,
+    #[serde(default)]
     pub(super) rules: Vec<Spanned<RuleEntry>>,
+}
+
+/// `{ type: rules, name: Refunds, description: Repeated refunds, owner: payments }`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MetaEntry {
+    #[serde(default, rename = "type")]
+    _type: FileType,
+    pub(super) name: Option<String>,
+    pub(super) description: Option<String>,
+    pub(super) owner: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FileType {
+    #[default]
+    Rules,
 }
 
 /// `{ same: account, values: [admin], above: 500 }`.
@@ -39,6 +60,11 @@ impl IgnoreEntry {
 
     pub(super) fn is_empty(&self) -> bool {
         self.values.is_empty() && self.above.is_none()
+    }
+
+    pub(super) fn has_number(&self) -> bool {
+        let mut values = self.values.iter();
+        values.any(|ValueEntry(value)| matches!(value, Value::Number(_)))
     }
 
     pub(super) fn add_to(self, mut rules: RuleSetBuilder) -> RuleSetBuilder {

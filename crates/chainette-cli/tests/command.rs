@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use chainette::{Correlator, Event, RuleSet, Topology};
+use chainette::{Correlator, Event, Functions, RuleSet, Topology};
 use serde_json::Value;
 
 fn run_with_input(arguments: &[&str], input: &str) -> Output {
@@ -39,8 +39,25 @@ fn file(name: &str, text: &str) -> String {
     path.to_str().unwrap().to_owned()
 }
 
+fn rules_of(example: &str) -> String {
+    let name = if example == "factory" {
+        "rules"
+    } else {
+        "rules.yaml"
+    };
+    format!("{example}/{name}")
+}
+
+/// Creates an empty directory for the test `name` and returns its path.
+fn directory(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
 fn options(example: &str) -> Vec<String> {
-    let mut options = vec!["--rules".to_owned(), format!("{example}/rules.yaml")];
+    let mut options = vec!["--rules".to_owned(), rules_of(example)];
     if example != "orders" {
         options.push(format!("--topology={example}/topology.yaml"));
     }
@@ -78,10 +95,7 @@ fn examples_give_their_expected_results() {
 
         let output = run(&with_options("check", &options, &[]));
         let (code, text, _) = result(&output);
-        assert!(
-            code == 0 && text.starts_with(&format!("{name}/rules.yaml: ")),
-            "{text}"
-        );
+        assert!(code == 0 && text.starts_with(&rules_of(&name)), "{text}");
 
         let text = fs::read_to_string(Path::new(examples).join(&expected)).unwrap();
         for key in ["incidents:", "created:", "unexplained:"] {
@@ -188,7 +202,9 @@ fn every_example_gives_the_report_of_the_library() {
     for name in ["factory", "network", "orders", "servers"] {
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples")).join(name);
         let read = |file: &str| fs::read_to_string(root.join(file));
-        let rules = RuleSet::from_yaml(&read("rules.yaml").unwrap()).unwrap();
+        let rules = texts_of(&root.join(rules_of(name).split_once('/').unwrap().1));
+        let texts = rules.iter().map(|text| ("", text));
+        let (rules, _) = RuleSet::from_yaml_files(texts, Functions::new()).unwrap();
         let topology = read("topology.yaml").map_or_else(
             |_| Topology::default(),
             |text| Topology::from_yaml(&text).unwrap(),
@@ -623,4 +639,153 @@ rules:
     let found: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(found["created"][0]["event"]["at"], "2026-01-05T10:00:00Z");
     assert_eq!(found["created"][0]["decided_at"], "2026-01-05T10:08:00Z");
+}
+
+/// Returns the text of a rule file, or the texts of the rule files in a directory.
+fn texts_of(path: &Path) -> Vec<String> {
+    if path.is_file() {
+        return vec![fs::read_to_string(path).unwrap()];
+    }
+    let entries = fs::read_dir(path).unwrap();
+    entries
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn divided_rules_have_the_result_of_a_single_file() {
+    let examples = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"));
+    for name in ["factory", "network", "orders", "servers"] {
+        let mut settings = String::new();
+        let mut rules: Vec<String> = Vec::new();
+        for text in texts_of(&examples.join(rules_of(name))) {
+            let (head, blocks) = text.split_once("rules:\n").unwrap_or((&text, ""));
+            let keys = ["context:", "ignore:"].into_iter();
+            let start = keys.filter_map(|key| head.find(key)).min();
+            settings += &format!("{}\n", start.map_or("", |start| &head[start..]));
+            let blocks = blocks.split("  - id: ").skip(1);
+            rules.extend(blocks.map(|block| format!("  - id: {block}\n")));
+        }
+        assert!(rules.len() > 2, "{name}");
+        let single = format!("{settings}rules:\n{}", rules.concat());
+        let single = file(&format!("single-{name}.yaml"), &single);
+        let divided = directory(&format!("divided-{name}"));
+        fs::write(divided.join("z-settings.yml"), settings).unwrap();
+        for (i, rule) in rules.iter().rev().enumerate() {
+            let directory = divided.join(format!("part-{}", i % 2));
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(
+                directory.join(format!("{i}.yaml")),
+                format!("rules:\n{rule}"),
+            )
+            .unwrap();
+        }
+        let events = format!("{name}/events.jsonl");
+        let [one, several] = [single.as_str(), divided.to_str().unwrap()].map(|rules| {
+            let mut options = options(name);
+            options[1] = rules.to_owned();
+            let output = result(&run(&with_options("run", &options, &["--json", &events])));
+            assert_eq!(output.0, 0, "{}", output.2);
+            output.1
+        });
+        assert!(one.contains("\"incidents\""));
+        assert_eq!(one, several, "{name}");
+    }
+}
+
+const RULE: &str = "
+rules:
+  - id: overload
+    events: [{ as: p, kind: peak }, { as: s, kind: slow }]
+    relate: [{ linked: uses, from: s, to: p }]
+    time: [{ from: p, to: s, max: 10m }]
+    cause: p
+";
+
+#[test]
+fn check_lists_the_files_of_a_directory() {
+    let root = directory("listed");
+    let nested = root.join("team/disk");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let meta = "meta: { name: Disk, description: \"Slow\\nusers\", owner: storage }";
+    fs::write(nested.join("peak.YAML"), format!("{meta}{RULE}")).unwrap();
+    fs::write(root.join("shared.yml"), "context: [start]").unwrap();
+    for ignored in [
+        ".hidden.yaml",
+        ".git/config.yaml",
+        "notes.md",
+        "old.yaml.off",
+    ] {
+        fs::write(root.join(ignored), "not a rule file").unwrap();
+    }
+    let path = root.to_str().unwrap();
+    let (code, text, error) = result(&run(&["check", "--rules", path]));
+    let expected = "\
+ROOT/shared.yml: 0 rules
+ROOT/team/disk/peak.YAML: 1 rule
+  name: Disk
+  description: Slow users
+  owner: storage
+ROOT: 1 rule in 2 files
+";
+    assert_eq!((code, error.as_str()), (0, ""));
+    assert_eq!(text.replace(path, "ROOT").replace('\\', "/"), expected);
+}
+
+#[test]
+fn errors_in_a_directory_contain_the_path_of_the_file() {
+    let root = directory("invalid");
+    let path = root.to_str().unwrap();
+    let check = |options: &[&str]| {
+        let mut arguments = vec!["check", "--rules", path];
+        arguments.extend(options);
+        let (code, _, error) = result(&run(&arguments));
+        assert_eq!(code, 1, "{error}");
+        error.replace(path, "ROOT").replace('\\', "/")
+    };
+    let expected = "ROOT: the directory contains no YAML file\n";
+    assert_eq!(check(&[]), expected);
+    fs::write(root.join("a.yaml"), "context: [start]").unwrap();
+    assert_eq!(check(&[]), "ROOT/a.yaml: no rule is defined\n");
+    fs::write(root.join("b.yaml"), "context: [stop]").unwrap();
+    assert_eq!(check(&[]), "ROOT: no rule is defined\n");
+
+    fs::write(root.join("b.yaml"), RULE).unwrap();
+    let topology = file("without-uses.yaml", "links: [[a, supplies, b]]");
+    let error = check(&["--topology", &topology]);
+    assert!(
+        error.starts_with("ROOT/b.yaml: rule `overload`: "),
+        "{error}"
+    );
+
+    fs::write(root.join("topology.yaml"), "links: [[a, uses, b]]").unwrap();
+    let error = check(&[]);
+    let expected = "ROOT/topology.yaml:1: unknown field `links`";
+    assert!(error.starts_with(expected), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_a_rule_directory_are_followed_without_a_loop() {
+    use std::os::unix::fs::symlink;
+
+    let shared = directory("linked-shared");
+    fs::write(shared.join("rule.yaml"), RULE).unwrap();
+    let root = directory("linked");
+    let path = root.to_str().unwrap();
+    symlink(&shared, root.join("shared")).unwrap();
+    let (code, text, _) = result(&run(&["check", "--rules", path]));
+    assert!(
+        code == 0 && text.contains("shared/rule.yaml: 1 rule\n"),
+        "{text}"
+    );
+
+    symlink(&root, root.join("again")).unwrap();
+    let (code, _, error) = result(&run(&["check", "--rules", path]));
+    assert_eq!(code, 1);
+    assert!(
+        error.contains("again: the directory contains itself"),
+        "{error}"
+    );
 }

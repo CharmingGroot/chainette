@@ -514,6 +514,56 @@ rules:
 `same` treats an excluded value as missing. `distinct` is not affected. The
 result lists the values excluded by `above`. No limit applies by default.
 
+## meta
+
+`meta` describes a rule file. All keys are optional.
+
+```yaml
+meta:
+  type: rules
+  name: Disk load
+  description: Slow responses after a disk peak
+  owner: infrastructure
+```
+
+| Key | Description |
+|---|---|
+| `type` | content of the file. The only type is `rules`, which is the default |
+| `name` | short name |
+| `description` | purpose of the rules |
+| `owner` | person or team responsible for the file |
+
+`name`, `description` and `owner` have no effect on the result. `chainette check` prints
+them. The version of a rule is defined by its key `version`, which is included in the
+result.
+
+## Several files
+
+The rules can be divided into several files of one directory and its subdirectories:
+
+```text
+rules/
+  shared/ignore.yaml
+  disk/peaks.yaml
+  network/links.yaml
+```
+
+The result is identical to the result of one file with the content of all files. The
+names and the order of the files have no effect.
+
+- Rules can use events that are created by rules of another file.
+- `context` and `ignore` apply to the rules of all files. If several files define
+  `above` for the same field, the lowest limit applies.
+- The id of a rule must be unique in all files. A rule cannot replace a rule of another
+  file.
+- A file can contain only `context`, `ignore` and `meta`. At least one file must contain
+  a rule.
+- Every YAML file in the directory must be a rule file. The topology, the events and the
+  expected result are stored outside the directory.
+
+[CLI.md](CLI.md#rule-files) describes which files are read. In the library,
+`RuleSet::from_yaml_files` reads several texts.
+
 ## Result
 
 The result of a run contains:

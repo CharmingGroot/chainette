@@ -39,7 +39,7 @@ pub use errors::Errors;
 pub use event::{Event, Number, TimeSpan, Timestamp, TimestampError, Value};
 pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanation};
 #[cfg(feature = "yaml")]
-pub use file::{FileError, FileProblem};
+pub use file::{FileError, FileProblem, RuleFile};
 pub use impact::Impact;
 pub use report::{
     Cause, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped,

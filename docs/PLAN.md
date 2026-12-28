@@ -78,8 +78,8 @@ expected results. The first trial takes place in step 3.
 
 ## Command line
 
-`chainette-cli` applies rule files without Rust code and returns the same results
-as the library:
+`chainette-cli` applies a rule file, or a directory with rule files, without Rust code
+and returns the same results as the library:
 
 ```text
 chainette run --rules rules.yaml --topology topology.yaml events.jsonl
