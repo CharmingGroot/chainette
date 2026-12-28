@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.3.0 (2026-12-28)
+
 ### Added
 
 - `chainette-cli`: `--rules` accepts a directory and reads the rule files of the directory and
