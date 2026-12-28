@@ -20,6 +20,11 @@ chainette is at version 0.x.
 
 - `chainette`: `Timestamp` can be created from `SystemTime`, and a `TimeSpan` can be
   added to a `Timestamp` or subtracted from it (#45)
+- `chainette`: the feature `serde` implements `Serialize` for `Report` and its parts, with
+  the keys of `chainette run --json` (#29)
+- `chainette`: `Report::as_of` returns the time of the evaluation, and
+  `Report::with_impacts` adds the impact of a failure for the selected causes (#29)
+- `chainette`: `Timestamp` implements `Default` (#29)
 
 ### Changed
 

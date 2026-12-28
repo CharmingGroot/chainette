@@ -7,14 +7,15 @@
 //! given events.
 //!
 //! With the feature `yaml`, rules and topologies can be read from YAML files.
-//! The [reference] describes the file format.
+//! The [reference] describes the file format. With the feature `serde`, a [`Report`] and
+//! its parts implement `Serialize`.
 //!
 //! [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-#[cfg(all(doctest, feature = "yaml"))]
+#[cfg(all(doctest, feature = "serde", feature = "yaml"))]
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
@@ -29,6 +30,8 @@ mod explain;
 mod file;
 mod ids;
 mod impact;
+#[cfg(feature = "serde")]
+mod json;
 mod matching;
 mod report;
 mod rules;

@@ -12,6 +12,7 @@ categories = ["algorithms"]
 exclude = ["tests/"]
 
 [features]
+serde = ["dep:serde"]
 yaml = ["dep:serde", "dep:serde-saphyr"]
 
 [dependencies]
@@ -24,3 +25,4 @@ all-features = true
 [dev-dependencies]
 serde.workspace = true
 serde-saphyr.workspace = true
+serde_json.workspace = true

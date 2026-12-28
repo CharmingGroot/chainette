@@ -1,20 +1,55 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::{Event, Field, Timestamp, Value};
+use crate::{Event, Field, Impact, Timestamp, Topology, Value};
 
 /// The result of a run.
+///
+/// With the feature `serde`, the report and its parts implement `Serialize`. The result
+/// has the keys of `chainette run --json`, which the [reference] describes.
+///
+/// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md#run
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Report {
+    pub(crate) as_of: Timestamp,
     pub(crate) incidents: Vec<Incident>,
     pub(crate) unexplained: Vec<String>,
     pub(crate) created: Vec<Finding>,
     pub(crate) pending: Vec<Pending>,
     pub(crate) ignored: Vec<IgnoredValue>,
     pub(crate) skipped: Vec<Skipped>,
+    pub(crate) impacts: BTreeMap<String, Impact>,
 }
 
 impl Report {
+    /// Adds the impact of a failure for the entity of each selected cause. The topology
+    /// is usually the one of [`Correlator::topology`](crate::Correlator::topology).
+    ///
+    /// The impacts are calculated separately, because each entity requires a traversal of
+    /// the topology. The report contains no impacts if the topology does not define an
+    /// impact, as reported by [`Topology::defines_impact`].
+    pub fn with_impacts(mut self, topology: &Topology) -> Self {
+        self.impacts.clear();
+        if topology.defines_impact() {
+            let causes = self.incidents.iter().flat_map(Incident::selected);
+            let entities: BTreeSet<&str> = causes.map(Cause::entity).collect();
+            let impact = |entity: &str| Some((entity.to_owned(), topology.impact_of(entity)?));
+            self.impacts = entities.into_iter().filter_map(impact).collect();
+        }
+        self
+    }
+
+    /// Returns the time up to which the events were complete.
+    pub fn as_of(&self) -> Timestamp {
+        self.as_of
+    }
+
+    /// Returns the impacts by entity. The result is empty without a call of
+    /// [`Report::with_impacts`].
+    pub fn impacts(&self) -> &BTreeMap<String, Impact> {
+        &self.impacts
+    }
+
     /// Returns the incidents, sorted by the time of their first event.
     pub fn incidents(&self) -> &[Incident] {
         &self.incidents

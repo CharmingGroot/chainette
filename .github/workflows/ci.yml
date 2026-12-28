@@ -43,6 +43,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy -p chainette --all-targets --locked
+      - run: cargo clippy -p chainette --features serde --locked
+      - run: cargo clippy -p chainette --features yaml --locked
       - run: cargo clippy --workspace --all-targets --all-features --locked
       - run: cargo test -p chainette --locked
       - run: cargo test --workspace --all-features --locked
