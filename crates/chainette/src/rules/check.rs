@@ -364,9 +364,18 @@ fn outcome(rule: &Rule, found: &mut Vec<RuleProblem>) {
                 found.push(RuleProblem::NoEffect(name.clone()));
             }
         }
-        Outcome::Emit { .. } => {
+        Outcome::Emit { ref at, .. } => {
             if pattern.quantity == Quantity::None {
                 found.push(RuleProblem::AbsentEntity(name.clone()));
+            }
+            if let Some(at) = at {
+                match rule.pattern(at) {
+                    None => found.push(RuleProblem::UnknownEvent(at.clone())),
+                    Some(at) if !is_single(at) => {
+                        found.push(RuleProblem::TimeNotSingle(at.name.clone()));
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }

@@ -122,6 +122,223 @@ rules:
 }
 
 #[test]
+fn a_created_event_can_have_the_time_of_an_entry() {
+    let rules = "
+rules:
+  - id: overload
+    events: [{ as: peak, kind: peak }, { as: slow, kind: slow, count: { gte: 2 } }]
+    time: [{ from: peak, to: slow, max: 10m }]
+    emit: { kind: overload, entity: peak, at: peak }
+  - id: caused-by-job
+    events: [{ as: job, kind: job }, { as: o, kind: overload }]
+    time: [{ from: job, to: o, max: 5m }]
+    emit: { kind: heavy_job, entity: job }
+";
+    let events = ["j 58 job x", "p 60 peak db", "s1 64 slow w", "s2 68 slow w"];
+    assert!(found(&run_in("{}", rules, &events[..3], 67)).is_empty());
+    let report = run_in("{}", rules, &events, 100);
+    assert_eq!(found(&report), ["db@60: p s1 s2", "x@68: j overload#1"]);
+    let decided: Vec<_> = report
+        .created()
+        .iter()
+        .map(|one| one.decided_at())
+        .collect();
+    assert_eq!(decided, [minute(68), minute(68)]);
+    let without = rules.replace(", at: peak", "");
+    assert_eq!(run(&without, &events), ["db@68: p s1 s2"]);
+}
+
+/// The event with the kind `overload` has the time of the peak, and other rules
+/// must not take it as absent before the last possible decision.
+#[test]
+fn the_absence_of_an_event_with_an_earlier_time_is_confirmed_after_its_decision() {
+    let rules = "
+rules:
+  - id: overload
+    events: [{ as: peak, kind: peak }, { as: slow, kind: slow }]
+    time: [{ from: peak, to: slow, max: 10m }]
+    emit: { kind: overload, entity: peak, at: peak }
+  - id: harmless
+    events: [{ as: job, kind: job }, { as: o, kind: overload, count: 0 }]
+    time: [{ from: job, to: o, max: 5m }]
+    emit: { kind: harmless_job, entity: job }
+";
+    let events = ["j 0 job x", "p 4 peak db", "s 13 slow w"];
+    for as_of in [5, 12, 14, 15, 100] {
+        let found = found(&run_in(
+            "{}",
+            rules,
+            &events[..2 + usize::from(as_of > 12)],
+            as_of,
+        ));
+        let is_harmless = found.iter().any(|finding| finding.starts_with("x@"));
+        assert!(!is_harmless, "{as_of}: {found:?}");
+    }
+    let report = run_in("{}", rules, &events[..2], 14);
+    assert!(found(&report).is_empty());
+    let pending: Vec<_> = report.pending().iter().map(|one| one.until()).collect();
+    assert_eq!(pending, [minute(15)]);
+    assert_eq!(found(&run_in("{}", rules, &events[..2], 15)), ["x@15: j"]);
+}
+
+#[test]
+fn a_count_is_reached_in_the_order_of_the_decisions() {
+    let rules = "
+rules:
+  - id: overload
+    events: [{ as: peak, kind: peak }, { as: slow, kind: slow }]
+    relate: [{ same: entity, of: [peak, slow] }]
+    time: [{ from: peak, to: slow, max: 10m }]
+    emit: { kind: overload, entity: peak, at: peak }
+  - id: repeated
+    events: [{ as: o, kind: overload, count: { gte: 2 }, span: 10m }]
+    emit: { kind: repeated, entity: o }
+";
+    let events = [
+        "p1 0 peak a",
+        "p2 2 peak b",
+        "s2 3 slow b",
+        "p3 4 peak c",
+        "s3 5 slow c",
+        "s1 9 slow a",
+    ];
+    let repeated = |as_of: i64| -> Vec<Timestamp> {
+        let known: Vec<&str> = events
+            .into_iter()
+            .filter(|line| event(line).at() <= minute(as_of))
+            .collect();
+        let report = run_in("{}", rules, &known, as_of);
+        let created = report.created().iter().map(|one| one.event());
+        let repeated = created.filter(|event| event.kind() == "repeated");
+        repeated.map(Event::at).collect()
+    };
+    assert!(repeated(4).is_empty());
+    for as_of in [5, 8, 9, 100] {
+        assert_eq!(repeated(as_of), [minute(5)], "{as_of}");
+    }
+}
+
+#[test]
+fn a_comparison_with_events_of_an_earlier_time_waits_for_their_decision() {
+    let rules = "
+rules:
+  - id: overload
+    events: [{ as: peak, kind: peak }, { as: slow, kind: slow }]
+    relate: [{ same: entity, of: [peak, slow] }]
+    time: [{ from: peak, to: slow, max: 10m }]
+    emit: { kind: overload, entity: peak, at: peak, keep: [v] }
+  - id: outlier
+    events:
+      - as: o
+        kind: overload
+        value:
+          v: { peers: { group: pool, ratio: { gt: 2 }, count: { gte: 1 }, within: 2m } }
+    emit: { kind: outlier, entity: o }
+";
+    let events = [
+        "p1 0 peak a v=9",
+        "p2 0 peak b v=1",
+        "p3 1 peak c v=20",
+        "s1 1 slow a",
+        "s2 1 slow b",
+        "s3 8 slow c",
+    ];
+    let outliers = |events: &[&str], as_of: i64| -> Vec<String> {
+        let mut found = found(&run_in(POOL, rules, events, as_of));
+        found.retain(|finding| finding.contains("overload#"));
+        found
+    };
+    assert!(outliers(&events[..5], 11).is_empty());
+    assert_eq!(outliers(&events[..5], 12), ["a@12: overload#1"]);
+    assert_eq!(outliers(&events, 100), ["c@13: overload#3"]);
+}
+
+/// Evaluates random events at each time. An event created by an evaluation must also be
+/// created by all later evaluations.
+#[test]
+fn later_evaluations_keep_the_created_events() {
+    let rules = "
+rules:
+  - id: overload
+    events:
+      - { as: peak, kind: a }
+      - { as: slow, kind: b }
+      - { as: rest, kind: c, count: 0 }
+    time:
+      - { from: peak, to: slow, min: -2m, max: 6m }
+      - { from: slow, to: rest, max: 3m }
+    emit: { kind: overload, entity: peak, at: peak }
+  - id: chain
+    events: [{ as: o, kind: overload }, { as: d, kind: d }]
+    time: [{ from: d, to: o, min: -4m, max: 5m }]
+    emit: { kind: chain, entity: o, at: o }
+  - id: outlier
+    events:
+      - { as: n, kind: d, value: { v: { peers: { group: all, ratio: { gt: 2 }, count: { gte: 1 }, within: 3m } } } }
+    emit: { kind: outlier, entity: n, at: n }
+  - id: calm
+    events:
+      - { as: d, kind: d }
+      - { as: o, kinds: [chain, outlier], count: 0 }
+    time: [{ from: d, to: o, min: -3m, max: 3m }]
+    emit: { kind: calm, entity: d }
+  - id: loud
+    events: [{ as: d, kind: a }, { as: o, kinds: [chain, outlier], count: { gte: 1 } }]
+    time: [{ from: d, to: o, min: -9m, max: 9m }]
+    emit: { kind: loud, entity: d }
+";
+    let topology = "{ groups: { all: { g: [x, y, z] } } }";
+    let mut seed: u64 = 5;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..40 {
+        let lines: Vec<String> = (0..10)
+            .map(|i| {
+                let kind = ["a", "a", "b", "b", "c", "d", "d"][random(7) as usize];
+                let entity = ["x", "y", "z"][random(3) as usize];
+                format!("e{i} {} {kind} {entity} v={}", random(30), 1 + random(9))
+            })
+            .collect();
+        let mut earlier: BTreeSet<(String, String, Timestamp, Vec<String>)> = BTreeSet::new();
+        for as_of in 0..60 {
+            let known: Vec<&str> = lines
+                .iter()
+                .map(String::as_str)
+                .filter(|line| event(line).at() <= minute(as_of))
+                .collect();
+            let report = run_in(topology, rules, &known, as_of);
+            let created: BTreeSet<_> = report
+                .created()
+                .iter()
+                .map(|finding| {
+                    assert!(finding.decided_at() <= minute(as_of));
+                    let event = finding.event();
+                    let first = finding
+                        .events()
+                        .values()
+                        .flatten()
+                        .filter(|id| !id.contains('#'));
+                    let is_single = finding.rule() != "loud";
+                    let ids = first.filter(|_| is_single).cloned().collect();
+                    let (kind, entity) = (event.kind().to_owned(), event.entity().to_owned());
+                    (kind, entity, event.at(), ids)
+                })
+                .collect();
+            let lost: Vec<_> = earlier.difference(&created).collect();
+            assert!(lost.is_empty(), "{as_of}: {lost:?} in {lines:?}");
+            earlier = created;
+        }
+        for (kind, ..) in earlier {
+            *kinds.entry(kind).or_default() += 1;
+        }
+    }
+    assert_eq!(kinds.len(), 5, "{kinds:?}");
+}
+
+#[test]
 fn overlapping_spans_create_one_result() {
     let rules = "
 rules:

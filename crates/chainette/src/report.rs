@@ -62,6 +62,7 @@ impl Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub(crate) event: Event,
+    pub(crate) decided_at: Timestamp,
     pub(crate) rule: String,
     pub(crate) version: u32,
     pub(crate) events: BTreeMap<String, Vec<String>>,
@@ -75,6 +76,14 @@ impl Finding {
     /// id is not stable between runs with different events.
     pub fn event(&self) -> &Event {
         &self.event
+    }
+
+    /// Returns the time at which all conditions of the rule were satisfied. The time of
+    /// the created event is earlier if the rule sets it with [`Outcome::at`].
+    ///
+    /// [`Outcome::at`]: crate::Outcome::at
+    pub fn decided_at(&self) -> Timestamp {
+        self.decided_at
     }
 
     /// Returns the id of the rule.

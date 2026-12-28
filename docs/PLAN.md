@@ -118,6 +118,7 @@ A module depends only on modules in the rows above.
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
 | `report` | incidents, findings, pending rules, unexplained events |
+| `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |

@@ -453,6 +453,9 @@ pub enum Outcome {
         /// The pattern that provides the entity. With several events, the
         /// latest event is used.
         entity: String,
+        /// The pattern that provides the time. `None` stands for the time at which all
+        /// conditions were satisfied.
+        at: Option<String>,
         /// The names of the values to copy from the matched events.
         keep: BTreeSet<String>,
     },
@@ -469,8 +472,19 @@ impl Outcome {
         Self::Emit {
             kind: kind.into(),
             entity: entity.into(),
+            at: None,
             keep: BTreeSet::new(),
         }
+    }
+
+    /// Sets the time of the created event to the time of the event of the pattern `name`,
+    /// which must have a single event. The default is the time at which all conditions
+    /// were satisfied. This setting has no effect for a cause.
+    pub fn at(mut self, name: impl Into<String>) -> Self {
+        if let Self::Emit { at, .. } = &mut self {
+            *at = Some(name.into());
+        }
+        self
     }
 
     /// Copies a value to the created event. This setting has no effect for a
