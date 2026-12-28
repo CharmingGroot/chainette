@@ -365,8 +365,10 @@ between several causes.
   event does not have the value, the latest event with the value is used.
 - The created event has no tags.
 - A rule produces one result for each matching event of an entry without
-  `count`. If all entries have a `count`, the rule produces one result for each
-  group of events.
+  `count`, also if the results contain the same events. If all entries have a
+  `count`, the rule produces one result for each group of events.
+- If two entries without `count` match the same two events in both orders, the rule
+  produces one result for each entity.
 
 ```yaml
 rules:

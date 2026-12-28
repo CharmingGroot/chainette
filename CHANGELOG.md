@@ -16,6 +16,12 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Fixed
+
+- `chainette`: a rule produces one result for each matching event of an entry
+  without `count`, also if the results contain the same events. Two restarts that
+  a rule compares with other restarts create two events instead of one (#24).
+
 ## 0.2.0 (2026-12-27)
 
 ### Added
