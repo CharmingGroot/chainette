@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use chainette::{Correlator, Event, Functions, RuleSet, Topology};
+use chainette::{Correlator, Event, Functions, RuleSet, TimeSpan, Timestamp, Topology};
 use serde_json::Value;
 
 fn run_with_input(arguments: &[&str], input: &str) -> Output {
@@ -950,7 +950,7 @@ fn errors_in_a_directory_contain_the_path_of_the_file() {
 
     fs::write(root.join("topology.yaml"), "links: [[a, uses, b]]").unwrap();
     let error = check(&[]);
-    let expected = "ROOT/topology.yaml:1: unknown field `links`";
+    let expected = "ROOT/topology.yaml:1: unknown key `links`";
     assert!(error.starts_with(expected), "{error}");
 }
 
@@ -1125,4 +1125,107 @@ rules:
         },
     ]);
     assert_eq!(found["warnings"], expected);
+}
+
+#[test]
+fn an_event_in_the_future_requires_the_time_of_the_evaluation() {
+    let rules = file(
+        "future.yaml",
+        "
+rules:
+  - id: no-reply
+    events: [{ as: a, kind: ask }, { as: r, kind: reply, count: 0 }]
+    relate: [{ same: entity, of: [a, r] }]
+    time: [{ from: a, to: r, max: 1h }]
+    emit: { kind: no_reply, entity: a }
+",
+    );
+    let line = |id: &str, at: &str, kind: &str| {
+        format!(r#"{{"id": "{id}", "at": "{at}", "kind": "{kind}", "entity": "x"}}"#)
+    };
+    let asked = line("a", "2026-01-05T10:00:00Z", "ask");
+    let events = |other: &str| file("future.jsonl", &format!("{asked}\n{other}\n"));
+    let far = events(&line("z", "2999-01-05T10:00:00Z", "other"));
+    let message = format!(
+        "{far}:2: event `z` has the time 2999-01-05T10:00:00Z, which is in the future. Correct \
+         the event, or set `--as-of` to the time up to which the events are complete\n"
+    );
+    for command in ["run", "explain"] {
+        let output = result(&run(&[command, "--rules", &rules, &far]));
+        assert_eq!(output, (1, String::new(), message.clone()));
+    }
+    let expected = file("future-expected.yaml", "created: []");
+    let output = result(&run(&["test", "--rules", &rules, &far, &expected]));
+    assert_eq!(output, (1, String::new(), message));
+
+    let as_of = "--as-of=2026-01-05T10:30:00Z";
+    let (code, text, _) = result(&run(&["run", "--rules", &rules, as_of, &far]));
+    assert!(
+        code == 0 && text.starts_with("pending: rule no-reply"),
+        "{text}"
+    );
+
+    let now = std::time::SystemTime::now();
+    let at = |minutes| Timestamp::from(now) + TimeSpan::from_mins(minutes);
+    for (minutes, code) in [(-1, 0), (3, 0), (10, 1)] {
+        let near = events(&line("z", &at(minutes).to_string(), "other"));
+        let output = run(&["run", "--rules", &rules, &near]);
+        assert_eq!(result(&output).0, code, "{minutes}");
+    }
+}
+
+#[test]
+fn texts_of_events_cannot_change_the_display() {
+    let rules = file(
+        "display.yaml",
+        "rules: [{ id: r, events: [{ as: a, kind: ask }], emit: { kind: z, entity: a } }]",
+    );
+    let id = r"1\nincident 9: x\u001b[31m\u202e\u2028한글";
+    let shown = r"1\nincident 9: x\u{1b}[31m\u{202e}\u{2028}한글";
+    let line = |kind: &str| {
+        format!(
+            r#"{{"id": "{id}", "at": "2026-01-05T10:00:00Z", "kind": "{kind}", "entity": "x"}}"#
+        )
+    };
+    let events = file("display.jsonl", &line("ask"));
+    let (_, text, _) = result(&run(&["run", "--rules", &rules, &events]));
+    let at = "2026-01-05T10:00:00Z";
+    assert_eq!(
+        text,
+        format!("finding: r#{shown} (z at x, {at}), from {shown}\n")
+    );
+    let (_, text, _) = result(&run(&["explain", "--rules", &rules, &events]));
+    assert!(
+        text.lines().count() == 2 && text.ends_with(&format!("{shown}\n")),
+        "{text}"
+    );
+
+    let limited = file(
+        "display-limit.yaml",
+        r#"rules: [{ id: r, events: [{ as: a, kind: ask, value: { "v\nw": { gt: 1 } } }], emit: { kind: z, entity: a } }]"#,
+    );
+    let explain = run(&[
+        "explain",
+        "--rules",
+        &limited,
+        "--rule",
+        "r",
+        &events,
+        "1\nincident 9: x\u{1b}[31m\u{202e}\u{2028}한글",
+    ]);
+    let (_, text, error) = result(&explain);
+    assert!(
+        text.contains(r"v\nw") && !text.contains("v\nw"),
+        "{text}{error}"
+    );
+
+    let events = file("display.jsonl", &line(""));
+    let (code, _, error) = result(&run(&["run", "--rules", &rules, &events]));
+    assert_eq!(
+        (code, error),
+        (
+            1,
+            format!("{events}:1: event `{shown}` has an empty kind\n")
+        )
+    );
 }

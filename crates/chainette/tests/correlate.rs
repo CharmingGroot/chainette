@@ -2539,3 +2539,29 @@ links: [[a, on, b], [b, on, c], [c, on, d]]
     }
     assert!(counts.len() >= 8, "{counts:?}");
 }
+
+#[test]
+fn a_correlator_can_be_used_after_a_panic_in_a_function() {
+    let functions = Functions::new().with("checked", |events| {
+        assert!(events[0].entity() != "x", "unexpected entity");
+        true
+    });
+    let rules = RuleSet::from_yaml_with(
+        "
+rules:
+  - id: r
+    events: [{ as: a, kind: ask }]
+    relate: [{ function: checked, of: [a] }]
+    emit: { kind: z, entity: a }
+",
+        functions,
+    )
+    .unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let run = |line: &str| correlator.run([event(line)], minute(60)).unwrap();
+    let expected = run("e1 0 ask y");
+    assert_eq!(expected.created().len(), 1);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run("e1 0 ask x")));
+    assert!(failed.is_err());
+    assert_eq!(run("e1 0 ask y"), expected);
+}

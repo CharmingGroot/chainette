@@ -310,15 +310,25 @@ impl TopologyBuilder {
             .collect();
         let kinds: BTreeSet<&str> = self.links.iter().map(|(kind, ..)| kind.as_str()).collect();
         let blank = |name: &str| name.trim().is_empty();
-        if linked.iter().chain(&kinds).any(|name| blank(name))
-            || self.groups.iter().any(|(entity, groups)| {
-                blank(entity)
-                    || groups
-                        .iter()
-                        .any(|(kind, group)| blank(kind) || blank(group))
-            })
-        {
-            errors.push(TopologyError::EmptyName);
+        for (kind, from, to) in &self.links {
+            if [kind, from, to].iter().any(|name| blank(name)) {
+                errors.push(TopologyError::EmptyNameInLink {
+                    from: from.clone(),
+                    kind: kind.clone(),
+                    to: to.clone(),
+                });
+            }
+        }
+        for (entity, groups) in &self.groups {
+            for (kind, group) in groups {
+                if [entity, kind, group].iter().any(|name| blank(name)) {
+                    errors.push(TopologyError::EmptyNameInGroup {
+                        kind: kind.clone(),
+                        group: group.clone(),
+                        entity: entity.clone(),
+                    });
+                }
+            }
         }
         for (kind, from, to) in &self.links {
             if from == to {
@@ -399,8 +409,24 @@ impl TopologyBuilder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TopologyError {
-    /// The name of an entity, a link kind or a group is empty.
-    EmptyName,
+    /// A link contains an empty name.
+    EmptyNameInLink {
+        /// The first entity.
+        from: String,
+        /// The kind of the link.
+        kind: String,
+        /// The second entity.
+        to: String,
+    },
+    /// The kind, the name or an entity of a group is empty.
+    EmptyNameInGroup {
+        /// The kind of the group.
+        kind: String,
+        /// The name of the group.
+        group: String,
+        /// The entity.
+        entity: String,
+    },
     /// A link connects an entity to itself.
     SelfLink {
         /// The entity.
@@ -419,7 +445,18 @@ pub enum TopologyError {
 impl fmt::Display for TopologyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyName => f.write_str("an entity, link kind or group has an empty name"),
+            Self::EmptyNameInLink { from, kind, to } => write!(
+                f,
+                "a name in the link from `{from}` to `{to}` of kind `{kind}` is empty"
+            ),
+            Self::EmptyNameInGroup {
+                kind,
+                group,
+                entity,
+            } => write!(
+                f,
+                "a name in the group `{group}` of kind `{kind}` with the entity `{entity}` is empty"
+            ),
             Self::SelfLink { entity, kind } => {
                 write!(f, "`{entity}` has a `{kind}` link to itself")
             }
@@ -583,7 +620,11 @@ mod tests {
         assert_eq!(
             errors.as_slice(),
             [
-                TopologyError::EmptyName,
+                TopologyError::EmptyNameInLink {
+                    from: "b".into(),
+                    kind: "uses".into(),
+                    to: " ".into()
+                },
                 TopologyError::SelfLink {
                     entity: "a".into(),
                     kind: "uses".into()

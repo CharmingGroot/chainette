@@ -343,6 +343,9 @@ let rules = RuleSet::from_yaml_with(text, functions)?;
 - The function must return the same result for the same events. A function that
   reads the current time or external data can change the result between two
   evaluations of the same events.
+- A panic in the function is not caught. It ends the run without a result and continues
+  in the application. The function should return `false` for events with missing or
+  unexpected values, as in the example.
 - A name without a registered function is an error. The `chainette` command
   cannot register functions and rejects such rules.
 

@@ -10,12 +10,16 @@ mod output;
 
 use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use arguments::{Arguments, Command};
 use chainette::{
-    Correlator, Event, EventError, ExplainError, Explanation, Report, Rule, RuleFile, Timestamp,
+    Correlator, EventError, ExplainError, Explanation, Report, Rule, RuleFile, TimeSpan, Timestamp,
 };
 use input::Events;
+
+/// The accepted difference between the clocks of the event sources and this computer.
+const MAX_CLOCK_DIFFERENCE: TimeSpan = TimeSpan::from_mins(5);
 
 const FAILED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
@@ -126,7 +130,7 @@ fn explain(arguments: &Arguments) -> Result {
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let (correlator, _) = correlator(arguments)?;
     let input = events(arguments, path)?;
-    let as_of = arguments.as_of.unwrap_or_else(|| last(&input.events));
+    let as_of = as_of(arguments.as_of, &input)?;
     let explainer = correlator
         .explainer(input.events.iter().cloned(), as_of)
         .map_err(|errors| input.errors(errors.as_slice()))?;
@@ -176,7 +180,7 @@ fn report(
     input: &Events,
     as_of: Option<Timestamp>,
 ) -> std::result::Result<Report, String> {
-    let as_of = as_of.unwrap_or_else(|| last(&input.events));
+    let as_of = self::as_of(as_of, input)?;
     let report = correlator
         .run(input.events.iter().cloned(), as_of)
         .map_err(|errors| input.errors(errors.as_slice()))?;
@@ -213,8 +217,22 @@ fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<Rul
     Ok((correlator, files))
 }
 
-/// Returns the time of the latest event.
-fn last(events: &[Event]) -> Timestamp {
-    let times = events.iter().map(Event::at);
-    times.max().unwrap_or(Timestamp::from_millis(0))
+/// Returns the given time, or the time of the latest event. An event in the future is an
+/// error in this case, because it would confirm the absence of events that can still occur.
+fn as_of(given: Option<Timestamp>, input: &Events) -> std::result::Result<Timestamp, String> {
+    if let Some(as_of) = given {
+        return Ok(as_of);
+    }
+    let Some((position, latest)) = input.latest() else {
+        return Ok(Timestamp::from_millis(0));
+    };
+    if latest.at() > Timestamp::from(SystemTime::now()) + MAX_CLOCK_DIFFERENCE {
+        return Err(output::printable(&format!(
+            "{position}: event `{}` has the time {}, which is in the future. Correct the event, \
+             or set `--as-of` to the time up to which the events are complete",
+            latest.id(),
+            latest.at()
+        )));
+    }
+    Ok(latest.at())
 }

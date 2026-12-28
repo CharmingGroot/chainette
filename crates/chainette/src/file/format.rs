@@ -664,16 +664,18 @@ impl TopologyFile {
             let end = self.dependent.get(kind);
             end.map(|end| end.referenced.line())
         };
+        let link = |from: &str, kind: &str, to: &str| {
+            let mut links = self.links.iter();
+            let link = links.find(|link| {
+                let Link(of_from, of_kind, of_to) = &link.value;
+                (of_from.as_str(), of_kind.as_str(), of_to.as_str()) == (from, kind, to)
+            });
+            link.map(|link| link.referenced.line())
+        };
         match error {
-            TopologyError::EmptyName => None,
-            TopologyError::SelfLink { entity, kind } => self
-                .links
-                .iter()
-                .find(|link| {
-                    let Link(from, of, to) = &link.value;
-                    from == entity && to == entity && of == kind
-                })
-                .map(|link| link.referenced.line()),
+            TopologyError::EmptyNameInLink { from, kind, to } => link(from, kind, to),
+            TopologyError::EmptyNameInGroup { .. } => None,
+            TopologyError::SelfLink { entity, kind } => link(entity, kind, entity),
             TopologyError::UnknownLinkKind(kind) => {
                 named(&self.undirected, kind).or_else(|| dependent(kind))
             }

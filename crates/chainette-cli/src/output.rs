@@ -74,7 +74,27 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     if lines.is_empty() {
         lines.push("no results".to_owned());
     }
+    let lines: Vec<String> = lines.iter().map(|line| printable(line)).collect();
     lines.join("\n") + "\n"
+}
+
+/// Replaces characters that change the display of the other text, such as line breaks and
+/// terminal commands, by their escaped form.
+pub fn printable(text: &str) -> String {
+    let changes_display = |c: char| {
+        let is_separator = matches!(c, '\u{2028}' | '\u{2029}');
+        let is_direction = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        c.is_control() || is_separator || is_direction
+    };
+    let mut result = String::with_capacity(text.len());
+    for c in text.chars() {
+        if changes_display(c) {
+            result.extend(c.escape_default());
+        } else {
+            result.push(c);
+        }
+    }
+    result
 }
 
 fn impact_text(impact: &Impact) -> String {
@@ -138,7 +158,7 @@ pub fn files_text(path: &str, files: &[RuleFile]) -> String {
         for (key, value) in entries {
             if let Some(value) = value {
                 let words: Vec<&str> = value.split_whitespace().collect();
-                let _ = writeln!(text, "  {key}: {}", words.join(" "));
+                let _ = writeln!(text, "  {key}: {}", printable(&words.join(" ")));
             }
         }
     }
@@ -167,12 +187,12 @@ pub fn explanation_text(explanation: &Explanation, can_be_silent: bool) -> Strin
     } else {
         "does not match"
     };
-    let mut text = format!("rule {} {result}\n", explanation.rule());
+    let mut text = format!("rule {} {result}\n", printable(explanation.rule()));
     for condition in explanation.conditions() {
         let state = condition.state();
-        let _ = write!(text, "  {state:<14} {}", condition.requirement());
+        let _ = write!(text, "  {state:<14} {}", printable(condition.requirement()));
         if let Some(found) = condition.found() {
-            let _ = write!(text, ": {found}");
+            let _ = write!(text, ": {}", printable(found));
         }
         text.push('\n');
     }

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::io::Read;
@@ -9,6 +10,8 @@ use chainette::{
     Topology, Value,
 };
 use serde::Deserialize;
+
+use crate::output::printable;
 
 /// The maximum number of errors that are printed for an event file.
 const MAX_ERRORS: usize = 100;
@@ -242,6 +245,13 @@ impl Events {
         Ok(read)
     }
 
+    /// Returns the latest event with its path and line.
+    pub fn latest(&self) -> Option<(String, &Event)> {
+        let events = self.lines.iter().zip(&self.events);
+        let (line, event) = events.max_by_key(|(line, event)| (event.at(), Reverse(**line)))?;
+        Some((format!("{}:{line}", self.path), event))
+    }
+
     /// Returns an error if a line contains no event.
     pub fn require_readable(&self) -> Result<(), String> {
         if self.unreadable.is_empty() {
@@ -256,7 +266,7 @@ impl Events {
         let lines = self.lines_with(errors);
         let shown = lines.iter().take(MAX_ERRORS);
         let mut shown: Vec<String> = shown
-            .map(|(line, error)| format!("{}:{line}: {error}", self.path))
+            .map(|(line, error)| printable(&format!("{}:{line}: {error}", self.path)))
             .collect();
         if lines.len() > MAX_ERRORS {
             let further = lines.len() - MAX_ERRORS;
@@ -323,7 +333,7 @@ fn event(line: &[u8]) -> Result<Option<Event>, String> {
 /// Adds the path to each error.
 pub fn located<E: Display>(path: &str, errors: &Errors<E>) -> String {
     let lines = errors.as_slice().iter().map(|error| {
-        let error = error.to_string();
+        let error = printable(&error.to_string());
         match error.strip_prefix("line ") {
             Some(error) => format!("{path}:{error}"),
             None => format!("{path}: {error}"),
