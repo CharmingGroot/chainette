@@ -396,11 +396,13 @@ between several causes.
 | `keep` | names of the values to copy |
 
 - The time of the created event is the time at which all conditions were
-  satisfied: the time of the latest event, the end of the time limit for an
-  absent event, or the end of `within` for a comparison with `peers`.
-- If further events extend a `count` with `span`, the created event has the time of the
-  last one. An effect that occurs before this time requires a negative `min` in the
-  rule that uses the created event.
+  satisfied: the time of the event, the time at which a `count` or a `sum` was reached,
+  the end of the time limit for an absent event, or the end of `within` for a comparison
+  with `peers`. If there are several conditions, the latest of these times is used.
+- Further events of a `count` are added to the result and do not change the time of the
+  created event. For example, the third of five restarts determines the time for
+  `count: { gte: 3 }`. If a negative number reduces a `sum` below its limit, the time is
+  the one at which the limit was reached again.
 - Values in `keep` are copied from the event that provides the entity. If this
   event does not have the value, the latest event with the value is used.
 - The created event has no tags.

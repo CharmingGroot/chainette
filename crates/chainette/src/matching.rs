@@ -668,19 +668,21 @@ impl<'a> Search<'a> {
                 .map(|(pattern, _)| self.absent_until(pattern, bound, &chosen))
                 .collect();
             let Some(absent) = absent else { continue };
-            let events: Vec<Vec<Vec<usize>>> = patterns()
+            let runs: Vec<Vec<Run>> = patterns()
                 .map(|(pattern, of)| match (&of.quantity, bound[pattern]) {
                     (Quantity::Many(count), _) => self.several(pattern, count, bound, &chosen),
-                    (_, single) => vec![single.iter().map(|candidate| candidate.index).collect()],
+                    (_, single) => vec![Run {
+                        at: single.map(|candidate| candidate.at),
+                        events: single.iter().map(|candidate| candidate.index).collect(),
+                    }],
                 })
                 .collect();
-            for events in self.product(&events) {
-                let times = patterns().zip(&events).flat_map(|((_, pattern), of)| {
-                    of.iter()
-                        .map(|&event| select::decided_at(pattern, self.events[event].at()))
+            for runs in self.product(&runs) {
+                let times = patterns().zip(&runs).filter_map(|((_, pattern), run)| {
+                    run.at.map(|at| select::decided_at(pattern, at))
                 });
-                let at = times.chain(absent.iter().copied()).max();
-                if let Some(at) = at {
+                if let Some(at) = times.chain(absent.iter().copied()).max() {
+                    let events = runs.into_iter().map(|run| run.events).collect();
                     found(Match { at, events })?;
                 }
             }
@@ -699,7 +701,7 @@ impl<'a> Search<'a> {
         count: &Count,
         bound: &Bound<'_>,
         chosen: &[Option<usize>],
-    ) -> Vec<Vec<usize>> {
+    ) -> Vec<Run> {
         let alone: Vec<usize> = (0..self.rule.relations.len())
             .filter(|&relation| {
                 self.compares(relation, pattern) && self.agreed(relation, bound).is_none()
@@ -727,7 +729,10 @@ impl<'a> Search<'a> {
             if !self.has_single() {
                 reached.extend(runs);
             } else if !runs.is_empty() {
-                reached.push(runs.concat());
+                reached.push(Run {
+                    at: runs.iter().filter_map(|run| run.at).min(),
+                    events: runs.into_iter().flat_map(|run| run.events).collect(),
+                });
             }
         }
         reached
@@ -949,6 +954,15 @@ fn is_wanted_tag(pattern: &Pattern, tag: &Value) -> bool {
     pattern.tags.is_empty() || matches!(tag, Value::Text(tag) if pattern.tags.contains(tag))
 }
 
+/// The events that a match contains for a pattern.
+#[derive(Clone)]
+struct Run {
+    /// The time of the event with which the pattern was satisfied. `None` for an
+    /// absent event.
+    at: Option<Timestamp>,
+    events: Vec<usize>,
+}
+
 /// The events within a time span, counted by value and added up.
 struct Tally {
     counted: BTreeMap<usize, usize>,
@@ -956,6 +970,13 @@ struct Tally {
 }
 
 impl Tally {
+    fn new(count: &Count) -> Self {
+        Self {
+            counted: BTreeMap::new(),
+            sums: count.sums.iter().map(|_| Default::default()).collect(),
+        }
+    }
+
     fn add(&mut self, event: &Candidate) {
         for &value in &event.counted {
             *self.counted.entry(value).or_default() += 1;
@@ -1036,10 +1057,7 @@ impl Total {
 /// Calls `visit` for each time span that starts at an event, with the positions
 /// of its events. Without a limit, there is a single span with all events.
 fn spans(count: &Count, group: &[&Candidate], mut visit: impl FnMut(usize, usize, &Tally)) {
-    let mut tally = Tally {
-        counted: BTreeMap::new(),
-        sums: count.sums.iter().map(|_| Default::default()).collect(),
-    };
+    let mut tally = Tally::new(count);
     let mut end = 0;
     for (start, first) in group.iter().enumerate() {
         while let Some(next) = group.get(end).filter(|next| {
@@ -1060,19 +1078,43 @@ fn spans(count: &Count, group: &[&Candidate], mut visit: impl FnMut(usize, usize
 
 /// Returns the events of all time spans that reach the count and the sums.
 /// Overlapping spans are combined.
-fn runs(count: &Count, group: &[&Candidate]) -> Vec<Vec<usize>> {
-    let mut runs: Vec<(usize, usize)> = Vec::new();
+fn runs(count: &Count, group: &[&Candidate]) -> Vec<Run> {
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
     spans(count, group, |start, end, tally| {
         if tally.reaches(count) {
             match runs.last_mut() {
-                Some(last) if start < last.1 => last.1 = end,
-                _ => runs.push((start, end)),
+                Some(last) if start < last.2 => last.2 = end,
+                _ => runs.push((start, end, end)),
             }
         }
     });
     runs.into_iter()
-        .map(|(start, end)| group[start..end].iter().map(|one| one.index).collect())
+        .map(|(start, end_of_first, end)| Run {
+            at: reached_at(count, &group[start..end_of_first]),
+            events: group[start..end].iter().map(|one| one.index).collect(),
+        })
         .collect()
+}
+
+/// Returns the time since which the events of a time span reach the count and the
+/// sums. Later events of the span do not change this time, unless a negative number
+/// reduces a sum below its limit.
+fn reached_at(count: &Count, span: &[&Candidate]) -> Option<Timestamp> {
+    let mut tally = Tally::new(count);
+    for event in span {
+        tally.add(event);
+    }
+    let mut reached = None;
+    for events in span.chunk_by(|one, next| one.at == next.at).rev() {
+        reached = events.first().map(|event| event.at);
+        for event in events {
+            tally.remove(event);
+        }
+        if !tally.reaches(count) {
+            break;
+        }
+    }
+    reached
 }
 
 /// Returns the numbers that the event adds to the sums, or `None` if the event has
