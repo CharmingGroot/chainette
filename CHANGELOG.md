@@ -18,6 +18,12 @@ chainette is at version 0.x.
 
 ### Added
 
+- `chainette-cli`: `--rules` accepts a directory and reads the rule files of the directory and
+  its subdirectories as one set of rules (#42).
+- `chainette`: the optional key `meta` in a rule file, with `type`, `name`, `description` and
+  `owner`. `chainette check` prints the metadata of each file (#42).
+- `chainette`: `RuleSet::from_yaml_files` reads several texts with their paths, and
+  `FileError::path` returns the path of the affected text (#42).
 - `chainette`: `Outcome::at`, or the key `at` of `emit` in a rule file, sets the time of a
   created event to the time of an entry. `Finding::decided_at` returns the time at which
   the conditions were satisfied (#25).
@@ -45,6 +51,8 @@ chainette is at version 0.x.
 
 ### Changed
 
+- `chainette`: the key `rules` is optional in a rule file. A rule set that is read from files
+  without any rule is an error, which includes `rules: []` (#42).
 - `chainette`: an event created from a `count` or a `sum` has the time at which the limit was
   reached. In 0.2.0, further events within the time span moved it to the time of the last
   event. Rules that use the created event can produce other results (#25).

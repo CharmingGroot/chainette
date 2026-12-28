@@ -6,11 +6,12 @@ description: Write, validate, debug and test correlation rules for chainette, wh
 # chainette
 
 chainette applies correlation rules to classified events and returns incidents with
-their causes. It uses three files:
+their causes. It uses three kinds of input:
 
 - **events**: one JSON object per line with `id`, `at`, `kind` and `entity`
 - **topology**: links between entities and groups of entities, in YAML
-- **rules**: which events belong together, in YAML
+- **rules**: which events belong together, in YAML, as one file or as a directory with
+  several files
 
 The result is determined by the rules only. The task of the agent is to write and
 correct the rules, and to confirm the result with the command.
@@ -20,7 +21,7 @@ correct the rules, and to confirm the result with the command.
 Run `chainette --version`. If the command is not installed, tell the user that
 `cargo install chainette-cli` installs it, and do not install it without their
 consent. This skill describes version 0.3. Version 0.2 does not support `different`,
-`dependent`, `impacts`, `skipped` and `--max-comparisons`.
+`dependent`, `impacts`, `skipped`, `--max-comparisons`, `meta` and a directory for `--rules`.
 
 Read [references/RULES.md](references/RULES.md) before writing a rule. The format has a
 fixed set of keys, and an unknown key is an error. Read
@@ -76,6 +77,22 @@ Select the form of each rule by its statement:
 Write one rule for each statement. A rule can use the events that another rule creates
 with `emit`, and causes are combined across rules. Give each rule an `id` that describes
 its statement, because the result refers to it.
+
+If there is a directory with rule files, run `chainette check` on the directory before
+adding a rule. The output lists the files with their name, description and owner. Add the
+rule to the file with the same subject. If no file is suitable, create a file with `meta`:
+
+```yaml
+meta:
+  type: rules
+  name: Disk load
+  description: Slow responses after a disk peak
+  owner: infrastructure
+```
+
+`context` and `ignore` apply to the rules of all files in the directory. Tell the user
+before changing them. After changing a rule, increase its `version`. Store the topology,
+the events and the expected result outside the directory.
 
 ### 3. Validate the rules
 

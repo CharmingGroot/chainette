@@ -4,15 +4,15 @@
 the results of the library.
 
 ```text
-chainette check --rules <file> [--topology <file>]
-chainette run --rules <file> [options] [events]
-chainette test --rules <file> [options] <events> <expected>
-chainette explain --rules <file> [options] <events> [id]...
+chainette check --rules <path> [--topology <file>]
+chainette run --rules <path> [options] [events]
+chainette test --rules <path> [options] <events> <expected>
+chainette explain --rules <path> [options] <events> [id]...
 ```
 
 | Option | Commands | Description |
 |---|---|---|
-| `--rules <file>` | all | rule file, required |
+| `--rules <path>` | all | rule file, or directory with [rule files](#rule-files), required |
 | `--topology <file>` | all | topology file, required if the rules use links or groups |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
@@ -26,6 +26,22 @@ chainette explain --rules <file> [options] <events> [id]...
 The absence of an event is confirmed only if its time limit ends at or before the
 time given by `--as-of`. The default is the time of the latest event. Rules that wait
 for the end of a time limit are listed as pending.
+
+## Rule files
+
+If `--rules` is a directory, all files with the extension `.yaml` or `.yml` in the
+directory and its subdirectories are read as one set of rules:
+
+```sh
+chainette run --rules rules --topology topology.yaml events.jsonl
+```
+
+- Files and directories with a name that starts with `.` are skipped, as are files with
+  other extensions.
+- Symbolic links are followed.
+- A YAML file that is not a rule file, such as a topology file, is reported as an error.
+
+[RULES.md](RULES.md#several-files) describes how the files are combined.
 
 ## Events
 
@@ -53,6 +69,21 @@ result.
 
 `check` validates the rules and the topology. Errors include the file and the line.
 Without `--topology`, link kinds and group kinds are not verified.
+
+The output lists each rule file with its number of rules and its
+[metadata](RULES.md#meta):
+
+```text
+rules/context.yaml: 0 rules
+  name: Normal events
+  description: Kinds of events that do not require an explanation
+  owner: production
+rules/vibration.yaml: 1 rule
+  name: Vibration
+  description: Machines that vibrate more than the other machines of their line
+  owner: maintenance
+rules: 1 rule in 2 files
+```
 
 ## run
 
@@ -95,8 +126,10 @@ chainette run --rules rules.yaml --topology topology.yaml --html report.html eve
 ```
 
 The file contains no scripts and loads no other files. It can be opened in a browser
-without a server and without network access. An existing file is replaced. For each
-incident, the report contains:
+without a server and without network access. An existing file is replaced, unless it is
+an input file. The file cannot be inside a directory given with `--rules`.
+
+For each incident, the report contains:
 
 - the events in the order of time, with a line from each cause to the events that it
   explains

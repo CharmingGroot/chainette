@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use chainette::{Correlator, Event, Number, RuleSet, Topology, Value};
+use chainette::{Correlator, Event, Functions, Number, RuleSet, Topology, Value};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -39,7 +39,14 @@ impl ValueEntry {
 
 pub fn example(directory: &Path) -> (Correlator, Vec<Event>) {
     let text = |name: &str| fs::read_to_string(directory.join(name));
-    let rules = RuleSet::from_yaml(&text("rules.yaml").expect("rules.yaml"))
+    let texts = match fs::read_dir(directory.join("rules")) {
+        Ok(entries) => entries
+            .map(|entry| fs::read_to_string(entry.expect("an entry").path()).expect("a file"))
+            .collect(),
+        Err(_) => vec![text("rules.yaml").expect("rules.yaml")],
+    };
+    let texts = texts.iter().map(|text| ("", text));
+    let (rules, _) = RuleSet::from_yaml_files(texts, Functions::new())
         .unwrap_or_else(|errors| panic!("{}: {errors}", directory.display()));
     let topology = text("topology.yaml").map_or_else(
         |_| Topology::default(),

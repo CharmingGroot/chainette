@@ -1,0 +1,16 @@
+meta:
+  type: rules
+  name: Vibration
+  description: Machines that vibrate more than the other machines of their line
+  owner: maintenance
+
+rules:
+  - id: vibration-stands-out
+    events:
+      - as: v
+        kind: vibration
+        value:
+          mm_per_s:
+            gte: 2
+            peers: { group: line, ratio: { gte: 2 }, count: { gte: 2 }, within: 1m }
+    emit: { kind: vibration_outlier, entity: v }

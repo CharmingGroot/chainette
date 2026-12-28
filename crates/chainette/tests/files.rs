@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chainette::{
     Count, Errors, Field, FileError, FileProblem, Functions, Limit, Outcome, Pattern, Peers,
-    Relation, Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
+    Relation, Rule, RuleFile, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
 };
 
 fn text(path: &str) -> String {
@@ -177,6 +177,7 @@ fn every_example_in_the_reference_is_accepted() {
         .map(|example| Topology::from_yaml(example).unwrap())
         .unwrap();
     let mut rules = 0;
+    let mut settings = Vec::new();
     for example in examples {
         if example.contains("rules:") {
             let functions = Functions::new().with("exceeds", |_| true);
@@ -184,8 +185,14 @@ fn every_example_in_the_reference_is_accepted() {
                 .unwrap_or_else(|e| panic!("{e}\n{example}"));
             assert_eq!(read.check_topology(&topology), Ok(()), "{example}");
             rules += read.rules().len();
+        } else if example.starts_with("meta:") {
+            settings.push(example);
         }
     }
+    let rule = rule("one", "x", "y");
+    let (_, files) =
+        RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
+    assert_eq!(files[0].name(), Some("Disk load"));
     assert_eq!(rules, 15);
 }
 
@@ -484,4 +491,127 @@ rules:
     assert_eq!(errors.to_string(), expected);
     let errors = RuleSet::from_yaml_with(&text.replace("fits", "Fits"), functions).unwrap_err();
     assert_eq!(errors.as_slice().len(), 1);
+}
+
+/// Reads texts with paths and returns the errors.
+fn errors_of(texts: &[(&str, &str)]) -> String {
+    let read = RuleSet::from_yaml_files(texts.iter().copied(), Functions::new());
+    read.unwrap_err().to_string()
+}
+
+fn rule(id: &str, from: &str, to: &str) -> String {
+    format!(
+        "rules:\n  - id: {id}\n    events: [{{ as: a, kind: {from} }}]\n    emit: {{ kind: {to}, entity: a }}\n"
+    )
+}
+
+#[test]
+fn several_texts_form_one_rule_set() {
+    let settings = "
+meta: { type: rules, name: Shared, description: For all rules, owner: platform }
+context: [start]
+ignore: [{ same: account, values: [robot] }]
+";
+    let first = "
+context: [stop]
+ignore: [{ same: account, above: 9 }]
+rules:
+  - id: repeated
+    events: [{ as: f, kind: failure, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: account, of: [f] }]
+    emit: { kind: repeated, entity: f }
+";
+    let second = rule("before", "x", "failure");
+    let texts = [("s", settings), ("a", first), ("b", &second)];
+    let (rules, files) = RuleSet::from_yaml_files(texts, Functions::new()).unwrap();
+    let ids: Vec<&str> = rules.rules().iter().map(Rule::id).collect();
+    assert_eq!(ids, ["before", "repeated"]);
+    assert!(rules.is_context("start") && rules.is_context("stop"));
+
+    let (reversed, _) =
+        RuleSet::from_yaml_files(texts.into_iter().rev(), Functions::new()).unwrap();
+    assert_eq!(format!("{rules:?}"), format!("{reversed:?}"));
+
+    let [shared, first, _] = files.as_slice() else {
+        panic!("{files:?}")
+    };
+    assert_eq!((shared.path(), shared.rules().len()), ("s", 0));
+    let meta = (shared.name(), shared.description(), shared.owner());
+    assert_eq!(
+        meta,
+        (Some("Shared"), Some("For all rules"), Some("platform"))
+    );
+    assert_eq!(
+        (first.name(), first.rules()),
+        (None, &["repeated".to_owned()][..])
+    );
+    let paths: Vec<&str> = files.iter().map(RuleFile::path).collect();
+    assert_eq!(paths, ["s", "a", "b"]);
+}
+
+#[test]
+fn errors_across_texts_refer_to_the_affected_paths() {
+    let (one, two) = (rule("one", "x", "y"), rule("two", "y", "x"));
+    assert_eq!(
+        errors_of(&[("a.yaml", &one), ("b.yaml", &two)]),
+        "a.yaml:2: circular dependency between rules: \
+         `one` in a.yaml uses `two` in b.yaml uses `one`"
+    );
+    assert_eq!(
+        errors_of(&[("a.yaml", &one), ("b.yaml", &one), ("c.yaml", &one)]),
+        "b.yaml:2: rule `one`: another rule has the same id at a.yaml:2\n\
+         c.yaml:2: rule `one`: another rule has the same id at a.yaml:2"
+    );
+    let unused = "ignore: [{ same: account, values: [robot] }]";
+    let message = "`ignore` refers to the value `account`, which no `same` relation uses";
+    assert_eq!(
+        errors_of(&[("a.yaml", unused), ("b.yaml", &one), ("c.yaml", unused)]),
+        format!("a.yaml:1: {message}\nc.yaml:1: {message}")
+    );
+    let text = "ignore: [{ same: entity, values: [robot] }]";
+    let number = "ignore: [{ same: entity, values: [7] }]";
+    let same = "rules:
+  - id: repeated
+    events: [{ as: f, kind: x, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: entity, of: [f] }]
+    emit: { kind: repeated, entity: f }
+";
+    assert_eq!(
+        errors_of(&[("a.yaml", text), ("b.yaml", number), ("c.yaml", same)]),
+        "b.yaml:1: `ignore` contains a number for the entity, which requires a text in quotes"
+    );
+    let errors = errors_of(&[("a.yaml", "links: []"), ("b.yaml", &one), ("c.yaml", "[")]);
+    let lines: Vec<&str> = errors.lines().collect();
+    assert!(
+        lines[0].starts_with("a.yaml:1: unknown field `links`"),
+        "{errors}"
+    );
+    assert!(lines[1].starts_with("c.yaml:1: "), "{errors}");
+}
+
+#[test]
+fn at_least_one_rule_is_required() {
+    for text in ["rules: []", "context: [start]"] {
+        let errors = RuleSet::from_yaml(text).unwrap_err();
+        assert_eq!(*errors.as_slice()[0].problem(), FileProblem::NoRules);
+        assert_eq!(errors_of(&[("a", text)]), "a: no rule is defined");
+        assert_eq!(errors_of(&[("a", text), ("b", text)]), "no rule is defined");
+    }
+    assert_eq!(errors_of(&[]), "no rule is defined");
+}
+
+#[test]
+fn metadata_accepts_only_known_keys_and_types() {
+    let valid = rule("one", "x", "y");
+    for (meta, message) in [
+        (
+            "{ type: topology }",
+            "unknown variant `topology`, expected `rules`",
+        ),
+        ("{ nmae: Typo }", "unknown field `nmae`"),
+    ] {
+        let errors = RuleSet::from_yaml(&format!("meta: {meta}\n{valid}")).unwrap_err();
+        assert_eq!(lines(&errors), [Some(1)], "{errors}");
+        assert!(errors.to_string().contains(message), "{errors}");
+    }
 }

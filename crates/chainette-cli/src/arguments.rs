@@ -3,10 +3,10 @@ use std::ffi::OsString;
 use chainette::Timestamp;
 
 pub const USAGE: &str = "\
-Usage: chainette check --rules <file> [--topology <file>]
-       chainette run --rules <file> [options] [events]
-       chainette test --rules <file> [options] <events> <expected>
-       chainette explain --rules <file> [options] <events> [id]...
+Usage: chainette check --rules <path> [--topology <file>]
+       chainette run --rules <path> [options] [events]
+       chainette test --rules <path> [options] <events> <expected>
+       chainette explain --rules <path> [options] <events> [id]...
 
 Commands:
   check    Validate the rules and the topology
@@ -22,7 +22,7 @@ Files:
             given keys are compared
 
 Options:
-  --rules <file>      Rule file
+  --rules <path>      Rule file, or directory with rule files in YAML
   --topology <file>   Topology file with links and groups
   --as-of <time>      Time up to which the events are complete, such as
                       2026-01-05T10:00:00Z. The default is `as_of` of the
@@ -171,12 +171,6 @@ impl Arguments {
             return Err(format!("`{command}` accepts {files}"));
         }
         let named = [Some(&self.rules), self.topology.as_ref()];
-        let inputs = named.iter().copied().flatten().chain(&self.files);
-        if let Some(html) = &self.html
-            && inputs.into_iter().any(|path| path == html)
-        {
-            return Err(format!("`--html {html}` is an input file"));
-        }
         let events = self.files.iter().take(2);
         let events = events.filter(|_| self.command != Command::Explain);
         let first = self
