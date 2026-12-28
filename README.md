@@ -87,6 +87,7 @@ The following command applies the rules of an example to its events:
 ```sh
 cd examples/network
 chainette run --rules rules.yaml --topology topology.yaml events.jsonl
+chainette run --rules rules.yaml --topology topology.yaml --html report.html events.jsonl
 ```
 
 The first incident of the result:
@@ -122,7 +123,7 @@ The agent writes the rules. The result is determined by the rules only.
 
 - collection, parsing and classification of logs
 - storage
-- user interfaces and notifications
+- user interfaces with live data, and notifications
 - automated remediation
 
 ## License

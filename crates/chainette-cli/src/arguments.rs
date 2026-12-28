@@ -31,6 +31,7 @@ Options:
                       Skip each rule that requires more comparisons. The default
                       is 1000000
   --json              Print the result of `run` as JSON
+  --html <file>       Write the result of `run` to an HTML file
   --rule <id>         Explain only this rule. The default is every rule that
                       selects all given events
   --silent <entity>   Explain whether this entity is a cause without an event
@@ -62,6 +63,7 @@ pub struct Arguments {
     pub as_of: Option<Timestamp>,
     pub max_comparisons: Option<u64>,
     pub json: bool,
+    pub html: Option<String>,
     pub rule: Option<String>,
     pub silent: Option<String>,
     pub files: Vec<String>,
@@ -81,6 +83,7 @@ impl Arguments {
             as_of: None,
             max_comparisons: None,
             json: false,
+            html: None,
             rule: None,
             silent: None,
             files: Vec::new(),
@@ -133,6 +136,7 @@ impl Arguments {
             let is_repeated = match name {
                 "--rules" => rules.replace(value).is_some(),
                 "--topology" => read.topology.replace(value).is_some(),
+                "--html" => read.html.replace(value).is_some(),
                 "--rule" => read.rule.replace(value).is_some(),
                 "--silent" => read.silent.replace(value).is_some(),
                 "--max-comparisons" => {
@@ -167,6 +171,12 @@ impl Arguments {
             return Err(format!("`{command}` accepts {files}"));
         }
         let named = [Some(&self.rules), self.topology.as_ref()];
+        let inputs = named.iter().copied().flatten().chain(&self.files);
+        if let Some(html) = &self.html
+            && inputs.into_iter().any(|path| path == html)
+        {
+            return Err(format!("`--html {html}` is an input file"));
+        }
         let events = self.files.iter().take(2);
         let events = events.filter(|_| self.command != Command::Explain);
         let first = self
@@ -187,7 +197,7 @@ impl Command {
         match option {
             "--rules" | "--topology" => true,
             "--as-of" | "--max-comparisons" => self != Self::Check,
-            "--json" => self == Self::Run,
+            "--json" | "--html" => self == Self::Run,
             "--rule" | "--silent" => self == Self::Explain,
             _ => false,
         }

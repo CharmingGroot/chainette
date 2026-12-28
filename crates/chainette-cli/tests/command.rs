@@ -596,3 +596,142 @@ skipped: rule `quiet` depends on skipped rules: `burst`
     let expected = "rule `burst` requires more than 1 comparisons\n";
     assert_eq!((code, error.as_str()), (1, expected));
 }
+
+#[test]
+fn the_html_report_contains_the_result_without_markup_from_the_input() {
+    let topology = r#"
+undirected: [wire]
+origins: [root]
+dependent: { uses: from }
+links:
+  - [root, wire, "<b>hub</b>"]
+  - ["<b>hub</b>", wire, a1]
+  - ["<b>hub</b>", wire, a2]
+  - ["<b>hub</b>", wire, a3]
+  - ["door & gate", uses, a1]
+"#;
+    let rules = "
+rules:
+  - id: cut
+    events:
+      - { as: f, kind: fault, silent: allowed }
+      - { as: d, kind: down, count: { gte: 1 } }
+    relate: [{ cut_off: wire, from: f, to: d }]
+    time: [{ from: f, to: d, max: 5m }]
+    cause: f
+  - id: twice
+    events: [{ as: d, kind: noise, count: { gte: 2 }, span: 1m }]
+    emit: { kind: noisy, entity: d, keep: [text] }
+";
+    let events = r#"
+{"id": "f1", "at": "2026-01-05T10:00:00Z", "kind": "fault", "entity": "<b>hub</b>"}
+{"id": "d1", "at": "2026-01-05T10:01:00Z", "kind": "down", "entity": "a1"}
+{"id": "d2", "at": "2026-01-05T10:02:00Z", "kind": "down", "entity": "a2"}
+{"id": "\"><script>", "at": "2026-01-05T10:02:30Z", "kind": "down", "entity": "a3"}
+{"id": "n1", "at": "2026-01-05T11:00:00Z", "kind": "noise", "entity": "a1", "values": {"text": "<i>"}}
+{"id": "n2", "at": "2026-01-05T11:00:10Z", "kind": "noise", "entity": "a1", "values": {"text": "<i>"}}
+{"id": "z1", "at": "2026-01-05T11:30:00Z", "kind": "other", "entity": "nowhere"}
+"#;
+    let (rules, topology) = (
+        file("html.yaml", rules),
+        file("html-topology.yaml", topology),
+    );
+    let page = |name: &str| {
+        let path = file(name, "old");
+        let options = [
+            "run",
+            "--rules",
+            &rules,
+            "--topology",
+            &topology,
+            "--html",
+            &path,
+        ];
+        let (code, text, error) = result(&run_with_input(&options, events));
+        assert_eq!((code, error.as_str()), (0, ""));
+        assert!(text.starts_with("incident 1: d1, d2"), "{text}");
+        fs::read_to_string(&path).unwrap()
+    };
+    let html = page("first.html");
+    assert_eq!(html, page("second.html"));
+    for text in [
+        "1 incident explains 3 of 7 events",
+        "<h2>fault <span class=\"at\">at</span> &lt;b&gt;hub&lt;/b&gt;</h2>",
+        "<title>a1</title>",
+        "door &amp; gate",
+        "&quot;&gt;&lt;script&gt;",
+        "3 entities cut off, 1 entity dependent.",
+        "text &lt;i&gt;",
+        "<a href=\"#unexplained\">1 unexplained event</a>",
+    ] {
+        assert!(html.contains(text), "{text}");
+    }
+    for text in ["<script", "<b>", "<i>", "http://", "https://", "url("] {
+        assert!(!html.contains(text), "{text}");
+    }
+}
+
+#[test]
+fn a_large_incident_is_drawn_in_part() {
+    let links: Vec<String> = (0..60)
+        .map(|i| format!("[hub, wire, n{i:02}], [n{i:02}, wire, m{i:02}]"))
+        .collect();
+    let topology = format!(
+        "{{ undirected: [wire], origins: [root], links: [[root, wire, hub], {}] }}",
+        links.join(", ")
+    );
+    let rules = "
+rules:
+  - id: cut
+    events: [{ as: f, kind: fault }, { as: d, kind: down, count: { gte: 1 } }]
+    relate: [{ cut_off: wire, from: f, to: d }]
+    time: [{ from: f, to: d, max: 5m }]
+    cause: f
+";
+    let line = |id: &str, second: usize, kind: &str, entity: &str| {
+        format!(
+            "{{\"id\": \"{id}\", \"at\": \"2026-01-05T10:00:{second:02}Z\", \"kind\": \"{kind}\", \"entity\": \"{entity}\"}}\n"
+        )
+    };
+    let mut events = line("f", 0, "fault", "hub");
+    for i in 0..60 {
+        events += &line(&format!("d{i}"), i, "down", &format!("n{i:02}"));
+    }
+    let (rules, topology) = (
+        file("large.yaml", rules),
+        file("large-topology.yaml", &topology),
+    );
+    let path = file("large.html", "");
+    let options = [
+        "run",
+        "--rules",
+        &rules,
+        "--topology",
+        &topology,
+        "--html",
+        &path,
+    ];
+    assert_eq!(result(&run_with_input(&options, &events)).0, 0);
+    let html = fs::read_to_string(&path).unwrap();
+    assert_eq!(html.matches("<div class=\"lane").count(), 24 + 1);
+    assert!(html.contains("37 further lines not drawn."));
+    assert_eq!(html.matches("<rect x=").count(), 36 + 2);
+    assert!(html.contains("120 entities cut off. 86 entities not drawn."));
+    assert_eq!(html.matches("<tr>").count(), 60 + 1);
+}
+
+#[test]
+fn a_report_does_not_replace_an_input_file() {
+    let events = file("kept.jsonl", "");
+    let options = [
+        "run",
+        "--rules",
+        "network/rules.yaml",
+        "--html",
+        &events,
+        &events,
+    ];
+    let (code, _, error) = result(&run(&options));
+    assert_eq!(code, 2);
+    assert!(error.contains("is an input file"), "{error}");
+}

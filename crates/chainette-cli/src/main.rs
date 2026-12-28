@@ -4,6 +4,7 @@
 
 mod arguments;
 mod expected;
+mod html;
 mod input;
 mod output;
 
@@ -72,6 +73,16 @@ fn run(arguments: &Arguments) -> Result {
     let correlator = correlator(arguments)?;
     let (report, events, as_of) = report(&correlator, path, arguments.as_of)?;
     let impacts = output::impacts(&report, correlator.topology());
+    if let Some(path) = &arguments.html {
+        let page = html::page(&html::Input {
+            report: &report,
+            impacts: &impacts,
+            topology: correlator.topology(),
+            events: &events,
+            as_of,
+        });
+        std::fs::write(path, page).map_err(|error| format!("{path}: {error}"))?;
+    }
     let text = if arguments.json {
         json(&ReportEntry::new(&report, &impacts, as_of))? + "\n"
     } else {
