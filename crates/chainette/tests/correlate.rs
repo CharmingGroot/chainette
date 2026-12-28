@@ -170,6 +170,58 @@ rules:
 }
 
 #[test]
+fn each_single_event_creates_one_result_for_equal_groups() {
+    let rules = "
+rules:
+  - id: repeated
+    events: [{ as: x, kind: restart }, { as: y, kind: restart, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [x, y] }]
+    time: [{ from: x, to: y, min: -10m, max: 10m }]
+    emit: { kind: repeated, entity: x }
+";
+    let events = ["a 0 restart s", "b 5 restart s", "c 12 restart s"];
+    assert_eq!(run(rules, &events[..2]), ["s@5: a b", "s@5: b a"]);
+    assert_eq!(
+        run(rules, &events),
+        ["s@5: a b", "s@12: b a c", "s@12: c b"]
+    );
+
+    let undecided = "
+rules:
+  - id: repeated
+    events:
+      - { as: x, kind: restart }
+      - { as: y, kind: restart, count: { gte: 1 } }
+      - { as: z, kind: stop, count: 0 }
+    relate: [{ same: entity, of: [x, y, z] }]
+    time: [{ from: x, to: y, min: -10m, max: 10m }, { from: x, to: z, max: 20m }]
+    emit: { kind: repeated, entity: x }
+";
+    let report = run_in("{}", undecided, &events[..2], 5);
+    assert_eq!(pending(&report), ["repeated@20: a b", "repeated@25: b a"]);
+}
+
+#[test]
+fn equal_single_events_create_one_result_with_their_group() {
+    let rules = "
+rules:
+  - id: pair
+    events:
+      - { as: a, kind: x }
+      - { as: b, kind: x }
+      - { as: c, kind: x, count: { gte: 1 } }
+    relate: [{ same: entity, of: [a, b, c] }]
+    time: [{ from: a, to: b, min: -9m, max: 9m }, { from: a, to: c, min: -9m, max: 9m }]
+    emit: { kind: pair, entity: a }
+";
+    let events = ["1 0 x s", "2 1 x s", "3 2 x s"];
+    assert_eq!(
+        run(rules, &events),
+        ["s@2: 1 2 3", "s@2: 1 3 2", "s@2: 2 3 1"]
+    );
+}
+
+#[test]
 fn a_record_of_several_kinds_counts_once() {
     let rules = "
 rules:

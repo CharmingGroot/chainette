@@ -5,8 +5,8 @@ use std::fmt;
 use crate::causes::{Graph, Group};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::{
-    Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Report, Rule,
-    RuleError, RuleSet, Timestamp, Topology, Value,
+    Cause, Errors, Event, Finding, IgnoredValue, Incident, Link, Outcome, Pending, Quantity,
+    Report, Rule, RuleError, RuleSet, Timestamp, Topology, Value,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -159,15 +159,16 @@ impl Correlator {
                 continue;
             };
             let mut seen = BTreeSet::new();
-            let mut is_new = |place: usize, all: &[usize], events: &[Event]| {
-                seen.insert((events[place].entity().to_owned(), all.to_vec()))
+            let mut is_new = |place: usize, all: &[usize], of: &[Vec<usize>], events: &[Event]| {
+                let entity = events[place].entity().to_owned();
+                seen.insert((entity, single_events(rule, of), all.to_vec()))
             };
             let mut numbers = 1..;
             for Match { at, events: of } in found {
                 let Some((place, all)) = placed(rule, entity, &of, &events) else {
                     continue;
                 };
-                if !is_new(place, &all, &events) {
+                if !is_new(place, &all, &of, &events) {
                     continue;
                 }
                 for used in all.iter().filter_map(|event| event.checked_sub(given)) {
@@ -193,7 +194,7 @@ impl Correlator {
             }
             for found in &undecided {
                 let placed = placed(rule, entity, &found.events, &events);
-                if placed.is_some_and(|(place, all)| is_new(place, &all, &events)) {
+                if placed.is_some_and(|(place, all)| is_new(place, &all, &found.events, &events)) {
                     pending.push(waiting(rule, found, &events));
                 }
             }
@@ -398,6 +399,15 @@ fn placed(
     let mut all: Vec<usize> = of.concat();
     all.sort_unstable_by_key(|&event| (events[event].at(), event));
     Some((place, all))
+}
+
+/// Returns the events of the patterns with a single event.
+fn single_events(rule: &Rule, of: &[Vec<usize>]) -> BTreeSet<usize> {
+    let patterns = rule.patterns.iter().zip(of);
+    patterns
+        .filter(|(pattern, _)| pattern.quantity == Quantity::One)
+        .flat_map(|(_, of)| of.iter().copied())
+        .collect()
 }
 
 fn finding(rule: &Rule, event: Event, of: &[Vec<usize>], events: &[Event]) -> Finding {
