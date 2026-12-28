@@ -70,7 +70,7 @@ rules:
 }
 ```
 
-The feature `yaml` reads rules and topologies from YAML. Without it, the library
+The feature `yaml` reads rules and topologies from YAML. Without features, the library
 has no dependencies, and rules are created with `Rule::new`.
 
 An application can run the rules periodically. It creates the `Correlator` once
@@ -101,6 +101,21 @@ fn evaluate(
   in each run, so the application can recognize the results that it has already
   processed. An incident is identified by the id of its first cause, which can change
   if further events arrive.
+
+With the feature `serde`, a report and its parts can be serialized, for example as JSON:
+
+```rust
+use chainette::{Correlator, Report};
+
+fn json(correlator: &Correlator, report: Report) -> serde_json::Result<String> {
+    serde_json::to_string(&report.with_impacts(correlator.topology()))
+}
+```
+
+The result is the same as the output of `chainette run --json`. An application can also
+serialize a single incident or finding. The
+[reference](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md#run)
+describes the keys.
 
 A condition that the rule format does not support can be registered as a Rust
 [function](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#function).

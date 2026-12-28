@@ -114,16 +114,17 @@ A module depends only on modules in the rows above.
 | `errors` | list of errors returned by a check |
 | `event` | events, kinds, tags, values, entity ids, timestamps |
 | `topology` | entities, links, groups, reachability |
+| `impact` | lost, dependent and rerouted entities |
 | `budget` | limit for the comparisons of a rule |
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
 | `report` | incidents, findings, pending rules, unexplained events |
+| `json` | serialization of the report (feature `serde`) |
 | `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
 | `ids` | ids of created events and causes without an event |
-| `impact` | lost, dependent and rerouted entities |
 | `correlate` | application of the rules and creation of the report |
 | `explain` | satisfied and failed conditions for given events |
 | `compare` | differences between two reports |

@@ -111,6 +111,9 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
 
+In the library, the feature `serde` provides the same output. `Report::with_impacts` adds
+the list `impacts`.
+
 [Result](RULES.md#result) describes the meaning of these parts. Skipped rules do not
 change the exit status. The text output omits created events that another rule uses
 and the values of created events, and prints at most 10 entities for each part of an

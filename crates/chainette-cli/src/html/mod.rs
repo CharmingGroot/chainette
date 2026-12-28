@@ -8,8 +8,6 @@ use std::fmt::Write;
 
 use chainette::{Cause, Event, Finding, Impact, Incident, Report, Timestamp, Topology};
 
-use crate::output::Impacts;
-
 const STYLE: &str = include_str!("report.css");
 
 /// The number of incidents with drawings. Further incidents are listed in a table.
@@ -23,10 +21,8 @@ const MAX_ROWS: usize = 500;
 
 pub struct Input<'a> {
     pub report: &'a Report,
-    pub impacts: &'a Impacts,
     pub topology: &'a Topology,
     pub events: &'a [Event],
-    pub as_of: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +122,7 @@ fn head(input: &Input<'_>) -> String {
     let _ = write!(
         text,
         "Correlation report, events up to {} UTC</div>\n<h1>{title}</h1>\n",
-        date_and_time(input.as_of)
+        date_and_time(input.report.as_of())
     );
     if !report.skipped().is_empty() {
         text += "<div class=\"notice\"><strong>The result is incomplete.</strong>";
@@ -265,7 +261,7 @@ fn incident_section<'a>(
     timeline::write(body, &causes, &wires);
     let impacts: Vec<&Impact> = selected
         .iter()
-        .filter_map(|cause| input.impacts.get(cause.entity()))
+        .filter_map(|cause| input.report.impacts().get(cause.entity()))
         .collect();
     graph::write(body, input.topology, &causes, &wires, &impacts);
     effects(body, &wires);

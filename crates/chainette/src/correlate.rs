@@ -150,12 +150,14 @@ impl Correlator {
         }
         let groups = graph.groups();
         Ok(Report {
+            as_of,
             unexplained: self.unexplained(&events, &graph, &groups),
             incidents: self.incidents(&events, &silent, groups, &links),
             created,
             pending,
             ignored: reported,
             skipped,
+            impacts: BTreeMap::new(),
         })
     }
 

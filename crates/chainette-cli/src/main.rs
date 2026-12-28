@@ -13,7 +13,6 @@ use std::process::ExitCode;
 
 use arguments::{Arguments, Command};
 use chainette::{Correlator, Event, ExplainError, Explanation, Report, Rule, RuleFile, Timestamp};
-use output::ReportEntry;
 
 const FAILED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
@@ -77,22 +76,19 @@ fn run(arguments: &Arguments) -> Result {
         let inputs = rule_files.chain(others.into_iter().flatten()).chain([path]);
         input::check_output(html, inputs)?;
     }
-    let (report, events, as_of) = report(&correlator, path, arguments.as_of)?;
-    let impacts = output::impacts(&report, correlator.topology());
+    let (report, events) = report(&correlator, path, arguments.as_of)?;
     if let Some(path) = &arguments.html {
         let page = html::page(&html::Input {
             report: &report,
-            impacts: &impacts,
             topology: correlator.topology(),
             events: &events,
-            as_of,
         });
         std::fs::write(path, page).map_err(|error| format!("{path}: {error}"))?;
     }
     let text = if arguments.json {
-        json(&ReportEntry::new(&report, &impacts, as_of))? + "\n"
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())? + "\n"
     } else {
-        output::report_text(&report, &impacts, &events)
+        output::report_text(&report, &events)
     };
     Ok((text, ExitCode::SUCCESS))
 }
@@ -106,10 +102,8 @@ fn test(arguments: &Arguments) -> Result {
     let as_of = expected::as_of(&expected).map_err(|error| format!("{path}: {error}"))?;
     expected::require_no_skipped_rule(&mut expected);
     let (correlator, _) = correlator(arguments)?;
-    let (report, _, as_of) = report(&correlator, events, arguments.as_of.or(as_of))?;
-    let impacts = output::impacts(&report, correlator.topology());
-    let found = serde_json::to_value(ReportEntry::new(&report, &impacts, as_of))
-        .map_err(|error| error.to_string())?;
+    let (report, _) = report(&correlator, events, arguments.as_of.or(as_of))?;
+    let found = serde_json::to_value(&report).map_err(|error| error.to_string())?;
     let differences = expected::differences(&expected, &found);
     if differences.is_empty() {
         return Ok((format!("{path}: passed\n"), ExitCode::SUCCESS));
@@ -173,13 +167,13 @@ fn report(
     correlator: &Correlator,
     path: &str,
     as_of: Option<Timestamp>,
-) -> std::result::Result<(Report, Vec<Event>, Timestamp), String> {
+) -> std::result::Result<(Report, Vec<Event>), String> {
     let events = input::events(path)?;
     let as_of = as_of.unwrap_or_else(|| last(&events));
     let report = correlator
         .run(events.iter().cloned(), as_of)
         .map_err(|errors| input::located(path, &errors))?;
-    Ok((report, events, as_of))
+    Ok((report.with_impacts(correlator.topology()), events))
 }
 
 fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<RuleFile>), String> {
@@ -195,8 +189,4 @@ fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<Rul
 fn last(events: &[Event]) -> Timestamp {
     let times = events.iter().map(Event::at);
     times.max().unwrap_or(Timestamp::from_millis(0))
-}
-
-fn json(value: &impl serde::Serialize) -> std::result::Result<String, String> {
-    serde_json::to_string_pretty(value).map_err(|error| error.to_string())
 }

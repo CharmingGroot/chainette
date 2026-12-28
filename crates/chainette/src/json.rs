@@ -1,0 +1,142 @@
+use std::fmt::Display;
+
+use serde::ser::{Serialize, SerializeStruct, Serializer};
+
+use crate::{
+    Cause, Event, Finding, IgnoredValue, Impact, Incident, Link, Pending, Report, SkipReason,
+    Skipped, Value,
+};
+
+/// Implements `Serialize` with the listed keys. The keys are part of the output format,
+/// which docs/CLI.md describes.
+macro_rules! object {
+    ($type:ident $(<$life:lifetime>)?, |$value:ident| { $($key:ident: $field:expr,)* }) => {
+        impl Serialize for $type $(<$life>)? {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let $value = self;
+                let length = [$(stringify!($key)),*].len();
+                let mut object = serializer.serialize_struct(stringify!($type), length)?;
+                $(object.serialize_field(stringify!($key), &$field)?;)*
+                object.end()
+            }
+        }
+    };
+}
+
+object!(Report, |report| {
+    as_of: Text(report.as_of),
+    incidents: report.incidents,
+    impacts: report.impacts.iter().map(ImpactOf).collect::<Vec<_>>(),
+    created: report.created,
+    pending: report.pending,
+    unexplained: report.unexplained,
+    ignored: report.ignored,
+    skipped: report.skipped,
+});
+
+object!(Incident, |incident| {
+    causes: incident.causes,
+    tied: incident.tied,
+    events: incident.events,
+    links: incident.links,
+});
+
+object!(Cause, |cause| {
+    id: cause.id,
+    kind: cause.kind,
+    entity: cause.entity,
+    at: cause.at.map(Text),
+    events: cause.events,
+});
+
+object!(Link, |link| {
+    cause: link.cause,
+    effect: link.effect,
+    rule: link.rule,
+    version: link.version,
+});
+
+object!(Finding, |finding| {
+    rule: finding.rule,
+    version: finding.version,
+    event: Created(&finding.event),
+    decided_at: Text(finding.decided_at),
+    from: finding.events,
+    used: finding.is_used,
+});
+
+object!(Pending, |pending| {
+    rule: pending.rule,
+    version: pending.version,
+    until: Text(pending.until),
+    from: pending.events,
+});
+
+object!(IgnoredValue, |ignored| {
+    field: Text(&ignored.field),
+    value: Scalar(&ignored.value),
+    events: ignored.events,
+});
+
+object!(Skipped, |skipped| {
+    rule: skipped.rule,
+    version: skipped.version,
+    max_comparisons: match skipped.reason {
+        SkipReason::MaxComparisons(limit) => Some(limit),
+        SkipReason::SkippedRules(_) => None,
+    },
+    skipped_rules: match &skipped.reason {
+        SkipReason::MaxComparisons(_) => &[],
+        SkipReason::SkippedRules(rules) => rules.as_slice(),
+    },
+});
+
+/// The impact of a failure of an entity.
+struct ImpactOf<'a>((&'a String, &'a Impact));
+
+object!(ImpactOf<'_>, |impact| {
+    entity: impact.0.0,
+    lost: impact.0.1.lost(),
+    dependent: impact.0.1.dependent(),
+    rerouted: impact.0.1.rerouted(),
+});
+
+/// An event created by a rule, which has no tags and no source.
+struct Created<'a>(&'a Event);
+
+object!(Created<'_>, |event| {
+    id: event.0.id(),
+    kind: event.0.kind(),
+    entity: event.0.entity(),
+    at: Text(event.0.at()),
+    values: Values(event.0),
+});
+
+struct Values<'a>(&'a Event);
+
+impl Serialize for Values<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let values = self.0.values().iter();
+        serializer.collect_map(values.map(|(name, value)| (name, Scalar(value))))
+    }
+}
+
+struct Scalar<'a>(&'a Value);
+
+impl Serialize for Scalar<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Text(text) => serializer.serialize_str(text),
+            Value::Number(number) => serializer.serialize_f64(number.get()),
+        }
+    }
+}
+
+/// A value in its text form.
+struct Text<T>(T);
+
+impl<T: Display> Serialize for Text<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}

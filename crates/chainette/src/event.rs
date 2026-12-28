@@ -33,7 +33,7 @@ const DAY: i64 = 86_400_000;
 /// let earlier = now - TimeSpan::from_mins(5);
 /// assert_eq!(now.since(earlier), TimeSpan::from_mins(5));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Timestamp(i64);
 
 impl Timestamp {
