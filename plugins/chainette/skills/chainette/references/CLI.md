@@ -16,6 +16,7 @@ chainette explain --rules <path> [options] <events> [id]...
 | `--topology <file>` | all | topology file, required if the rules use links or groups |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
+| `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
 | `--json` | `run` | prints the result as JSON |
 | `--html` | `run` | writes the result to an HTML file |
 | `--rule <id>` | `explain` | explains only this rule |
@@ -65,6 +66,32 @@ which is the default for `run`.
 Unknown keys are reported as errors. The order of the lines has no effect on the
 result.
 
+### Invalid events
+
+A line is invalid if it cannot be read, if the `id`, the `kind` or the `entity` is empty,
+or if another line contains a different event with the same `id`. Identical copies of an
+event are valid and counted once.
+
+By default, invalid lines stop the command without a result. Lines that cannot be read are
+reported first. The other errors are reported after all lines can be read:
+
+```text
+events.jsonl:4: event `u7` has an empty entity
+events.jsonl:9: different events have the id `u8`
+events.jsonl:12: different events have the id `u8`
+```
+
+At most 100 errors are printed, followed by the number of further errors.
+
+With `--skip-invalid`, the command excludes the invalid lines, prints them to the standard
+error and evaluates the other events. The exit status is 0.
+
+- All events with the same `id` and different content are excluded, because a choice
+  between them would depend on the order of the lines.
+- An excluded event can be the one that a rule requires to be absent. In this case, the
+  rule confirms the absence although the event was part of the input.
+- The time of an excluded event is part of the default of `--as-of` if the line can be read.
+
 ## check
 
 `check` validates the rules and the topology. Errors include the file and the line.
@@ -110,6 +137,7 @@ the ignored values and the skipped rules. `--json` prints an object with the fol
 | `skipped` | rules without a result, with `rule`, `version`, `max_comparisons` and `skipped_rules` |
 | `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
+| `invalid_events` | events excluded by `--skip-invalid`, with `id` and `error`. `id` is `null` if it is empty. Lines that cannot be read are only printed to the standard error |
 
 In the library, the feature `serde` provides the same output. `Report::with_impacts` adds
 the list `impacts`.

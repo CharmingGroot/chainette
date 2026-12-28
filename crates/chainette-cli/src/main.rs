@@ -12,7 +12,10 @@ use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
 use arguments::{Arguments, Command};
-use chainette::{Correlator, Event, ExplainError, Explanation, Report, Rule, RuleFile, Timestamp};
+use chainette::{
+    Correlator, Event, EventError, ExplainError, Explanation, Report, Rule, RuleFile, Timestamp,
+};
+use input::Events;
 
 const FAILED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
@@ -76,19 +79,22 @@ fn run(arguments: &Arguments) -> Result {
         let inputs = rule_files.chain(others.into_iter().flatten()).chain([path]);
         input::check_output(html, inputs)?;
     }
-    let (report, events) = report(&correlator, path, arguments.as_of)?;
+    let input = events(arguments, path)?;
+    let report = report(&correlator, &input, arguments.as_of)?;
+    print_excluded(&input, report.invalid_events());
     if let Some(path) = &arguments.html {
         let page = html::page(&html::Input {
             report: &report,
             topology: correlator.topology(),
-            events: &events,
+            events: &input.events,
+            excluded: input.excluded(report.invalid_events()),
         });
         std::fs::write(path, page).map_err(|error| format!("{path}: {error}"))?;
     }
     let text = if arguments.json {
         serde_json::to_string_pretty(&report).map_err(|error| error.to_string())? + "\n"
     } else {
-        output::report_text(&report, &events)
+        output::report_text(&report, &input.events)
     };
     Ok((text, ExitCode::SUCCESS))
 }
@@ -102,7 +108,8 @@ fn test(arguments: &Arguments) -> Result {
     let as_of = expected::as_of(&expected).map_err(|error| format!("{path}: {error}"))?;
     expected::require_no_skipped_rule(&mut expected);
     let (correlator, _) = correlator(arguments)?;
-    let (report, _) = report(&correlator, events, arguments.as_of.or(as_of))?;
+    let input = self::events(arguments, events)?;
+    let report = report(&correlator, &input, arguments.as_of.or(as_of))?;
     let found = serde_json::to_value(&report).map_err(|error| error.to_string())?;
     let differences = expected::differences(&expected, &found);
     if differences.is_empty() {
@@ -118,11 +125,12 @@ fn explain(arguments: &Arguments) -> Result {
     };
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let (correlator, _) = correlator(arguments)?;
-    let events = input::events(path)?;
-    let as_of = arguments.as_of.unwrap_or_else(|| last(&events));
+    let input = events(arguments, path)?;
+    let as_of = arguments.as_of.unwrap_or_else(|| last(&input.events));
     let explainer = correlator
-        .explainer(events, as_of)
-        .map_err(|errors| input::located(path, &errors))?;
+        .explainer(input.events.iter().cloned(), as_of)
+        .map_err(|errors| input.errors(errors.as_slice()))?;
+    print_excluded(&input, explainer.invalid_events());
     let explain = |rule: &str| match &arguments.silent {
         Some(entity) => explainer.explain_silent(rule, entity, &ids),
         None => explainer.explain(rule, &ids),
@@ -165,15 +173,30 @@ fn explain(arguments: &Arguments) -> Result {
 
 fn report(
     correlator: &Correlator,
-    path: &str,
+    input: &Events,
     as_of: Option<Timestamp>,
-) -> std::result::Result<(Report, Vec<Event>), String> {
-    let events = input::events(path)?;
-    let as_of = as_of.unwrap_or_else(|| last(&events));
+) -> std::result::Result<Report, String> {
+    let as_of = as_of.unwrap_or_else(|| last(&input.events));
     let report = correlator
-        .run(events.iter().cloned(), as_of)
-        .map_err(|errors| input::located(path, &errors))?;
-    Ok((report.with_impacts(correlator.topology()), events))
+        .run(input.events.iter().cloned(), as_of)
+        .map_err(|errors| input.errors(errors.as_slice()))?;
+    Ok(report.with_impacts(correlator.topology()))
+}
+
+fn events(arguments: &Arguments, path: &str) -> std::result::Result<Events, String> {
+    let events = Events::read(path)?;
+    if !arguments.skip_invalid {
+        events.require_readable()?;
+    }
+    Ok(events)
+}
+
+/// Prints the excluded lines and events to the standard error.
+fn print_excluded(input: &Events, errors: &[EventError]) {
+    let errors = input.errors(errors);
+    if !errors.is_empty() {
+        eprintln!("excluded:\n{errors}");
+    }
 }
 
 fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<RuleFile>), String> {
@@ -181,6 +204,11 @@ fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<Rul
     let correlator = match arguments.max_comparisons {
         Some(comparisons) => correlator.with_max_comparisons(comparisons),
         None => correlator,
+    };
+    let correlator = if arguments.skip_invalid {
+        correlator.skip_invalid_events()
+    } else {
+        correlator
     };
     Ok((correlator, files))
 }

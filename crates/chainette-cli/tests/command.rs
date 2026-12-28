@@ -159,6 +159,7 @@ rules:
         "unexplained": ["3", "4"],
         "ignored": [],
         "skipped": [],
+        "invalid_events": [],
     });
     assert_eq!(found, expected);
 
@@ -971,4 +972,96 @@ fn links_in_a_rule_directory_are_followed_without_a_loop() {
         error.contains("again: the directory contains itself"),
         "{error}"
     );
+}
+
+#[test]
+fn errors_in_events_name_the_line_and_can_be_excluded() {
+    let rules = file(
+        "invalid-events.yaml",
+        "
+rules:
+  - id: slow
+    events: [{ as: d, kind: down }, { as: s, kind: slow, count: { gte: 1 } }]
+    time: [{ from: d, to: s, max: 10m }]
+    cause: d
+",
+    );
+    let line = |id: &str, minute: u8, kind: &str, entity: &str| {
+        format!(
+            r#"{{"id": "{id}", "at": "2026-01-05T10:0{minute}:00Z", "kind": "{kind}", "entity": "{entity}"}}"#
+        )
+    };
+    let lines = [
+        format!("\u{feff}{}", line("1", 0, "down", "db")),
+        "{oops".to_owned(),
+        line("2", 1, "slow", "web"),
+        line("3", 1, "slow", " "),
+        String::new(),
+        line("4", 1, "slow", "a"),
+        line("4", 2, "slow", "a"),
+        line("", 2, "slow", "a"),
+    ];
+    let path = file("invalid-events.jsonl", "");
+    let mut bytes = lines.join("\n").into_bytes();
+    bytes.extend(b"\n\"\xff\"\r\n");
+    fs::write(&path, &bytes).unwrap();
+
+    let run = |options: &[&str]| {
+        let mut arguments = vec!["run", "--rules", &rules, &path];
+        arguments.extend(options);
+        result(&run(&arguments))
+    };
+    let unreadable = [
+        (2, "column 2: key must be a string"),
+        (9, "the line is not UTF-8"),
+    ];
+    let invalid = [
+        (4, "event `3` has an empty entity"),
+        (6, "different events have the id `4`"),
+        (7, "different events have the id `4`"),
+        (8, "an event of kind `slow` at `a` has an empty id"),
+    ];
+    let listed = |errors: &[(usize, &str)]| -> String {
+        let mut errors = errors.to_vec();
+        errors.sort_unstable();
+        let lines = errors.iter();
+        lines
+            .map(|(line, error)| format!("{path}:{line}: {error}\n"))
+            .collect()
+    };
+    assert_eq!(run(&[]), (1, String::new(), listed(&unreadable)));
+
+    let all = listed(&[&unreadable[..], &invalid[..]].concat());
+    let page = directory("invalid-events").join("report.html");
+    let html = format!("--html={}", page.display());
+    let (code, text, errors) = run(&["--skip-invalid", &html]);
+    assert_eq!((code, errors), (0, format!("excluded:\n{all}")));
+    assert!(text.starts_with("incident 1: 2\n"), "{text}");
+    let page = fs::read_to_string(page).unwrap();
+    assert!(page.contains("Excluded: 6 invalid lines of the event file"));
+
+    let (_, text, _) = run(&["--skip-invalid", "--json"]);
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!([
+        { "id": null, "error": "an event of kind `slow` at `a` has an empty id" },
+        { "id": "3", "error": "event `3` has an empty entity" },
+        { "id": "4", "error": "different events have the id `4`" },
+    ]);
+    assert_eq!(found["invalid_events"], expected);
+
+    let readable: Vec<&String> = [0, 2, 3, 5, 6, 7].map(|index| &lines[index]).to_vec();
+    let readable: Vec<&str> = readable.into_iter().map(String::as_str).collect();
+    fs::write(&path, readable.join("\n")).unwrap();
+    let moved = [
+        (3, invalid[0].1),
+        (4, invalid[1].1),
+        (5, invalid[2].1),
+        (6, invalid[3].1),
+    ];
+    assert_eq!(run(&[]), (1, String::new(), listed(&moved)));
+
+    fs::write(&path, "{}\n".repeat(250)).unwrap();
+    let (code, _, errors) = run(&[]);
+    assert_eq!((code, errors.lines().count()), (1, 101));
+    assert!(errors.ends_with(&format!("{path}: 150 further errors\n")));
 }

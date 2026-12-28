@@ -38,9 +38,9 @@ mod rules;
 mod select;
 mod topology;
 
-pub use correlate::{Correlator, EventError};
+pub use correlate::Correlator;
 pub use errors::Errors;
-pub use event::{Event, Number, TimeSpan, Timestamp, TimestampError, Value};
+pub use event::{Event, EventError, Number, TimeSpan, Timestamp, TimestampError, Value};
 pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanation};
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem, RuleFile};

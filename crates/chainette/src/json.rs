@@ -3,8 +3,8 @@ use std::fmt::Display;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
-    Cause, Event, Finding, IgnoredValue, Impact, Incident, Link, Pending, Report, SkipReason,
-    Skipped, Value,
+    Cause, Event, EventError, Finding, IgnoredValue, Impact, Incident, Link, Pending, Report,
+    SkipReason, Skipped, Value,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -32,6 +32,7 @@ object!(Report, |report| {
     unexplained: report.unexplained,
     ignored: report.ignored,
     skipped: report.skipped,
+    invalid_events: report.invalid_events,
 });
 
 object!(Incident, |incident| {
@@ -89,6 +90,11 @@ object!(Skipped, |skipped| {
         SkipReason::MaxComparisons(_) => &[],
         SkipReason::SkippedRules(rules) => rules.as_slice(),
     },
+});
+
+object!(EventError, |error| {
+    id: error.id(),
+    error: Text(error),
 });
 
 /// The impact of a failure of an entity.

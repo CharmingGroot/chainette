@@ -83,6 +83,7 @@ rules:
         "unexplained": [],
         "ignored": [{ "field": "value `account`", "value": "7", "events": 2 }],
         "skipped": [],
+        "invalid_events": [],
     });
     assert_eq!(found, expected);
     let incident = serde_json::to_value(&report.incidents()[0]).unwrap();
