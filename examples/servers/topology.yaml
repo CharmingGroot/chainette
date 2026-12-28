@@ -1,3 +1,5 @@
+# A web server is affected by a failure of the database that it uses.
+dependent: { uses: from }
 links:
   - [web-1, uses, db-1]
   - [web-2, uses, db-1]

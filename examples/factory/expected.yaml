@@ -8,6 +8,8 @@ incidents:
       - { cause: l1, effect: t3, rule: supply-loss-overheats }
       - { cause: t2, effect: d1, rule: heat-makes-defects }
       - { cause: t2, effect: d2, rule: heat-makes-defects }
+impacts:
+  - { entity: pump-1, lost: [], dependent: [press-1, press-2], rerouted: [] }
 created:
   - rule: line-overheats
     event: { kind: line_hot, entity: press-2, at: 2026-01-05T08:05:00Z }

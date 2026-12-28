@@ -107,7 +107,7 @@ rules:
     relate: [{ same: user, of: [p] }]
     emit: { kind: double, entity: p, keep: [sum, user] }
 ";
-    let topology = "links: [[web, uses, db]]";
+    let topology = "{ links: [[web, uses, db]], dependent: { uses: from } }";
     let events = r#"
 {"id": "1", "at": "2026-01-05T10:00:00.250Z", "kind": "peak", "entity": "db", "tags": ["a"], "source": "x"}
 
@@ -139,6 +139,7 @@ rules:
             "events": ["2"],
             "links": [{ "cause": "1", "effect": "2", "rule": "slow", "version": 4 }],
         }],
+        "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [],
         "pending": [],
         "unexplained": ["3", "4"],
@@ -487,6 +488,47 @@ fn the_text_output_lists_pending_rules() {
     let (code, text, _) = result(&output);
     let line = "pending: rule paid-not-shipped, until 2026-01-09T09:00:00Z, from p6\n";
     assert!(code == 0 && text.ends_with(line), "{text}");
+}
+
+#[test]
+fn the_impact_is_listed_for_selected_causes() {
+    let rules = "
+rules:
+  - id: down
+    events: [{ as: d, kind: down }, { as: l, kind: lost, count: { gte: 1 } }]
+    relate: [{ linked: feeds, from: d, to: l }]
+    time: [{ from: d, to: l, max: 5m }]
+    cause: d
+";
+    let events = r#"
+{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "down", "entity": "a"}
+{"id": "2", "at": "2026-01-05T10:01:00Z", "kind": "lost", "entity": "n01"}
+{"id": "3", "at": "2026-01-05T10:01:00Z", "kind": "lost", "entity": "n02"}
+{"id": "4", "at": "2026-01-05T10:00:30Z", "kind": "down", "entity": "b"}
+{"id": "5", "at": "2026-01-05T11:00:00Z", "kind": "down", "entity": "c"}
+{"id": "6", "at": "2026-01-05T11:01:00Z", "kind": "lost", "entity": "n12"}
+"#;
+    let links: Vec<String> = (1..=12).map(|i| format!("[a, feeds, n{i:02}]")).collect();
+    let links = format!(
+        "links: [[o, feeds, a], [b, feeds, n01], [c, feeds, n12], {}]",
+        links.join(", ")
+    );
+    let rules = file("impact-rules.yaml", rules);
+    let text = |topology: &str| {
+        let topology = file("impact-topology.yaml", topology);
+        let arguments = ["run", "--rules", &rules, "--topology", &topology];
+        let (code, text, error) = result(&run_with_input(&arguments, events));
+        assert_eq!((code, error.as_str()), (0, ""));
+        let lines = text.lines().filter(|line| line.contains("impact"));
+        lines.map(|line| line.trim().to_owned()).collect::<Vec<_>>()
+    };
+    let names = "n01, n02, n03, n04, n05, n06, n07, n08, n09, n10, ...";
+    let expected = [
+        format!("impact of a failure: 12 lost ({names})"),
+        "impact of a failure: no other entity".to_owned(),
+    ];
+    assert_eq!(text(&format!("origins: [o]\n{links}")), expected);
+    assert_eq!(text(&links), [""; 0]);
 }
 
 #[test]

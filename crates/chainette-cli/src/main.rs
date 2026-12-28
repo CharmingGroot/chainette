@@ -69,11 +69,13 @@ fn check(arguments: &Arguments) -> Result {
 
 fn run(arguments: &Arguments) -> Result {
     let path = arguments.files.first().map_or("-", String::as_str);
-    let (report, events, as_of) = report(arguments, path, arguments.as_of)?;
+    let correlator = correlator(arguments)?;
+    let (report, events, as_of) = report(&correlator, path, arguments.as_of)?;
+    let impacts = output::impacts(&report, correlator.topology());
     let text = if arguments.json {
-        json(&ReportEntry::new(&report, as_of))? + "\n"
+        json(&ReportEntry::new(&report, &impacts, as_of))? + "\n"
     } else {
-        output::report_text(&report, &events)
+        output::report_text(&report, &impacts, &events)
     };
     Ok((text, ExitCode::SUCCESS))
 }
@@ -86,8 +88,10 @@ fn test(arguments: &Arguments) -> Result {
         .map_err(|error| format!("{path}: {}", error.without_snippet()))?;
     let as_of = expected::as_of(&expected).map_err(|error| format!("{path}: {error}"))?;
     expected::require_no_skipped_rule(&mut expected);
-    let (report, _, as_of) = report(arguments, events, arguments.as_of.or(as_of))?;
-    let found = serde_json::to_value(ReportEntry::new(&report, as_of))
+    let correlator = correlator(arguments)?;
+    let (report, _, as_of) = report(&correlator, events, arguments.as_of.or(as_of))?;
+    let impacts = output::impacts(&report, correlator.topology());
+    let found = serde_json::to_value(ReportEntry::new(&report, &impacts, as_of))
         .map_err(|error| error.to_string())?;
     let differences = expected::differences(&expected, &found);
     if differences.is_empty() {
@@ -149,11 +153,10 @@ fn explain(arguments: &Arguments) -> Result {
 }
 
 fn report(
-    arguments: &Arguments,
+    correlator: &Correlator,
     path: &str,
     as_of: Option<Timestamp>,
 ) -> std::result::Result<(Report, Vec<Event>, Timestamp), String> {
-    let correlator = correlator(arguments)?;
     let events = input::events(path)?;
     let as_of = as_of.unwrap_or_else(|| last(&events));
     let report = correlator

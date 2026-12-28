@@ -8,7 +8,7 @@ use serde_saphyr::Spanned;
 
 use super::FileProblem;
 use crate::{
-    Count, Field, Limit, Number, Outcome, Pattern, Peers, Relation, Rule, RuleSetBuilder,
+    Count, Field, Limit, LinkEnd, Number, Outcome, Pattern, Peers, Relation, Rule, RuleSetBuilder,
     TimeLimit, TimeSpan, Topology, TopologyBuilder, TopologyError, Value,
 };
 
@@ -578,6 +578,8 @@ pub(super) struct TopologyFile {
     #[serde(default)]
     undirected: Vec<Spanned<String>>,
     #[serde(default)]
+    dependent: BTreeMap<String, Spanned<LinkEndEntry>>,
+    #[serde(default)]
     origins: Vec<Spanned<String>>,
     #[serde(default)]
     groups: BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -586,6 +588,13 @@ pub(super) struct TopologyFile {
 #[derive(Deserialize)]
 #[serde(expecting = "a link in the form [from, kind, to]")]
 struct Link(String, String, String);
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum LinkEndEntry {
+    From,
+    To,
+}
 
 impl TopologyFile {
     pub(super) fn builder(&self) -> TopologyBuilder {
@@ -596,6 +605,13 @@ impl TopologyFile {
         }
         for kind in &self.undirected {
             topology = topology.undirected(&kind.value);
+        }
+        for (kind, end) in &self.dependent {
+            let end = match end.value {
+                LinkEndEntry::From => LinkEnd::From,
+                LinkEndEntry::To => LinkEnd::To,
+            };
+            topology = topology.dependent(kind, end);
         }
         for origin in &self.origins {
             topology = topology.origin(&origin.value);
@@ -617,6 +633,10 @@ impl TopologyFile {
                 .find(|entry| entry.value == name)
                 .map(|entry| entry.referenced.line())
         };
+        let dependent = |kind: &str| {
+            let end = self.dependent.get(kind);
+            end.map(|end| end.referenced.line())
+        };
         match error {
             TopologyError::EmptyName => None,
             TopologyError::SelfLink { entity, kind } => self
@@ -627,7 +647,10 @@ impl TopologyFile {
                     from == entity && to == entity && of == kind
                 })
                 .map(|link| link.referenced.line()),
-            TopologyError::UnknownLinkKind(kind) => named(&self.undirected, kind),
+            TopologyError::UnknownLinkKind(kind) => {
+                named(&self.undirected, kind).or_else(|| dependent(kind))
+            }
+            TopologyError::UndirectedDependence(kind) => dependent(kind),
             TopologyError::UnlinkedOrigin(origin) => named(&self.origins, origin),
         }
     }
