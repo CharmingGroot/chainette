@@ -655,3 +655,66 @@ rules:
     assert_eq!(explanation.failed().unwrap().found(), Some("s"));
     assert!(explainer.explain("alone", &["k"]).unwrap().is_match());
 }
+
+#[test]
+fn an_explanation_names_the_exception() {
+    let topology = "{ origins: [noc], links: [[noc, feeds, x], [noc, feeds, y]] }";
+    let rules = "
+exceptions:
+  - { rules: [short, down], entities: [x], reason: test machine }
+rules:
+  - first_match:
+      - id: short
+        events: [{ as: j, kind: job, value: { load: { lt: 5 } } }]
+        emit: { kind: short_job, entity: j }
+      - { id: other, events: [{ as: j, kind: job }], emit: { kind: long_job, entity: j } }
+  - id: down
+    events:
+      - { as: d, kind: device_down, silent: allowed }
+      - { as: u, kind: unreachable }
+    relate: [{ cut_off: feeds, from: d, to: u }]
+    time: [{ from: d, to: u, max: 5m }]
+    cause: d
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::from_yaml(topology).unwrap()).unwrap();
+    let events = [
+        "a 0 job x load=1",
+        "b 0 job y load=1",
+        "u 0 unreachable x",
+        "v 0 unreachable y",
+        "d 9 device_down x",
+        "w 9 unreachable x",
+    ];
+    let as_of = Timestamp::from_millis(3_600_000);
+    let explainer = correlator.explainer(events.map(event), as_of).unwrap();
+    let failed = |explanation: Explanation| {
+        let failed = explanation.failed()?;
+        Some((
+            failed.requirement().to_owned(),
+            failed.found().unwrap().to_owned(),
+        ))
+    };
+    let excluded = |name: &str| {
+        Some((
+            format!("no exception applies to `{name}`"),
+            "the exception `test machine` applies".to_owned(),
+        ))
+    };
+    let explain = |rule: &str, event: &str| failed(explainer.explain(rule, &[event]).unwrap());
+    assert_eq!(explain("short", "a"), excluded("j"));
+    assert_eq!(explain("short", "b"), None);
+    assert_eq!(
+        explain("other", "a"),
+        Some((
+            "no previous rule of `first_match` has a result for the event of `j`".to_owned(),
+            "rule `short` has a result that an exception excludes".to_owned()
+        ))
+    );
+    assert_eq!(explain("down", "w"), excluded("d"));
+    let silent = |entity: &str, event: &str| {
+        failed(explainer.explain_silent("down", entity, &[event]).unwrap())
+    };
+    assert_eq!(silent("x", "u"), excluded("d"));
+    assert_eq!(silent("y", "v"), None);
+}

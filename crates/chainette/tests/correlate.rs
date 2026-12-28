@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chainette::{
-    Cause, Correlator, Event, EventError, Functions, Incident, Number, Report, RuleSet, SkipReason,
-    Timestamp, Topology,
+    Cause, Correlator, Event, EventError, Excluded, Functions, Incident, Number, Report, RuleSet,
+    SkipReason, Timestamp, Topology, Value,
 };
 
 fn minute(minute: i64) -> Timestamp {
@@ -3215,4 +3215,327 @@ rules:
 ";
     let events = ["a 0 a x #p #q", "b 1 b x #p", "c 2 b x #p #q"];
     assert_eq!(run(rules, &events), ["x@2: a c"]);
+}
+
+/// Each excluded result as `rule at entity@minute: ids (reason)`.
+fn excluded(report: &Report) -> Vec<String> {
+    let line = |one: &Excluded| {
+        let at = one.at().map(|at| at.as_millis() / 60_000);
+        let at = at.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        let events = one.events().join(" ");
+        format!(
+            "{} at {}@{at}: {events} ({})",
+            one.rule(),
+            one.entity(),
+            one.reason()
+        )
+    };
+    report.excluded().iter().map(line).collect()
+}
+
+#[test]
+fn exceptions_exclude_results_by_entity_value_and_period() {
+    let rules = "
+exceptions:
+  - { rules: [full], entities: [test-1, test-2], reason: test machine }
+  - { values: { user: [guest, 7] }, reason: shared account }
+  - entities: [web-1]
+    valid: { from: 1970-01-01T00:10:00Z, until: 1970-01-01T00:20:00Z }
+    reason: maintenance
+rules:
+  - { id: full, events: [{ as: d, kind: full }], emit: { kind: disk_full, entity: d } }
+  - { id: login, events: [{ as: l, kind: login }], emit: { kind: logged_in, entity: l } }
+";
+    let events = [
+        "a 0 full test-1",
+        "b 0 login test-1",
+        "c 0 login db user=guest",
+        "d 0 login db user=7",
+        "e 0 login db user=other",
+        "f 9 full web-1",
+        "g 10 full web-1",
+        "h 19 login web-1",
+        "i 20 full web-1",
+        "j 15 full web-2",
+    ];
+    let report = run_in("{}", rules, &events, 20);
+    assert_eq!(
+        excluded(&report),
+        [
+            "full at test-1@0: a (test machine)",
+            "full at web-1@10: g (maintenance)",
+            "login at db@0: c (shared account)",
+            "login at db@0: d (shared account)",
+            "login at web-1@19: h (maintenance)",
+        ]
+    );
+    assert_eq!(
+        found(&report),
+        [
+            "web-1@9: f",
+            "web-2@15: j",
+            "web-1@20: i",
+            "test-1@0: b",
+            "db@0: e"
+        ]
+    );
+    assert!(report.unexplained().is_empty());
+}
+
+#[test]
+fn an_exception_requires_that_all_events_of_a_count_satisfy_it() {
+    let rules = "
+exceptions: [{ values: { user: [guest] }, reason: shared account }]
+rules:
+  - id: repeated
+    events: [{ as: f, kind: failed, count: { gte: 2 }, span: 5m }]
+    relate: [{ same: entity, of: [f] }]
+    emit: { kind: repeated, entity: f }
+";
+    let events = [
+        "a 0 failed x user=guest",
+        "b 1 failed x user=guest",
+        "c 0 failed y user=other",
+        "d 1 failed y user=guest",
+    ];
+    let report = run_in("{}", rules, &events, 20);
+    assert_eq!(excluded(&report), ["repeated at x@1: a b (shared account)"]);
+    assert_eq!(found(&report), ["y@1: c d"]);
+}
+
+/// Neither the following rules of a list nor the rules that use the created event have a
+/// result.
+#[test]
+fn other_rules_do_not_replace_an_excluded_result() {
+    let rules = "
+exceptions: [{ rules: [short], entities: [test], reason: test machine }]
+rules:
+  - first_match:
+      - id: short
+        events: [{ as: j, kind: job, value: { minutes: { lt: 10 } } }]
+        emit: { kind: short_job, entity: j }
+      - { id: other, events: [{ as: j, kind: job }], emit: { kind: long_job, entity: j } }
+  - { id: follows, events: [{ as: s, kind: short_job }], emit: { kind: alert, entity: s } }
+";
+    let events = [
+        "a 0 job test minutes=5",
+        "b 0 job live minutes=5",
+        "c 0 job test minutes=20",
+    ];
+    let report = run_in("{}", rules, &events, 0);
+    assert_eq!(excluded(&report), ["short at test@0: a (test machine)"]);
+    let created = report.created().iter();
+    let ids: Vec<&str> = created.map(|one| one.event().id()).collect();
+    assert_eq!(ids, ["short#b", "follows#short#b", "other#c"]);
+    assert!(report.unexplained().is_empty());
+}
+
+#[test]
+fn an_exception_excludes_a_cause_and_another_cause_remains() {
+    let topology = "links: [[db, feeds, web], [lb, feeds, web]]";
+    let rules = "
+exceptions: [{ entities: [db], reason: maintenance }]
+rules:
+  - id: slows
+    events: [{ as: c, kind: peak }, { as: s, kind: slow, count: { gte: 1 } }]
+    relate: [{ linked: feeds, from: c, to: s }]
+    time: [{ from: c, to: s, max: 10m }]
+    cause: c
+";
+    let run = |events: &[&str]| run_in(topology, rules, events, 60);
+    let report = run(&["p 0 peak db", "s 1 slow web", "t 2 slow web", "u 3 slow db"]);
+    assert_eq!(excluded(&report), ["slows at db@0: p s t (maintenance)"]);
+    assert_eq!(report.incidents(), []);
+    assert_eq!(report.unexplained(), ["u"]);
+
+    let report = run(&["p 0 peak db", "q 0 peak lb", "s 1 slow web"]);
+    assert_eq!(excluded(&report), ["slows at db@0: p s (maintenance)"]);
+    let [incident] = report.incidents() else {
+        panic!("{:?}", report.incidents());
+    };
+    let causes: Vec<&str> = incident.causes().iter().map(Cause::id).collect();
+    assert_eq!(causes, ["q"]);
+}
+
+/// The period refers to the first explained event, because the cause has no time.
+#[test]
+fn an_exception_excludes_a_cause_without_an_event() {
+    let topology = "
+origins: [noc]
+links: [[noc, feeds, a], [a, feeds, b]]
+";
+    let rules = "
+exceptions:
+  - entities: [a, b]
+    valid: { until: 1970-01-01T01:00:00Z }
+    reason: maintenance
+rules:
+  - id: down
+    events:
+      - { as: d, kind: device_down, silent: allowed }
+      - { as: u, kind: unreachable, count: { gte: 1 } }
+    relate: [{ cut_off: feeds, from: d, to: u }]
+    time: [{ from: d, to: u, min: -1m, max: 5m }]
+    cause: d
+";
+    let report = run_in(
+        topology,
+        rules,
+        &["u 10 unreachable b", "v 60 unreachable b"],
+        90,
+    );
+    assert_eq!(
+        excluded(&report),
+        [
+            "down at a@-: u (maintenance)",
+            "down at b@-: u (maintenance)"
+        ]
+    );
+    assert_eq!(report.incidents().len(), 1);
+    assert_eq!(report.incidents()[0].events(), ["v"]);
+    assert!(report.unexplained().is_empty());
+
+    let events = ["u 58 unreachable b", "v 61 unreachable b"];
+    let report = run_in(topology, rules, &events, 90);
+    assert_eq!(excluded(&report)[0], "down at a@-: u v (maintenance)");
+}
+
+/// The created event of another rule is used by the excluded result, and is no finding.
+#[test]
+fn an_excluded_result_uses_its_events() {
+    let rules = "
+exceptions: [{ rules: [second], entities: [x], reason: known }]
+rules:
+  - { id: first, events: [{ as: a, kind: k }], emit: { kind: m, entity: a } }
+  - { id: second, events: [{ as: a, kind: m }], emit: { kind: n, entity: a } }
+";
+    let report = run_in("{}", rules, &["a 0 k x", "b 0 k y"], 0);
+    assert_eq!(excluded(&report), ["second at x@0: first#a (known)"]);
+    let findings: Vec<&str> = report.findings().map(|one| one.event().id()).collect();
+    assert_eq!(findings, ["second#first#b"]);
+
+    let rules = "
+exceptions: [{ rules: [cause], entities: [x], reason: known }]
+rules:
+  - { id: first, events: [{ as: a, kind: k }], emit: { kind: m, entity: a } }
+  - id: cause
+    events: [{ as: c, kind: peak }, { as: a, kind: m }]
+    relate: [{ same: entity, of: [c, a] }]
+    time: [{ from: c, to: a, max: 5m }]
+    cause: c
+";
+    let events = ["p 0 peak x", "a 1 k x", "b 1 k y"];
+    let report = run_in("{}", rules, &events, 1);
+    assert_eq!(excluded(&report), ["cause at x@0: p first#a (known)"]);
+    let findings: Vec<&str> = report.findings().map(|one| one.event().id()).collect();
+    assert_eq!(findings, ["first#b"]);
+    assert!(report.unexplained().is_empty());
+}
+
+/// Compares rules with exceptions with the same rules without exceptions.
+#[test]
+fn exceptions_agree_with_a_selection_of_all_results() {
+    let topology = "links: [[x0, feeds, x1], [x1, feeds, x2], [x2, feeds, x0]]";
+    let emits = "
+  - id: pair
+    events: [{ as: a, kind: a }, { as: b, kind: b }]
+    relate: [{ same: entity, of: [a, b] }]
+    time: [{ from: a, to: b, max: 9m }]
+    emit: { kind: o, entity: b }
+  - id: absent
+    events: [{ as: a, kind: a }, { as: b, kind: b, count: 0 }]
+    relate: [{ same: v, of: [a, b] }]
+    time: [{ from: a, to: b, max: 9m }]
+    emit: { kind: p, entity: a }
+";
+    let cause = |function: &str| {
+        format!(
+            "
+  - id: feeds
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b }}]
+    relate: [{{ linked: feeds, from: a, to: b }}{function}]
+    time: [{{ from: a, to: b, max: 9m }}]
+    cause: a
+"
+        )
+    };
+    let exceptions = "
+exceptions:
+  - { entities: [x1], values: { v: [1] }, reason: first }
+  - { entities: [x0, x2], valid: { from: 1970-01-01T00:20:00Z }, reason: second }
+rules:";
+    let applies = |entity: &str, value: Option<&Value>, at: Timestamp| match entity {
+        "x1" => value == Some(&Value::from(Number::new(1.0).unwrap())),
+        _ => at >= minute(20),
+    };
+    let mut seed: u64 = 61;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let (mut kept, mut removed, mut incidents) = (0, 0, 0);
+    for _ in 0..300 {
+        let lines: Vec<String> = (0..10)
+            .map(|i| {
+                let kind = ["a", "b"][random(2) as usize];
+                let (at, entity, value) = (random(40), random(3), random(3));
+                format!("e{i} {at} {kind} x{entity} v={value}")
+            })
+            .collect();
+        let events: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let by_id: BTreeMap<String, Event> = events
+            .iter()
+            .map(|line| (event(line).id().to_owned(), event(line)))
+            .collect();
+        let all = run_in(topology, &format!("rules:{emits}"), &events, 60);
+        let some = run_in(topology, &format!("{exceptions}{emits}"), &events, 60);
+        let (mut expected, mut expected_excluded) = (Vec::new(), Vec::new());
+        for one in all.created() {
+            let entry = if one.rule() == "pair" { "b" } else { "a" };
+            let base = &by_id[&one.events()[entry][0]];
+            if applies(base.entity(), base.value("v"), base.at()) {
+                let ids: BTreeSet<&String> = one.events().values().flatten().collect();
+                expected_excluded.push((one.rule(), base.entity(), Some(base.at()), ids));
+            } else {
+                expected.push(one.clone());
+            }
+        }
+        assert_eq!(some.created(), expected, "{events:?}");
+        let found = some.excluded().iter();
+        let found: Vec<_> = found
+            .map(|one| {
+                (
+                    one.rule(),
+                    one.entity(),
+                    one.at(),
+                    one.events().iter().collect(),
+                )
+            })
+            .collect();
+        assert_eq!(found, expected_excluded, "{events:?}");
+        assert_eq!(some.unexplained(), all.unexplained(), "{events:?}");
+        kept += expected.len();
+        removed += expected_excluded.len();
+
+        let functions = Functions::new().with("is_kept", move |events| {
+            !applies(events[0].entity(), events[0].value("v"), events[0].at())
+        });
+        let kept_by_function = cause(", { function: is_kept, of: [a] }");
+        let rules = format!("rules:{kept_by_function}");
+        let expected = run_with(functions, topology, &rules, &events, 60);
+        let with_exceptions = format!("{exceptions}{}", cause(""));
+        let some = run_in(topology, &with_exceptions, &events, 60);
+        assert_eq!(some.incidents(), expected.incidents(), "{events:?}");
+        let of_excluded: BTreeSet<&String> =
+            some.excluded().iter().flat_map(Excluded::events).collect();
+        let unexplained = expected.unexplained().iter();
+        let unexplained: Vec<&String> =
+            unexplained.filter(|id| !of_excluded.contains(id)).collect();
+        assert_eq!(some.unexplained().iter().collect::<Vec<_>>(), unexplained);
+        incidents += some.incidents().len();
+    }
+    assert!(
+        kept > 100 && removed > 100 && incidents > 100,
+        "{kept} {removed} {incidents}"
+    );
 }

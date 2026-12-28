@@ -195,7 +195,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 20);
+    assert_eq!(rules, 22);
 }
 
 #[test]
@@ -747,5 +747,67 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
         ),
     ] {
         assert_eq!(messages(&items), expected, "{items}");
+    }
+}
+
+#[test]
+fn exceptions_can_be_in_a_separate_file() {
+    let rule = "rules: [{ id: a, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }]";
+    let exceptions = "
+exceptions:
+  - { rules: [a], entities: [test-1], reason: test machine }
+  - valid: { from: 2026-01-10T01:00:00Z, until: 2026-01-10T03:00:00+01:00 }
+    reason: maintenance
+";
+    let texts = [("rule.yaml", rule), ("exceptions.yaml", exceptions)];
+    let (_, files) = RuleSet::from_yaml_files(texts, Functions::new()).unwrap();
+    let counts: Vec<usize> = files.iter().map(RuleFile::exceptions).collect();
+    assert_eq!(counts, [0, 2]);
+}
+
+#[test]
+fn errors_in_exceptions_have_a_line_and_a_reason() {
+    let rule = "rules: [{ id: a, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }]";
+    let time = "a time with an offset, such as 2026-01-05T10:00:00Z";
+    for (exception, expected) in [
+        (
+            "{ rules: [b, a, c], entities: [x], reason: r }",
+            "an exception refers to the rule `b`, which does not exist\nline 3: an exception \
+             refers to the rule `c`, which does not exist",
+        ),
+        (
+            "{ rules: [a], reason: known }",
+            "the exception `known` has neither an entity, a value nor a period",
+        ),
+        (
+            "{ entities: [x], reason: ' ' }",
+            "the reason of an exception is empty",
+        ),
+        ("{ entities: [x] }", "missing key `reason`"),
+        (
+            "{ rules: [], entities: [x], reason: r }",
+            "`rules` of an exception contains no value",
+        ),
+        (
+            "{ values: { user: [] }, entities: [x], reason: r }",
+            "`values` of an exception contains no value",
+        ),
+        (
+            "{ valid: {}, entities: [x], reason: r }",
+            "`valid` of an exception contains no value",
+        ),
+        ("{ rules: , entities: [x], reason: r }", "expected a list"),
+        (
+            "{ valid: { from: 2026-01-10T01:00:00Z, until: 2026-01-10T01:00:00Z }, reason: r }",
+            "the period of the exception `r` ends at or before its start",
+        ),
+        ("{ valid: { from: 2026-01-10 }, reason: r }", time),
+        ("{ valid: { until: }, reason: r }", "found no value"),
+        ("{ entity: x, reason: r }", "unknown key `entity`"),
+    ] {
+        let text = format!("{rule}\nexceptions:\n  - {exception}\n");
+        let errors = RuleSet::from_yaml(&text).unwrap_err().to_string();
+        assert!(errors.starts_with("line 3: "), "{exception}: {errors}");
+        assert!(errors.contains(expected), "{exception}: {errors}");
     }
 }

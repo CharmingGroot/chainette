@@ -1,5 +1,6 @@
 mod check;
 mod error;
+mod exception;
 mod functions;
 mod order;
 
@@ -7,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub use error::{RuleError, RuleProblem};
+pub(crate) use exception::Base;
+pub use exception::Exception;
 pub use functions::Functions;
 
 use crate::{Errors, TimeSpan, Topology, Value};
@@ -649,6 +652,7 @@ pub struct RuleSet {
     context: BTreeSet<String>,
     pub(crate) ignored: BTreeMap<Field, BTreeSet<Value>>,
     pub(crate) ignored_above: BTreeMap<Field, u32>,
+    exceptions: BTreeSet<Exception>,
     pub(crate) functions: Functions,
 }
 
@@ -669,6 +673,24 @@ impl RuleSet {
     pub(crate) fn previous(&self, rule: &Rule) -> impl Iterator<Item = &Rule> {
         let ids = self.previous.get(&rule.id).into_iter().flatten();
         ids.filter_map(|id| self.rules.iter().find(|rule| rule.id == *id))
+    }
+
+    /// Returns the exceptions that can apply to the rule.
+    pub(crate) fn exceptions(&self, rule: &Rule) -> impl Iterator<Item = &Exception> {
+        let exceptions = self.exceptions.iter();
+        exceptions.filter(|exception| exception.can_apply_to(rule))
+    }
+
+    /// Returns the first exception that applies to all events or causes in `of`.
+    pub(crate) fn exception<'a, B: Into<Base<'a>>>(
+        &self,
+        rule: &Rule,
+        of: impl IntoIterator<Item = B>,
+    ) -> Option<&Exception> {
+        let mut exceptions = self.exceptions(rule).peekable();
+        exceptions.peek()?;
+        let of: Vec<Base<'a>> = of.into_iter().map(Into::into).collect();
+        exceptions.find(|exception| of.iter().all(|base| exception.includes(base)))
     }
 
     /// Returns `true` if events of this kind do not require an explanation.
@@ -697,6 +719,7 @@ pub struct RuleSetBuilder {
     context: BTreeSet<String>,
     ignored: BTreeMap<Field, BTreeSet<Value>>,
     ignored_above: BTreeMap<Field, u32>,
+    exceptions: BTreeSet<Exception>,
     functions: Functions,
 }
 
@@ -771,6 +794,13 @@ impl RuleSetBuilder {
         self
     }
 
+    /// Adds an exception. The results that it excludes are listed in
+    /// [`Report::excluded`](crate::Report::excluded).
+    pub fn exception(mut self, exception: Exception) -> Self {
+        self.exceptions.insert(exception);
+        self
+    }
+
     /// Validates the rules and creates the rule set. All errors are returned
     /// together.
     pub fn build(self) -> Result<RuleSet, Errors<RuleError>> {
@@ -791,6 +821,13 @@ impl RuleSetBuilder {
                 errors.push(RuleError::new(rule, RuleProblem::DuplicateId));
             }
         }
+        for exception in &self.exceptions {
+            for error in exception.errors(|id| ids.contains(id)) {
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
         errors.extend(check::ignored(
             &self.rules,
             &self.ignored,
@@ -805,6 +842,7 @@ impl RuleSetBuilder {
             context: self.context,
             ignored: self.ignored,
             ignored_above: self.ignored_above,
+            exceptions: self.exceptions,
             functions: self.functions,
         })
     }

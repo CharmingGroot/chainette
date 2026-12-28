@@ -72,6 +72,7 @@ pub fn page(input: &Input<'_>) -> String {
     further_incidents(&mut body, report.incidents());
     findings(&mut body, report);
     pending(&mut body, report);
+    excluded(&mut body, report);
     unexplained(&mut body, report, &items);
     ignored(&mut body, report);
     warnings(&mut body, report);
@@ -146,6 +147,7 @@ fn head(input: &Input<'_>) -> String {
         ("incident-1", "incident", incidents),
         ("findings", "finding", report.findings().count()),
         ("pending", "pending rule", report.pending().len()),
+        ("excluded", "excluded result", report.excluded().len()),
         (
             "unexplained",
             "unexplained event",
@@ -419,7 +421,12 @@ fn findings(body: &mut String, report: &Report) {
                 "<br><span class=\"soft\">decided at {decided}</span>"
             ));
         }
-        [time, name, escaped(finding.rule()), ids(finding.events())]
+        [
+            time,
+            name,
+            escaped(finding.rule()),
+            ids(finding.events().values().flatten()),
+        ]
     });
     table(body, ["Time", "Finding", "Rule", "From the events"], rows);
     body.push_str("</section>\n");
@@ -434,10 +441,28 @@ fn pending(body: &mut String, report: &Report) {
         [
             time_cell(Some(pending.until())),
             escaped(pending.rule()),
-            ids(pending.events()),
+            ids(pending.events().values().flatten()),
         ]
     });
     table(body, ["Decided at", "Rule", "From the events"], rows);
+    body.push_str("</section>\n");
+}
+
+fn excluded(body: &mut String, report: &Report) {
+    if report.excluded().is_empty() {
+        return;
+    }
+    body.push_str("<section id=\"excluded\"><h2>Results excluded by an exception</h2>\n");
+    let rows = report.excluded().iter().map(|excluded| {
+        [
+            time_cell(excluded.at()),
+            escaped(excluded.rule()),
+            escaped(excluded.entity()),
+            escaped(excluded.reason()),
+            ids(excluded.events()),
+        ]
+    });
+    table(body, ["Time", "Rule", "Entity", "Reason", "Events"], rows);
     body.push_str("</section>\n");
 }
 
@@ -513,8 +538,8 @@ fn table<const N: usize>(
     }
 }
 
-fn ids(events: &BTreeMap<String, Vec<String>>) -> String {
-    let ids: Vec<&str> = events.values().flatten().map(String::as_str).collect();
+fn ids<'a>(events: impl IntoIterator<Item = &'a String>) -> String {
+    let ids: Vec<&String> = events.into_iter().collect();
     let shown = ids
         .iter()
         .take(12)

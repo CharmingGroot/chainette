@@ -16,6 +16,7 @@ pub struct Report {
     pub(crate) unexplained: Vec<String>,
     pub(crate) created: Vec<Finding>,
     pub(crate) pending: Vec<Pending>,
+    pub(crate) excluded: Vec<Excluded>,
     pub(crate) ignored: Vec<IgnoredValue>,
     pub(crate) skipped: Vec<Skipped>,
     pub(crate) invalid_events: Vec<EventError>,
@@ -57,8 +58,8 @@ impl Report {
         &self.incidents
     }
 
-    /// Returns the ids of the input events that are not part of an incident or a
-    /// created event, sorted by time. Events with a context kind are excluded.
+    /// Returns the ids of the input events that are not part of an incident, a
+    /// created event or an excluded result, sorted by time. Events with a context kind are excluded.
     pub fn unexplained(&self) -> &[String] {
         &self.unexplained
     }
@@ -79,6 +80,12 @@ impl Report {
     /// decision.
     pub fn pending(&self) -> &[Pending] {
         &self.pending
+    }
+
+    /// Returns the results that an [`Exception`](crate::Exception) excludes, grouped by rule
+    /// in the order of application. The other parts of the report do not contain them.
+    pub fn excluded(&self) -> &[Excluded] {
+        &self.excluded
     }
 
     /// Returns the values excluded by
@@ -159,7 +166,7 @@ impl Finding {
         &self.events
     }
 
-    /// Returns `true` if another rule uses the created event.
+    /// Returns `true` if another rule uses the created event, also for an excluded result.
     pub fn is_used(&self) -> bool {
         self.is_used
     }
@@ -198,6 +205,51 @@ impl Pending {
     /// Returns the ids of the matched events for each pattern name, sorted by
     /// time. The list is empty for an absent event.
     pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.events
+    }
+}
+
+/// A result of a rule that an [`Exception`](crate::Exception) excludes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Excluded {
+    pub(crate) rule: String,
+    pub(crate) version: u32,
+    pub(crate) reason: String,
+    pub(crate) entity: String,
+    pub(crate) at: Option<Timestamp>,
+    pub(crate) events: Vec<String>,
+}
+
+impl Excluded {
+    /// Returns the id of the rule.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// Returns the version of the rule.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// Returns the reason of the exception. If several exceptions apply, the first reason in
+    /// alphabetical order is returned.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    /// Returns the entity of the created event or of the cause.
+    pub fn entity(&self) -> &str {
+        &self.entity
+    }
+
+    /// Returns the time of the event that provides the entity, or `None` for a cause without
+    /// an event.
+    pub fn at(&self) -> Option<Timestamp> {
+        self.at
+    }
+
+    /// Returns the ids of the matched events, sorted by time.
+    pub fn events(&self) -> &[String] {
         &self.events
     }
 }

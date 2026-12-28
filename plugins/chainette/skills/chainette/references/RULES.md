@@ -607,6 +607,70 @@ rules:
 `same` and `shared` treat an excluded value as missing. `distinct` is not affected. The
 result lists the values excluded by `above`. No limit applies by default.
 
+## exceptions
+
+`exceptions` excludes results of rules, for example for a test machine or during planned
+maintenance. The list can be in the file of the rules or in a separate file.
+
+```yaml
+exceptions:
+  - rules: [disk-full]
+    entities: [test-1]
+    reason: test machine
+
+  - values: { user: [guest] }
+    reason: shared account
+
+  - entities: [web-1]
+    valid: { from: 2026-01-10T01:00:00Z, until: 2026-01-10T03:00:00Z }
+    reason: planned maintenance
+
+rules:
+  - id: disk-full
+    events: [{ as: d, kind: no_space }]
+    emit: { kind: disk_full, entity: d }
+
+  - id: repeated-failures
+    events: [{ as: f, kind: login_failed, count: { gte: 3 }, span: 5m }]
+    relate: [{ same: user, of: [f] }]
+    emit: { kind: repeated_failures, entity: f, keep: [user] }
+```
+
+| Key | Description |
+|---|---|
+| `rules` | ids of the rules. Without this key, the exception applies to all rules |
+| `entities` | entities, of which one must be the entity of the event |
+| `values` | names of values with a list of texts or numbers, of which one must be the value of the event |
+| `valid` | period with `from`, `until` or both. `from` is included, and `until` is excluded |
+| `reason` | reason for the exception, required |
+
+At least one of `entities`, `values` and `valid` is required. An exception applies if all given
+conditions are satisfied. The conditions refer to the event of the entry in `entity` or
+`cause`:
+
+- If the entry has a `count`, each of its events must satisfy the conditions.
+- The period refers to the time of the event. A repeated run with the same events has the
+  same result, also after the end of the period.
+- A cause without an event has an entity but no values. The period refers to the first event
+  that the cause explains.
+
+An exception applies to the result of a rule. The events remain available to all rules, so that
+a rule with `count: 0` does not treat them as absent. An excluded result has the following
+effects:
+
+- The result lists it under the excluded results with the reason. Its events are not
+  unexplained. If several exceptions apply, the first reason in alphabetical order is listed.
+- `emit` creates no event, and other rules cannot use the result. A rule with `count: 0` for the
+  created event treats it as absent. An exception without `rules` prevents this for events at
+  the same entity.
+- In [`first_match`](#first_match), the following rules have no result for the event.
+- `cause` creates no link. If all causes of an event are excluded, the event is not part of an
+  incident. Otherwise, another cause is selected.
+- A pending rule is listed as pending. The exception applies as soon as the rule is decided.
+
+Texts are case-sensitive, and a number such as `7` is not equal to the text `"7"`. `explain`
+names the exception that excludes a result.
+
 ## meta
 
 `meta` describes a rule file. All keys are optional.
@@ -647,9 +711,10 @@ names and the order of the files have no effect.
 - Rules can use events that are created by rules of another file.
 - `context` and `ignore` apply to the rules of all files. If several files define
   `above` for the same field, the lowest limit applies.
+- `exceptions` can refer to the rules of all files.
 - The id of a rule must be unique in all files. A rule cannot replace a rule of another
   file.
-- A file can contain only `context`, `ignore` and `meta`. At least one file must contain
+- A file can contain only `context`, `ignore`, `exceptions` and `meta`. At least one file must contain
   a rule.
 - Every YAML file in the directory must be a rule file. The topology, the events and the
   expected result are stored outside the directory.
@@ -666,7 +731,8 @@ The result of a run contains:
 | incidents | events with a common cause |
 | findings | events created with `emit` that no other rule uses |
 | pending rules | matches that depend on events after the time of the evaluation |
-| unexplained events | input events that are not part of an incident or a created event, except for `context` kinds |
+| excluded results | results that match one of the [exceptions](#exceptions), with the reason |
+| unexplained events | input events that are not part of an incident, a created event or an excluded result, except for `context` kinds |
 | ignored values | values excluded by `above` |
 | skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
 | warnings | conditions that events cannot satisfy because of their data or their entity |

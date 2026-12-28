@@ -8,8 +8,8 @@ use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::rules::{Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
-    Correlator, Count, Errors, Event, EventError, Field, Outcome, Pattern, Quantity, Relation,
-    Rule, Skipped, TimeLimit, Timestamp,
+    Correlator, Count, Errors, Event, EventError, Exception, Field, Outcome, Pattern, Quantity,
+    Relation, Rule, Skipped, TimeLimit, Timestamp,
 };
 
 impl Correlator {
@@ -185,6 +185,8 @@ enum Step<'a> {
     /// The previous rules of the group have no result for the event of the pattern.
     First(&'a str),
     NotExplained,
+    /// No exception applies to the event of the pattern or to the cause without an event.
+    NotExcluded(&'a str),
 }
 
 /// A rule with the given events, evaluated with one condition after another.
@@ -319,6 +321,11 @@ impl<'a> Case<'a> {
         if self.silent.is_some() {
             steps.push(Step::NotExplained);
         }
+        let mut exceptions = self.explainer.correlator.rules().exceptions(self.rule);
+        if exceptions.next().is_some() {
+            let (Outcome::Emit { entity: name, .. } | Outcome::Cause(name)) = &self.rule.outcome;
+            steps.push(Step::NotExcluded(name));
+        }
         steps
     }
 
@@ -329,8 +336,8 @@ impl<'a> Case<'a> {
         })
     }
 
-    /// Returns `true` for a link relation, [`Relation::Shared`] or a function of an absent event. The relation is
-    /// evaluated together with the absence.
+    /// Returns `true` for a link relation, [`Relation::Shared`] or a function of an absent
+    /// event. The relation is evaluated together with the absence.
     fn is_of_absent(&self, relation: &Relation) -> bool {
         match relation {
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
@@ -404,24 +411,22 @@ impl<'a> Case<'a> {
                     .any(|(_, of)| events.any(|event| of.contains(event)))
                     .then_some(None)
             }
-            Step::NotExplained => {
-                let (_, entity) = self.silent?;
-                let is_found = self.silent_matches().iter().any(|found| {
-                    let mut assigned = assigned.iter();
-                    found.entity == entity
-                        && assigned.all(|(event, _)| found.events.contains(event))
-                });
-                is_found.then_some(None)
+            Step::NotExplained => (!self.silent_matches(assigned).is_empty()).then_some(None),
+            Step::NotExcluded(_) if self.silent.is_some() => {
+                let found = self.silent_matches(assigned);
+                let mut found = found.iter();
+                found
+                    .any(|found| self.silent_exception(found).is_none())
+                    .then_some(None)
             }
-            Step::First(base) => {
+            Step::First(base) | Step::NotExcluded(base) => {
                 let given = self.given(self.explainer.as_of);
-                let is_first = |found: &Match| {
-                    self.base(base, found).is_some_and(|base| {
-                        decision(&self.previous, self.events[base]) <= self.explainer.as_of
-                            && self.first_result(base).is_none()
-                    })
+                let accepts_excluded = matches!(steps.last(), Some(Step::First(_)));
+                let is_result = |found: &Match| {
+                    self.is_first(base, found)
+                        && (accepts_excluded || self.exception(found).is_none())
                 };
-                let found = matching::first_match_where(self.rule, &given, assigned, is_first)?;
+                let found = matching::first_match_where(self.rule, &given, assigned, is_result)?;
                 Some(Some((found, self.rule.clone())))
             }
             _ => {
@@ -433,6 +438,27 @@ impl<'a> Case<'a> {
         }
     }
 
+    /// Returns `true` if the previous rules are decided and have no result for the event of
+    /// the pattern `name`.
+    fn is_first(&self, name: &str, found: &Match) -> bool {
+        self.previous.is_empty()
+            || self.base(name, found).is_some_and(|base| {
+                decision(&self.previous, self.events[base]) <= self.explainer.as_of
+                    && self.first_result(base).is_none()
+            })
+    }
+
+    fn exception(&self, found: &Match) -> Option<&Exception> {
+        let correlator = self.explainer.correlator;
+        correlator.exception(self.rule, &found.events, &self.events)
+    }
+
+    fn silent_exception(&self, found: &SilentMatch) -> Option<&Exception> {
+        let events = &self.explainer.applied.events;
+        let correlator = self.explainer.correlator;
+        correlator.silent_exception(self.rule, found, events)
+    }
+
     /// Returns the event of the pattern `name` in the match.
     fn base(&self, name: &str, found: &Match) -> Option<usize> {
         let mut patterns = self.rule.patterns.iter().zip(&found.events);
@@ -441,7 +467,7 @@ impl<'a> Case<'a> {
     }
 
     /// Returns the previous rule with a result for the event, and the created event.
-    fn first_result(&self, base: usize) -> Option<(&'a str, usize)> {
+    fn first_result(&self, base: usize) -> Option<(&'a str, Option<usize>)> {
         first_result(&self.previous, &self.explainer.applied.results, base)
     }
 
@@ -468,11 +494,21 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn silent_matches(&self) -> Vec<SilentMatch> {
+    /// Returns the matches of the given entity without an event that explain all events of
+    /// `assigned`.
+    fn silent_matches(&self, assigned: &[(usize, &str)]) -> Vec<SilentMatch> {
+        let Some((_, entity)) = self.silent else {
+            return Vec::new();
+        };
         let events = &self.explainer.applied.events;
         let settings = self.settings(self.explainer.as_of);
         let found = matching::matches(self.rule, events, settings);
-        matching::silent_matches(self.rule, events, &found, settings)
+        let mut silent = matching::silent_matches(self.rule, events, &found, settings);
+        silent.retain(|found| {
+            let mut assigned = assigned.iter();
+            found.entity == entity && assigned.all(|(event, _)| found.events.contains(event))
+        });
+        silent
     }
 
     /// Returns the rule with only the conditions of `steps`.
@@ -585,6 +621,7 @@ impl<'a> Case<'a> {
             Step::First(name) => {
                 format!("no previous rule of `first_match` has a result for the event of `{name}`")
             }
+            Step::NotExcluded(name) => format!("no exception applies to `{name}`"),
             Step::NotExplained => "one cause without an event explains all given events".to_owned(),
         }
     }
@@ -638,7 +675,8 @@ impl<'a> Case<'a> {
             | Step::Separate
             | Step::Absent(_)
             | Step::First(_)
-            | Step::NotExplained => None,
+            | Step::NotExplained
+            | Step::NotExcluded(_) => None,
         }
     }
 
@@ -707,6 +745,7 @@ impl<'a> Case<'a> {
                 ),
             Step::Absent(pattern) => self.present(pattern, steps, assigned),
             Step::First(name) => self.preceded(name, assigned),
+            Step::NotExcluded(name) => self.excepted(name, assigned),
             Step::NotExplained => {
                 let (_, entity) = self.silent.unwrap_or((&self.rule.patterns[0], ""));
                 let causes = self.explaining(entity, assigned);
@@ -986,8 +1025,11 @@ impl<'a> Case<'a> {
             return "a previous rule has a result".to_owned();
         };
         match self.first_result(base) {
-            Some((rule, created)) => {
+            Some((rule, Some(created))) => {
                 format!("rule `{rule}` has the result {}", self.events[created].id())
+            }
+            Some((rule, None)) => {
+                format!("rule `{rule}` has a result that an exception excludes")
             }
             None => format!(
                 "the previous rules are decided at {}, after the end of the events at {}",
@@ -995,6 +1037,25 @@ impl<'a> Case<'a> {
                 self.explainer.as_of
             ),
         }
+    }
+
+    /// Describes the exception that applies to the pattern `name`.
+    fn excepted(&self, name: &str, assigned: &[(usize, &str)]) -> String {
+        let given = self.given(self.explainer.as_of);
+        let is_first = |found: &Match| self.is_first(name, found);
+        let silent = self.silent_matches(assigned);
+        let exception = if self.silent.is_some() {
+            silent
+                .first()
+                .and_then(|found| self.silent_exception(found))
+        } else {
+            let found = matching::first_match_where(self.rule, &given, assigned, is_first);
+            found.and_then(|found| self.exception(&found))
+        };
+        exception.map_or_else(
+            || "an exception applies".to_owned(),
+            |exception| format!("the exception `{}` applies", exception.reason()),
+        )
     }
 
     /// Returns the ids of the events of the entity that explain a given event.

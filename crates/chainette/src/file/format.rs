@@ -8,8 +8,9 @@ use serde_saphyr::Spanned;
 
 use super::FileProblem;
 use crate::{
-    Count, Field, Limit, LinkEnd, Number, Outcome, Pattern, Peers, Relation, Rule, RuleSetBuilder,
-    TimeLimit, TimeSpan, Topology, TopologyBuilder, TopologyError, Value,
+    Count, Exception, Field, Limit, LinkEnd, Number, Outcome, Pattern, Peers, Relation, Rule,
+    RuleSetBuilder, TimeLimit, TimeSpan, Timestamp, Topology, TopologyBuilder, TopologyError,
+    Value,
 };
 
 #[derive(Deserialize)]
@@ -21,6 +22,8 @@ pub(super) struct RulesFile {
     pub(super) context: Vec<String>,
     #[serde(default)]
     pub(super) ignore: Vec<Spanned<IgnoreEntry>>,
+    #[serde(default)]
+    pub(super) exceptions: Vec<Spanned<ExceptionEntry>>,
     #[serde(default)]
     pub(super) rules: Vec<Spanned<RuleItem>>,
 }
@@ -76,6 +79,82 @@ impl IgnoreEntry {
             Some(events) => rules.ignore_above(field, events),
             None => rules,
         }
+    }
+}
+
+/// `{ rules: [disk-full], entities: [test-1], reason: test machine }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExceptionEntry {
+    #[serde(default, deserialize_with = "present")]
+    rules: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    entities: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    values: Option<BTreeMap<String, Vec<ValueEntry>>>,
+    #[serde(default, deserialize_with = "present")]
+    valid: Option<PeriodEntry>,
+    reason: String,
+}
+
+/// `{ from: 2026-01-10T01:00:00Z, until: 2026-01-10T03:00:00Z }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeriodEntry {
+    #[serde(default, deserialize_with = "present")]
+    from: Option<Time>,
+    #[serde(default, deserialize_with = "present")]
+    until: Option<Time>,
+}
+
+/// Reads the value of a given key. A key without a value is an error.
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl ExceptionEntry {
+    /// Returns the keys that contain an empty list or no other key.
+    pub(super) fn empty_keys(&self) -> Vec<&'static str> {
+        let is_empty = |list: &Option<Vec<String>>| list.as_ref().is_some_and(Vec::is_empty);
+        let values = self.values.as_ref();
+        let no_value =
+            values.is_some_and(|values| values.is_empty() || values.values().any(Vec::is_empty));
+        let valid = self.valid.as_ref();
+        let no_limit = valid.is_some_and(|valid| valid.from.is_none() && valid.until.is_none());
+        let keys = [
+            ("rules", is_empty(&self.rules)),
+            ("entities", is_empty(&self.entities)),
+            ("values", no_value),
+            ("valid", no_limit),
+        ];
+        let empty = keys.into_iter().filter(|(_, is_empty)| *is_empty);
+        empty.map(|(key, _)| key).collect()
+    }
+
+    pub(super) fn into_exception(self) -> Exception {
+        let mut exception = Exception::new(self.reason);
+        for rule in self.rules.unwrap_or_default() {
+            exception = exception.rule(rule);
+        }
+        for entity in self.entities.unwrap_or_default() {
+            exception = exception.entity(entity);
+        }
+        for (name, values) in self.values.unwrap_or_default() {
+            for ValueEntry(value) in values {
+                exception = exception.value(&name, value);
+            }
+        }
+        let period = self.valid.map(|valid| (valid.from, valid.until));
+        let (from, until) = period.unwrap_or_default();
+        if let Some(Time(from)) = from {
+            exception = exception.valid_from(from);
+        }
+        if let Some(Time(until)) = until {
+            exception = exception.valid_until(until);
+        }
+        exception
     }
 }
 
@@ -634,6 +713,30 @@ impl<'de> Deserialize<'de> for ValueEntry {
         }
 
         deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+/// A date and time with an offset, such as `2026-01-05T10:00:00Z`.
+struct Time(Timestamp);
+
+impl<'de> Deserialize<'de> for Time {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TimeVisitor;
+
+        impl Visitor<'_> for TimeVisitor {
+            type Value = Time;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a time with an offset, such as 2026-01-05T10:00:00Z")
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+                let time = text.parse().map(Time);
+                time.map_err(|_| E::invalid_value(serde::de::Unexpected::Str(text), &self))
+            }
+        }
+
+        deserializer.deserialize_str(TimeVisitor)
     }
 }
 

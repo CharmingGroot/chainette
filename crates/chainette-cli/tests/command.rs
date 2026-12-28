@@ -160,6 +160,7 @@ rules:
         "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [],
         "pending": [],
+        "excluded": [],
         "unexplained": ["3", "4"],
         "ignored": [],
         "skipped": [],
@@ -1227,5 +1228,48 @@ fn texts_of_events_cannot_change_the_display() {
             1,
             format!("{events}:1: event `{shown}` has an empty kind\n")
         )
+    );
+}
+
+#[test]
+fn excluded_results_are_listed_with_the_reason() {
+    let rules = file(
+        "exceptions.yaml",
+        "
+exceptions:
+  - { entities: [test-1], reason: <test> machine }
+rules:
+  - { id: full, version: 3, events: [{ as: d, kind: full }], emit: { kind: disk_full, entity: d } }
+",
+    );
+    let events = r#"{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "full", "entity": "test-1"}"#;
+    let page = directory("exceptions").join("report.html");
+    let html = format!("--html={}", page.display());
+    let (code, text, errors) = result(&run_with_input(&["run", "--rules", &rules, &html], events));
+    assert_eq!((code, errors), (0, String::new()));
+    assert_eq!(
+        text,
+        "excluded: rule full at test-1, 2026-01-05T10:00:00Z, from 1, reason: <test> machine\n"
+    );
+    let page = fs::read_to_string(page).unwrap();
+    assert!(page.contains("<a href=\"#excluded\">1 excluded result</a>"));
+    assert!(page.contains("<td>full</td><td>test-1</td><td>&lt;test&gt; machine</td><td>1</td>"));
+
+    let (_, text, _) = result(&run_with_input(
+        &["run", "--rules", &rules, "--json"],
+        events,
+    ));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!([{
+        "rule": "full", "version": 3, "reason": "<test> machine", "entity": "test-1",
+        "at": "2026-01-05T10:00:00Z", "events": ["1"],
+    }]);
+    assert_eq!(found["excluded"], expected);
+    assert_eq!(found["created"], serde_json::json!([]));
+
+    let (_, text, _) = result(&run_with_input(&["check", "--rules", &rules], ""));
+    assert!(
+        text.ends_with("exceptions.yaml: 1 rule, 1 exception\n"),
+        "{text}"
     );
 }

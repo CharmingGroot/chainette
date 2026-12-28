@@ -7,8 +7,8 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::{
-    Errors, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder, Topology,
-    TopologyError,
+    Errors, Exception, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder,
+    Topology, TopologyError,
 };
 use format::{RuleItem, RulesFile, TopologyFile};
 
@@ -118,6 +118,7 @@ pub struct RuleFile {
     description: Option<String>,
     owner: Option<String>,
     rules: Vec<String>,
+    exceptions: usize,
 }
 
 impl RuleFile {
@@ -144,6 +145,11 @@ impl RuleFile {
     /// Returns the ids of the rules in the order of the file.
     pub fn rules(&self) -> &[String] {
         &self.rules
+    }
+
+    /// Returns the number of exceptions.
+    pub fn exceptions(&self) -> usize {
+        self.exceptions
     }
 }
 
@@ -212,6 +218,7 @@ fn read_rules(
     let mut rules = RuleSet::builder().functions(functions.clone());
     let mut files = Vec::new();
     let mut ignored = Vec::new();
+    let mut exceptions: Vec<(Exception, Position)> = Vec::new();
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
     for (index, file) in read_files.into_iter().enumerate() {
         for kind in file.context {
@@ -228,6 +235,19 @@ fn read_rules(
             }
             ignored.push((field, entry.value.has_number(), at));
             rules = entry.value.add_to(rules);
+        }
+        let of_file = file.exceptions.len();
+        for entry in file.exceptions {
+            let at = Position {
+                file: index,
+                line: entry.referenced.line(),
+            };
+            for key in entry.value.empty_keys() {
+                found.add(Some(at), FileProblem::EmptyException(key));
+            }
+            let exception = entry.value.into_exception();
+            exceptions.push((exception.clone(), at));
+            rules = rules.exception(exception);
         }
         let mut ids = Vec::new();
         let mut entries = Vec::new();
@@ -296,6 +316,7 @@ fn read_rules(
             description: file.meta.description,
             owner: file.meta.owner,
             rules: ids,
+            exceptions: of_file,
         });
     }
     if positions.is_empty() {
@@ -322,6 +343,17 @@ fn read_rules(
                     .filter(|(of, has_number, _)| of == field && *has_number);
                 for &(_, _, at) in numbers {
                     found.add(Some(at), problem.clone());
+                }
+            }
+            RuleProblem::NoReason
+            | RuleProblem::NoCondition(_)
+            | RuleProblem::EmptyPeriod(_)
+            | RuleProblem::UnknownRule(_) => {
+                for (exception, at) in &exceptions {
+                    let of_entry = exception.errors(|id| positions.contains_key(id));
+                    if of_entry.contains(error) {
+                        found.add(Some(*at), problem.clone());
+                    }
                 }
             }
             RuleProblem::Cycle(ids) => {
@@ -509,6 +541,8 @@ pub enum FileProblem {
     },
     /// An entry of `ignore` has neither `values` nor `above`.
     EmptyIgnore(Field),
+    /// An entry of `exceptions` contains this key with an empty list or without a limit.
+    EmptyException(&'static str),
     /// The files contain no rule.
     NoRules,
     /// Another file contains a rule with the same id.
@@ -559,6 +593,9 @@ impl fmt::Display for FileProblem {
                     f,
                     "`ignore` for the {field} has neither `values` nor `above`"
                 )
+            }
+            Self::EmptyException(key) => {
+                write!(f, "`{key}` of an exception contains no value")
             }
             Self::NoRules => f.write_str("no rule is defined"),
             Self::DuplicateRule { rule, path, line } => write!(

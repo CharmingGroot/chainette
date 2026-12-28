@@ -24,6 +24,11 @@ chainette is at version 0.x.
 - `chainette`: the relation `shared` in rule files and `Relation::shared` require at least one
   common group, tag or value. An entity in several groups has one result with the events of all
   groups, and an entity without a group has no other members for `count: 0` (#54)
+- `chainette`: `exceptions` in rule files and `RuleSetBuilder::exception` exclude results by
+  entity, value or period. `Report::excluded` and the key `excluded` of the JSON output list the
+  excluded results with the reason, and `explain` names the exception (#61)
+- `chainette-cli`: `run` and the HTML report list the excluded results, and `check` prints the
+  number of exceptions (#61)
 
 ### Changed
 
