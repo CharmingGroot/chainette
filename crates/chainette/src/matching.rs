@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use crate::budget::Budget;
-use crate::delay::{self, Delays};
+use crate::delay::Delays;
 use crate::select::Selection;
 use crate::{
     Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
@@ -759,7 +759,7 @@ impl<'a> Search<'a> {
         });
         let (first, last) = self.window(pattern, bound);
         let certain = if first <= last {
-            delay::later(last, self.delays.of(&self.rule.patterns[pattern]))
+            last + self.delays.of(&self.rule.patterns[pattern])
         } else {
             Timestamp::from_millis(i64::MIN)
         };

@@ -16,6 +16,11 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `Timestamp` can be created from `SystemTime`, and a `TimeSpan` can be
+  added to a `Timestamp` or subtracted from it
+
 ## 0.3.0 (2026-12-28)
 
 ### Added

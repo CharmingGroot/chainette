@@ -2,7 +2,7 @@ mod peers;
 
 use peers::{Others, OthersOf};
 
-use crate::delay::{self, Delays};
+use crate::delay::Delays;
 use crate::rules::{Peers, Range};
 use crate::{Event, Limit, Pattern, TimeSpan, Timestamp, Topology, Value};
 
@@ -93,7 +93,7 @@ impl<'a> Selection<'a> {
         event: &Event,
         number: f64,
     ) -> Comparison {
-        let end = delay::later(event.at(), self.delay);
+        let end = event.at() + self.delay;
         if end > self.as_of {
             return Comparison::Undecided(end);
         }

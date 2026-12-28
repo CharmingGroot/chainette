@@ -2,7 +2,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::ops::{Add, Sub};
 use std::str::FromStr;
+use std::time::{Duration, SystemTime};
 
 const DAY: i64 = 86_400_000;
 
@@ -17,6 +19,19 @@ const DAY: i64 = 86_400_000;
 /// let time: Timestamp = "2026-01-05T19:00:00+09:00".parse()?;
 /// assert_eq!(time.to_string(), "2026-01-05T10:00:00Z");
 /// # Ok::<(), chainette::TimestampError>(())
+/// ```
+///
+/// A [`TimeSpan`] can be added and subtracted. Results outside the range of `i64`
+/// saturate at the numeric bounds.
+///
+/// ```
+/// use std::time::SystemTime;
+///
+/// use chainette::{TimeSpan, Timestamp};
+///
+/// let now = Timestamp::from(SystemTime::now());
+/// let earlier = now - TimeSpan::from_mins(5);
+/// assert_eq!(now.since(earlier), TimeSpan::from_mins(5));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(i64);
@@ -36,6 +51,37 @@ impl Timestamp {
     /// `earlier` is the later time.
     pub const fn since(self, earlier: Self) -> TimeSpan {
         TimeSpan(self.0.saturating_sub(earlier.0))
+    }
+}
+
+impl Add<TimeSpan> for Timestamp {
+    type Output = Self;
+
+    fn add(self, span: TimeSpan) -> Self {
+        Self(self.0.saturating_add(span.0))
+    }
+}
+
+impl Sub<TimeSpan> for Timestamp {
+    type Output = Self;
+
+    fn sub(self, span: TimeSpan) -> Self {
+        Self(self.0.saturating_sub(span.0))
+    }
+}
+
+/// Digits after the milliseconds are ignored.
+impl From<SystemTime> for Timestamp {
+    fn from(time: SystemTime) -> Self {
+        let millis = |span: Duration| i64::try_from(span.as_millis()).unwrap_or(i64::MAX);
+        match time.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => Self(millis(after)),
+            Err(error) => {
+                let before = error.duration();
+                let is_exact = before.subsec_nanos() % 1_000_000 == 0;
+                Self((-millis(before)).saturating_sub(i64::from(!is_exact)))
+            }
+        }
     }
 }
 
@@ -418,6 +464,45 @@ mod tests {
             Timestamp::from_millis(i64::MIN).since(Timestamp::from_millis(1)),
             TimeSpan::from_millis(i64::MIN)
         );
+    }
+
+    #[test]
+    fn a_span_moves_a_time() {
+        let time = Timestamp::from_millis(60_000);
+        assert_eq!(
+            time + TimeSpan::from_secs(5),
+            Timestamp::from_millis(65_000)
+        );
+        assert_eq!(
+            time - TimeSpan::from_mins(2),
+            Timestamp::from_millis(-60_000)
+        );
+        assert_eq!(
+            time + TimeSpan::from_mins(-1),
+            time - TimeSpan::from_mins(1)
+        );
+        let [first, last] = [i64::MIN, i64::MAX].map(Timestamp::from_millis);
+        assert_eq!(first - TimeSpan::from_millis(1), first);
+        assert_eq!(last + TimeSpan::from_millis(1), last);
+    }
+
+    #[test]
+    fn a_system_time_is_rounded_down_to_milliseconds() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let micros = Duration::from_micros;
+        for (time, millis) in [
+            (epoch, 0),
+            (epoch + micros(1_999), 1),
+            (epoch - micros(500), -1),
+            (epoch - micros(1_000), -1),
+            (epoch - micros(1_001), -2),
+            (
+                epoch + Duration::from_secs(1_767_607_200),
+                1_767_607_200_000,
+            ),
+        ] {
+            assert_eq!(Timestamp::from(time).as_millis(), millis);
+        }
     }
 
     #[test]

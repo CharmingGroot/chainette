@@ -57,7 +57,7 @@ impl Delays {
     pub(crate) fn decided_at(&self, pattern: &Pattern, event: &Event) -> Timestamp {
         let known = self.decided.get(event.id()).copied().unwrap_or(event.at());
         if pattern.limits.iter().any(|limit| limit.peers.is_some()) {
-            known.max(later(event.at(), self.of(pattern)))
+            known.max(event.at() + self.of(pattern))
         } else {
             known
         }
@@ -88,10 +88,6 @@ fn latest_after<'a>(rule: &'a Rule, start: &'a str) -> BTreeMap<&'a str, TimeSpa
         }
     }
     latest
-}
-
-pub(crate) fn later(at: Timestamp, by: TimeSpan) -> Timestamp {
-    Timestamp::from_millis(at.as_millis().saturating_add(by.as_millis()))
 }
 
 fn sum(one: TimeSpan, other: TimeSpan) -> TimeSpan {
