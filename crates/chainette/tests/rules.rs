@@ -636,3 +636,34 @@ fn an_empty_name_is_reported_with_its_key() {
     let text = empty("kind", Some("a")).to_string();
     assert_eq!(text, "a name in `kind` of event `a` is empty");
 }
+
+#[test]
+fn a_shared_value_requires_two_entries() {
+    let shared = |of: &[&str]| Relation::shared(Field::Tag, of.iter().copied());
+    let many = |name: &str| Pattern::many(name, Count::at_least(1)).kind("k");
+    let three = pair(a(), many("b"))
+        .event(Pattern::none("c").kind("k"))
+        .time(TimeLimit::new("a", "c", TEN_MINUTES));
+    assert_eq!(problems(three.clone().relate(shared(&["c", "a"]))), []);
+    assert_eq!(
+        problems(three.relate(shared(&["a", "b", "c"]))),
+        [RuleProblem::SharedCounts(Field::Tag)]
+    );
+    let two = |relation: Relation| problems(pair(a(), b()).relate(relation));
+    assert_eq!(two(shared(&[])), [RuleProblem::EmptyRelation]);
+    assert_eq!(
+        two(shared(&["a"])),
+        [RuleProblem::SharedAlone("a".to_owned())]
+    );
+    assert_eq!(
+        two(Relation::shared(Field::value(" "), ["a", "b"])),
+        [empty("shared", None)]
+    );
+    let rules = pair(a(), b()).relate(Relation::shared(Field::group("site"), ["a", "b"]));
+    let rules = RuleSet::builder().rule(rules).build().unwrap();
+    let errors = rules.check_topology(&Topology::default()).unwrap_err();
+    assert_eq!(
+        *errors.as_slice()[0].problem(),
+        RuleProblem::UnknownGroupKind("site".to_owned())
+    );
+}

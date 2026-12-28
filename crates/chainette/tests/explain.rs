@@ -590,3 +590,68 @@ rules:
     );
     assert_eq!(explain(11, "b"), None);
 }
+
+#[test]
+fn an_explanation_lists_the_groups_that_are_not_shared() {
+    let topology = "groups: { line: { l1: [x], l2: [x, y], l3: [z] } }";
+    let rules = "
+rules:
+  - id: neighbors
+    events: [{ as: a, kind: jam }, { as: b, kind: slow }]
+    relate: [{ shared: { group: line }, of: [a, b] }]
+    time: [{ from: a, to: b, max: 5m }]
+    emit: { kind: neighbors, entity: a }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::from_yaml(topology).unwrap()).unwrap();
+    let events = ["j 0 jam x", "s 1 slow y", "t 2 slow z", "u 3 slow w"].map(event);
+    let as_of = Timestamp::from_millis(600_000);
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    let explain = |other: &str| explainer.explain("neighbors", &["j", other]).unwrap();
+    assert!(explain("s").is_match());
+    for (other, found) in [
+        ("t", "j: `l1`, `l2`, t: `l3`"),
+        ("u", "j: `l1`, `l2`, u: none"),
+    ] {
+        let explanation = explain(other);
+        let failed = explanation.failed().unwrap();
+        assert_eq!(
+            failed.requirement(),
+            "`a`, `b` have at least one value in common (group `line`)"
+        );
+        assert_eq!(failed.found(), Some(found));
+    }
+}
+
+#[test]
+fn a_shared_group_of_an_absent_event_is_part_of_the_absence() {
+    let topology = "groups: { line: { l1: [x, y], l2: [z] } }";
+    let rules = "
+rules:
+  - id: alone
+    events: [{ as: a, kind: jam }, { as: b, kind: slow, count: 0 }]
+    relate: [{ shared: { group: line }, of: [a, b] }]
+    time: [{ from: a, to: b, max: 5m }]
+    emit: { kind: alone, entity: a }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::from_yaml(topology).unwrap()).unwrap();
+    let events = ["j 0 jam x", "k 0 jam z", "s 1 slow y"].map(event);
+    let as_of = Timestamp::from_millis(600_000);
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    let explanation = explainer.explain("alone", &["j"]).unwrap();
+    let requirements: Vec<&str> = explanation
+        .conditions()
+        .iter()
+        .map(|condition| condition.requirement())
+        .collect();
+    assert_eq!(
+        requirements,
+        [
+            "`a` selects events with kind `jam`",
+            "no event matches `b` with its relations and time limits"
+        ]
+    );
+    assert_eq!(explanation.failed().unwrap().found(), Some("s"));
+    assert!(explainer.explain("alone", &["k"]).unwrap().is_match());
+}

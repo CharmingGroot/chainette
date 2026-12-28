@@ -545,8 +545,8 @@ impl fmt::Display for FileProblem {
             }
             Self::RelationForm(rule) => write!(
                 f,
-                "rule `{rule}`: a relation has `same`, `different` or `function` with `of`, or \
-                 `linked` or `cut_off` with `from` and `to`"
+                "rule `{rule}`: a relation has `same`, `different`, `shared` or `function` with \
+                 `of`, or `linked` or `cut_off` with `from` and `to`"
             ),
             Self::SpanWithoutCount { rule, event } => {
                 write!(

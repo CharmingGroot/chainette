@@ -2645,7 +2645,7 @@ fn relations_with_several_values_agree_with_functions() {
 undirected: [on]
 links: [[x0, on, x1], [x1, on, x2], [x3, on, x4], [x0, net, x1], [x1, net, x2], [x0, net, x3], [x3, net, x2]]
 origins: [x0]
-groups: { site: { g: [x0, x1, x2], h: [x1, x2, x3], i: [x4, x0] } }
+groups: { site: { g: [x0, x1, x2], h: [x1, x2, x3], i: [x0] } }
 ";
     let topology = Topology::from_yaml(text).unwrap();
     let (groups, links, paths) = (topology.clone(), topology.clone(), topology);
@@ -2719,6 +2719,16 @@ rules:
                 "{ same: { group: site }, of: [b, a] }",
             ),
             (
+                "shared tag",
+                "{ shared: tag, of: [a, b] }",
+                "{ shared: tag, of: [b, a] }",
+            ),
+            (
+                "shared group",
+                "{ shared: { group: site }, of: [a, b] }",
+                "{ shared: { group: site }, of: [b, a] }",
+            ),
+            (
                 "linked",
                 "{ linked: on, from: a, to: b, hops: 2 }",
                 "{ linked: on, from: b, to: a, hops: 2 }",
@@ -2736,7 +2746,8 @@ rules:
                     "group" => ", { same: { group: site }, of: [a] }",
                     _ => "",
                 };
-                format!("{{ function: {name}, of: [{of}] }}{field}")
+                let function = name.trim_start_matches("shared ");
+                format!("{{ function: {function}, of: [{of}] }}{field}")
             };
             let expected = rules(&function("a, b"), &function("b, a"));
             let expected = run_with(functions.clone(), text, &expected, &lines, 25);
@@ -2763,7 +2774,7 @@ rules:
         }
     }
     assert!(
-        created.len() == 12 && created.values().all(|&created| created > 30),
+        created.len() == 18 && created.values().all(|&created| created > 30),
         "{created:?}"
     );
 }
@@ -3134,4 +3145,74 @@ rules:
     let report = run_in("{}", rules, &["a 0 a x", "b 5 b x"], 2);
     assert_eq!(found(&report), ["x@5: a b"]);
     assert!(report.pending().is_empty());
+}
+
+#[test]
+fn a_shared_group_relates_all_members_of_the_groups() {
+    let topology = "groups: { line: { l1: [press-1, press-2], l2: [press-1, press-3] } }";
+    let rules = |count: &str| {
+        format!(
+            "
+rules:
+  - id: neighbors
+    events: [{{ as: jam, kind: jam }}, {{ as: slow, kind: slow, count: {count} }}]
+    relate:
+      - {{ shared: {{ group: line }}, of: [jam, slow] }}
+      - {{ different: entity, of: [jam, slow] }}
+    time: [{{ from: jam, to: slow, max: 5m }}]
+    emit: {{ kind: neighbors, entity: jam }}
+"
+        )
+    };
+    let events = [
+        "j1 0 jam press-1",
+        "s2 1 slow press-2",
+        "s3 2 slow press-3",
+        "j9 120 jam press-9",
+        "s9 121 slow press-9",
+        "s8 121 slow press-8",
+    ];
+    let run = |count: &str| found(&run_in(topology, &rules(count), &events, 200));
+    assert_eq!(run("{ gte: 1 }"), ["press-1@1: j1 s2 s3"]);
+    assert_eq!(run("{ gte: 2 }"), ["press-1@2: j1 s2 s3"]);
+    assert_eq!(run("0"), ["press-9@125: j9"]);
+}
+
+#[test]
+fn three_entries_share_a_value_in_pairs() {
+    let rules = |relation: &str| {
+        format!(
+            "
+rules:
+  - id: three
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b }}, {{ as: c, kind: c }}]
+    relate: [{{ {relation}: tag, of: [a, b, c] }}]
+    time: [{{ from: a, to: b, max: 5m }}, {{ from: a, to: c, max: 5m }}]
+    emit: {{ kind: three, entity: a }}
+"
+        )
+    };
+    let events = [
+        "a 0 a x #p #q",
+        "b 1 b x #q #r",
+        "c 2 c x #r #p",
+        "d 3 c x #r",
+    ];
+    assert_eq!(run(&rules("shared"), &events), ["x@2: a b c"]);
+    assert!(run(&rules("same"), &events).is_empty());
+}
+
+#[test]
+fn ignored_values_are_not_shared() {
+    let rules = "
+ignore: [{ same: tag, values: [p] }]
+rules:
+  - id: pair
+    events: [{ as: a, kind: a }, { as: b, kind: b }]
+    relate: [{ shared: tag, of: [a, b] }]
+    time: [{ from: a, to: b, max: 5m }]
+    emit: { kind: pair, entity: a }
+";
+    let events = ["a 0 a x #p #q", "b 1 b x #p", "c 2 b x #p #q"];
+    assert_eq!(run(rules, &events), ["x@2: a c"]);
 }

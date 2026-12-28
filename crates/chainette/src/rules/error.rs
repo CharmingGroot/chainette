@@ -94,6 +94,11 @@ pub enum RuleProblem {
     /// [`Relation::Different`](crate::Relation::Different) refers to more than one
     /// pattern with a count or an absent event.
     DifferentCounts(Field),
+    /// [`Relation::Shared`](crate::Relation::Shared) refers to only one pattern.
+    SharedAlone(String),
+    /// [`Relation::Shared`](crate::Relation::Shared) refers to more than one pattern with
+    /// a count or an absent event.
+    SharedCounts(Field),
     /// The maximum number of links in a relation is zero.
     ZeroHops(String),
     /// A pattern is not connected to the other patterns by time limits.
@@ -174,8 +179,8 @@ pub enum RuleProblem {
     NoPaths(String),
     /// The topology does not contain a group of this kind.
     UnknownGroupKind(String),
-    /// Values are excluded for a field that no [`Relation::Same`](crate::Relation::Same)
-    /// uses.
+    /// Values are excluded for a field that neither [`Relation::Same`](crate::Relation::Same)
+    /// nor [`Relation::Shared`](crate::Relation::Shared) uses.
     UnusedIgnore(Field),
     /// A number is excluded for a field that contains only texts.
     IgnoredNumber(Field),
@@ -219,6 +224,13 @@ impl fmt::Display for RuleProblem {
             Self::DifferentCounts(field) => write!(
                 f,
                 "`different` for the {field} refers to more than one event with `count` or `sum`"
+            ),
+            Self::SharedAlone(name) => {
+                write!(f, "`shared` requires another event in addition to `{name}`")
+            }
+            Self::SharedCounts(field) => write!(
+                f,
+                "`shared` for the {field} refers to more than one event with `count` or `sum`"
             ),
             Self::ZeroHops(kind) => write!(f, "the maximum number of `{kind}` links is zero"),
             Self::NoTimeLimit(name) => {
@@ -294,7 +306,7 @@ impl fmt::Display for RuleProblem {
             Self::UnusedIgnore(field) => {
                 write!(
                     f,
-                    "`ignore` refers to the {field}, which no `same` relation uses"
+                    "`ignore` refers to the {field}, which no `same` or `shared` relation uses"
                 )
             }
             Self::IgnoredNumber(field) => write!(

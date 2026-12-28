@@ -313,6 +313,15 @@ pub enum Relation {
         /// of the other patterns. At most one pattern can have a count or be absent.
         of: Vec<String>,
     },
+    /// Each event has at least one value of a field in common with each event of the
+    /// other patterns.
+    Shared {
+        /// The field to compare.
+        field: Field,
+        /// The pattern names. The events of each pattern are compared with the events
+        /// of the other patterns. At most one pattern can have a count or be absent.
+        of: Vec<String>,
+    },
     /// The entity of one event is reachable from the entity of another event.
     Linked {
         /// The kind of the links.
@@ -357,6 +366,49 @@ impl Relation {
     /// pattern has no value in common with an event of another pattern.
     pub fn different<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
         Self::Different {
+            field,
+            of: of.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Requires at least one common value of `field` for each two patterns in `of`. In
+    /// contrast to [`Relation::same`], the events of a count can have different values in
+    /// common with the other event. An event without a value has no value in common with
+    /// other events.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Count, Event, Field, Outcome, Pattern, Relation, Rule, RuleSet, TimeLimit,
+    ///     TimeSpan, Timestamp, Topology,
+    /// };
+    ///
+    /// let topology = Topology::builder()
+    ///     .member("line", "line-1", "press-1")
+    ///     .member("line", "line-1", "press-2")
+    ///     .member("line", "line-2", "press-1")
+    ///     .member("line", "line-2", "press-3")
+    ///     .build()?;
+    /// let rule = Rule::new("neighbors", Outcome::emit("neighbors_slow", "jam"))
+    ///     .event(Pattern::one("jam").kind("jam"))
+    ///     .event(Pattern::many("slow", Count::at_least(2)).kind("slow"))
+    ///     .relate(Relation::shared(Field::group("line"), ["jam", "slow"]))
+    ///     .time(TimeLimit::new("jam", "slow", TimeSpan::from_mins(5)));
+    /// let rules = RuleSet::builder().rule(rule).build()?;
+    ///
+    /// let event = |id: &str, kind: &str, entity: &str, minute: i64| {
+    ///     Event::new(id, kind, entity, Timestamp::from_millis(minute * 60_000))
+    /// };
+    /// let events = [
+    ///     event("e1", "jam", "press-1", 0),
+    ///     event("e2", "slow", "press-2", 1),
+    ///     event("e3", "slow", "press-3", 2),
+    /// ];
+    /// let report = Correlator::new(rules, topology)?.run(events, Timestamp::from_millis(600_000))?;
+    /// assert_eq!(report.created()[0].events()["slow"], ["e2", "e3"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn shared<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
+        Self::Shared {
             field,
             of: of.into_iter().map(Into::into).collect(),
         }
@@ -703,14 +755,14 @@ impl RuleSetBuilder {
         self
     }
 
-    /// Excludes a value from [`Relation::Same`]. Use this setting for values that
+    /// Excludes a value from [`Relation::Same`] and [`Relation::Shared`]. Use this setting for values that
     /// unrelated events have in common, such as a guest account.
     pub fn ignore(mut self, field: Field, value: impl Into<Value>) -> Self {
         self.ignored.entry(field).or_default().insert(value.into());
         self
     }
 
-    /// Excludes each value from [`Relation::Same`] that occurs in more than
+    /// Excludes each value from [`Relation::Same`] and [`Relation::Shared`] that occurs in more than
     /// `events` input events. With several limits for a field, the lowest limit
     /// applies.
     pub fn ignore_above(mut self, field: Field, events: u32) -> Self {

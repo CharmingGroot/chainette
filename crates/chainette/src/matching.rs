@@ -11,7 +11,7 @@ use crate::{
     Timestamp, Topology, Value,
 };
 
-/// Values excluded from [`Relation::Same`], by field.
+/// Values excluded from [`Relation::Same`] and [`Relation::Shared`], by field.
 pub(crate) type Ignored = BTreeMap<Field, BTreeSet<Value>>;
 
 /// The settings for the evaluation of a rule.
@@ -327,18 +327,20 @@ fn related_entities<'a>(
     let reached = |entity: &str| match relation {
         Relation::Linked { kind, hops, .. } => topology.linked(entity, kind, *hops),
         Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
-        Relation::Same { .. } | Relation::Different { .. } | Relation::Function { .. } => {
-            Vec::new()
-        }
+        Relation::Same { .. }
+        | Relation::Different { .. }
+        | Relation::Shared { .. }
+        | Relation::Function { .. } => Vec::new(),
     };
     let mut related: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     if is_from {
         let entities = match relation {
             Relation::Linked { kind, hops, .. } => topology.linked_to(others, kind, *hops),
             Relation::CutOff { kind, .. } => topology.on_paths_to(others, kind),
-            Relation::Same { .. } | Relation::Different { .. } | Relation::Function { .. } => {
-                BTreeSet::new()
-            }
+            Relation::Same { .. }
+            | Relation::Different { .. }
+            | Relation::Shared { .. }
+            | Relation::Function { .. } => BTreeSet::new(),
         };
         for entity in entities {
             related.insert(entity, reached(entity).into_iter().collect());
@@ -445,7 +447,8 @@ struct Search<'a> {
     /// The candidates of each pattern, sorted by time.
     candidates: Vec<Vec<Candidate>>,
     /// The positions of the candidates for each pattern and relation. The value is the
-    /// shared value of [`Relation::Same`] or the entity of a link relation.
+    /// value of [`Relation::Same`] or [`Relation::Shared`], or the entity of a link
+    /// relation.
     positions: Vec<Vec<Positions>>,
     /// The reachable entities for each link relation and entity. Entities without a
     /// candidate are excluded.
@@ -501,7 +504,9 @@ impl<'a> Search<'a> {
                     .zip(&mut shared)
                     .map(|(relation, numbers)| {
                         let (field, ignored) = match relation {
-                            Relation::Same { field, of } if of.contains(&pattern.name) => {
+                            Relation::Same { field, of } | Relation::Shared { field, of }
+                                if of.contains(&pattern.name) =>
+                            {
                                 (field, ignored.get(field))
                             }
                             Relation::Different { field, of } if of.contains(&pattern.name) => {
@@ -515,7 +520,8 @@ impl<'a> Search<'a> {
                             .map(|value| numbers.of(value))
                             .collect();
                         found.sort_unstable();
-                        (!found.is_empty()).then_some(found)
+                        let is_optional = matches!(relation, Relation::Shared { .. });
+                        (is_optional || !found.is_empty()).then_some(found)
                     })
                     .collect();
                 let record = records.of(record(event));
@@ -606,6 +612,7 @@ impl<'a> Search<'a> {
                     Relation::CutOff { kind, .. } => topology.cut_off_by(entity, kind),
                     Relation::Same { .. }
                     | Relation::Different { .. }
+                    | Relation::Shared { .. }
                     | Relation::Function { .. } => Vec::new(),
                 };
                 let reached = reached
@@ -622,13 +629,13 @@ impl<'a> Search<'a> {
         relations
             .map(|(number, relation)| {
                 let mut positions = Positions::new();
-                let is_same = self.compares(number, pattern);
-                if !is_same && self.other_end(relation, pattern).is_none() {
+                let has_values = self.compares(number, pattern) || self.shares(number, pattern);
+                if !has_values && self.other_end(relation, pattern).is_none() {
                     return positions;
                 }
                 for (position, candidate) in self.candidates[pattern].iter().enumerate() {
                     let entity = [candidate.entity];
-                    let values = if is_same {
+                    let values = if has_values {
                         candidate.shared[number].as_slice()
                     } else {
                         entity.as_slice()
@@ -722,6 +729,7 @@ impl<'a> Search<'a> {
                 && self.is_linked(pattern, candidate, bound)
                 && self.agrees(pattern, candidate, bound)
                 && self.differs(pattern, candidate, bound)
+                && self.has_common(pattern, candidate, bound)
                 && self.is_accepted(pattern, candidate, bound)
             {
                 bound[pattern] = Some(candidate);
@@ -851,6 +859,7 @@ impl<'a> Search<'a> {
             && self.is_linked(pattern, candidate, bound)
             && self.agrees(pattern, candidate, bound)
             && self.differs(pattern, candidate, bound)
+            && self.has_common(pattern, candidate, bound)
             && chosen.iter().enumerate().all(|(relation, value)| {
                 value.is_none_or(|value| {
                     !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
@@ -887,6 +896,35 @@ impl<'a> Search<'a> {
     fn compares(&self, relation: usize, pattern: usize) -> bool {
         matches!(&self.rule.relations[relation], Relation::Same { of, .. }
             if of.contains(&self.rule.patterns[pattern].name))
+    }
+
+    fn shares(&self, relation: usize, pattern: usize) -> bool {
+        matches!(&self.rule.relations[relation], Relation::Shared { of, .. }
+            if of.contains(&self.rule.patterns[pattern].name))
+    }
+
+    /// Returns the values of each assigned event that [`Relation::Shared`] compares with
+    /// the pattern.
+    fn to_share<'s>(
+        &'s self,
+        relation: usize,
+        pattern: usize,
+        bound: &Bound<'s>,
+    ) -> impl Iterator<Item = &'s Vec<usize>> {
+        let others = bound.iter().enumerate().filter(move |(other, _)| {
+            *other != pattern && self.shares(relation, pattern) && self.shares(relation, *other)
+        });
+        others.filter_map(move |(_, other)| other.map(|other| &other.shared[relation]))
+    }
+
+    /// Returns `true` if the event has a value in common with each assigned event for
+    /// which a relation requires a common value.
+    fn has_common(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
+        (0..self.rule.relations.len()).all(|relation| {
+            let values = &candidate.shared[relation];
+            self.to_share(relation, pattern, bound)
+                .all(|others| others.iter().any(|value| values.contains(value)))
+        })
     }
 
     /// Returns the common values of the assigned events, or `None` if the
@@ -1050,6 +1088,11 @@ impl<'a> Search<'a> {
                     _ => self.agreed(number, bound)?,
                 };
                 return Some((Values::Shared(values), positions));
+            }
+            if self.shares(number, pattern) {
+                let others = self.to_share(number, pattern, bound);
+                let values = others.min_by_key(|values| values.len())?;
+                return Some((Values::Shared(values.clone()), positions));
             }
             let (other, is_to) = self.other_end(relation, pattern)?;
             let entities = if is_to { &self.reached } else { &self.reaching };

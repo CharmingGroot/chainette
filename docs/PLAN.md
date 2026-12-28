@@ -9,7 +9,7 @@ user. The library contains no names from a specific domain.
 | Component | Purpose | Keys |
 |---|---|---|
 | Events | selection of events | `kind`, `kinds`, `tag`, `tags` |
-| Relation | relation between events | `same` and `different` (entity, group kind or value), `linked`, `cut_off` |
+| Relation | relation between events | `same`, `different` and `shared` (entity, group kind or value), `linked`, `cut_off` |
 | Time | order and time limits | `from`, `to`, `min`, `max` |
 | Comparison | number of events, numeric limits and comparison with a group | `count`, `sum`, `value`, `peers`, `span` |
 | Result | created event or causal link | `emit` or `cause` |
