@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.4.0 (2026-12-28)
+
 ### Added
 
 - `chainette`: `Timestamp` can be created from `SystemTime`, and a `TimeSpan` can be
@@ -57,6 +59,7 @@ chainette is at version 0.x.
 
 - `chainette-cli`: control characters in ids and other texts are printed in an escaped form.
   A line break in an id could add lines to the result (#50)
+- `chainette-cli`: the package contains the license file (#51)
 
 ## 0.3.0 (2026-12-28)
 

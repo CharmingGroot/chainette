@@ -133,8 +133,8 @@ A module depends only on modules in the rows above.
 ## Steps
 
 Version 0.1 contains steps 1 to 5 and `sum`. Version 0.2 completes step 6, and
-version 0.3 contains the features of step 7. The remaining steps follow in later minor
-releases.
+version 0.3 contains the features of step 7. Version 0.4 improves the use as a library and
+the handling of errors. The remaining steps follow in later minor releases.
 
 1. Events, topology, rules and validation
 2. Rule and topology files, `docs/RULES.md`, test with a complete set of network
