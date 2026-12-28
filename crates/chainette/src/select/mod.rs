@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+mod peers;
+
+use peers::{Others, OthersOf};
 
 use crate::rules::{Peers, Range};
 use crate::{Event, Limit, Pattern, TimeSpan, Timestamp, Topology, Value};
@@ -7,18 +9,12 @@ use crate::{Event, Limit, Pattern, TimeSpan, Timestamp, Topology, Value};
 /// product of two decimal numbers such as 3 and 0.1 has a rounding error.
 const TOLERANCE: f64 = 4.0 * f64::EPSILON;
 
-/// The numbers of one entity with their times, in the order of the events.
-type Series = Vec<(Timestamp, f64)>;
-
-/// The numbers of the members, by the kind of the events and the group.
-type Members<'a> = BTreeMap<(&'a str, &'a str), BTreeMap<&'a str, Series>>;
-
-/// The conditions of a pattern for a single event, without its relations.
+/// The conditions of a pattern for the events that it is created with, without the
+/// relations of the pattern.
 pub(crate) struct Selection<'a> {
     pattern: &'a Pattern,
-    topology: &'a Topology,
     as_of: Timestamp,
-    peers: Vec<(&'a Limit, &'a Peers, Members<'a>)>,
+    peers: Vec<(&'a Limit, &'a Peers, OthersOf<'a>)>,
 }
 
 /// The result of the comparison with the other members of a group.
@@ -38,40 +34,22 @@ pub(crate) enum Comparison {
 impl<'a> Selection<'a> {
     pub(crate) fn new(
         pattern: &'a Pattern,
-        events: impl IntoIterator<Item = &'a Event>,
+        events: impl IntoIterator<Item = &'a Event, IntoIter: Clone>,
         topology: &'a Topology,
         as_of: Timestamp,
     ) -> Self {
+        let events = events.into_iter();
         let compared = pattern.limits.iter().filter_map(|limit| {
             let peers = limit.peers.as_ref()?;
-            Some((limit, peers, Members::new()))
+            let events = events
+                .clone()
+                .filter(|event| has_kind_and_tag(pattern, event));
+            Some((limit, peers, peers::others(events, limit, peers, topology)))
         });
-        let mut peers: Vec<_> = compared.collect();
-        if !peers.is_empty() {
-            let events = events.into_iter();
-            for event in events.filter(|event| has_kind_and_tag(pattern, event)) {
-                for (limit, peers, members) in &mut peers {
-                    let Some(number) = number(limit, event) else {
-                        continue;
-                    };
-                    for group in topology.groups_of(event.entity(), &peers.group) {
-                        let of_group = members.entry((event.kind(), group)).or_default();
-                        let series = of_group.entry(event.entity()).or_default();
-                        series.push((event.at(), number));
-                    }
-                }
-            }
-            for (_, _, members) in &mut peers {
-                for series in members.values_mut().flat_map(BTreeMap::values_mut) {
-                    series.sort_by_key(|&(at, _)| at);
-                }
-            }
-        }
         Self {
             pattern,
-            topology,
             as_of,
-            peers,
+            peers: compared.collect(),
         }
     }
 
@@ -96,16 +74,17 @@ impl<'a> Selection<'a> {
         &self,
         event: &Event,
     ) -> impl Iterator<Item = (&'a Limit, Comparison)> {
-        self.peers.iter().filter_map(|(limit, peers, members)| {
+        self.peers.iter().filter_map(|(limit, peers, others)| {
             let number = number(limit, event)?;
-            Some((*limit, self.compare(peers, members, event, number)))
+            let others = others.get(&(event.kind(), event.entity(), event.at()));
+            Some((*limit, self.compare(peers, others, event, number)))
         })
     }
 
     fn compare(
         &self,
         peers: &Peers,
-        members: &Members<'_>,
+        others: Option<&Others>,
         event: &Event,
         number: f64,
     ) -> Comparison {
@@ -113,20 +92,11 @@ impl<'a> Selection<'a> {
         if end > self.as_of {
             return Comparison::Undecided(end);
         }
-        let mut of_members: BTreeMap<&str, f64> = BTreeMap::new();
-        for group in self.topology.groups_of(event.entity(), &peers.group) {
-            let of_group = members.get(&(event.kind(), group)).into_iter().flatten();
-            for (&entity, series) in of_group.filter(|(entity, _)| **entity != event.entity()) {
-                if let Some(number) = closest(series, event.at(), peers.within) {
-                    of_members.insert(entity, number);
-                }
-            }
-        }
-        let count = of_members.len();
-        if u32::try_from(count).is_ok_and(|count| count < peers.at_least) {
-            return Comparison::TooFew(count);
-        }
-        let median = median(of_members.into_values().collect());
+        let members = others.map_or(0, |others| others.members);
+        let is_too_few = u32::try_from(members).is_ok_and(|members| members < peers.at_least);
+        let Some(&Others { median, .. }) = others.filter(|_| !is_too_few) else {
+            return Comparison::TooFew(members);
+        };
         let is_met = if median > 0.0 {
             is_within(peers.ratio, number, median, TOLERANCE)
         } else {
@@ -134,7 +104,7 @@ impl<'a> Selection<'a> {
         };
         Comparison::Median {
             median,
-            members: count,
+            members,
             is_met,
         }
     }
@@ -180,31 +150,4 @@ fn is_within(range: Range, number: f64, unit: f64, tolerance: f64) -> bool {
     };
     passes(range.above, |number, limit| number > limit)
         && passes(range.below, |number, limit| number < limit)
-}
-
-/// Returns the number closest in time to `at`. If two are equally close, the
-/// earlier one is returned.
-fn closest(series: &Series, at: Timestamp, within: TimeSpan) -> Option<f64> {
-    let next = series.partition_point(|&(other, _)| other < at);
-    let before = next.checked_sub(1).and_then(|last| {
-        let (time, _) = series[last];
-        series.get(series.partition_point(|&(other, _)| other < time))
-    });
-    [before, series.get(next)]
-        .into_iter()
-        .flatten()
-        .map(|&(other, number)| (other.as_millis().abs_diff(at.as_millis()), number))
-        .filter(|&(distance, _)| i64::try_from(distance).is_ok_and(|d| d <= within.as_millis()))
-        .min_by_key(|&(distance, _)| distance)
-        .map(|(_, number)| number)
-}
-
-fn median(mut numbers: Vec<f64>) -> f64 {
-    numbers.sort_by(f64::total_cmp);
-    let middle = numbers.len() / 2;
-    if numbers.len() % 2 == 1 {
-        numbers[middle]
-    } else {
-        f64::midpoint(numbers[middle - 1], numbers[middle])
-    }
 }

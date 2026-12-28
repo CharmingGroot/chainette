@@ -33,6 +33,8 @@ chainette is at version 0.x.
   contains the key `skipped` (#11).
 - `chainette`: the selection of causes requires less time if many events explain each
   other or if there are many incidents (#11). The results do not change.
+- `chainette`: the comparison with the median of a group (`peers`) requires less time for
+  large groups (#11). The results do not change.
 
 ### Fixed
 
