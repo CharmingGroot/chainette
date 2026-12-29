@@ -3,9 +3,10 @@ use std::fmt::Display;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
-    Cause, Condition, ConditionState, ConditionValue, Event, EventError, Excluded, Explanation,
-    Finding, IgnoredValue, Impact, Incident, Link, Pending, Provisional, Report, SkipReason,
-    Skipped, Value, Warning, WarningKind,
+    Cause, Changed, ChangedPart, Condition, ConditionState, ConditionValue, Diff, Differences,
+    Event, EventError, Excluded, Explanation, Finding, IgnoredValue, Impact, Incident, Link,
+    Pending, Provisional, RemovalReason, Removed, Report, SkipReason, Skipped, Value, Warning,
+    WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -158,6 +159,48 @@ object!(Condition, |condition| {
         None => condition.requirement.clone(),
     },
 });
+
+object!(Diff, |diff| {
+    results: diff.results,
+    incidents: diff.incidents,
+});
+
+object!(Differences, |differences| {
+    added: differences.added,
+    changed: differences.changed,
+    unchanged: differences.unchanged,
+    removed: differences.removed,
+});
+
+object!(Changed, |changed| {
+    previous: changed.previous,
+    current: changed.current,
+    parts: changed.parts,
+});
+
+object!(Removed, |removed| {
+    id: removed.id,
+    type: match removed.reason {
+        RemovalReason::NotMatched => "not_matched",
+        RemovalReason::MissingEvents(_) => "missing_events",
+        RemovalReason::Excluded(_) => "excluded",
+        RemovalReason::Skipped => "skipped",
+    },
+    events: match &removed.reason {
+        RemovalReason::MissingEvents(events) => events.as_slice(),
+        _ => &[],
+    },
+    reason: match &removed.reason {
+        RemovalReason::Excluded(reason) => Some(reason),
+        _ => None,
+    },
+});
+
+impl Serialize for ChangedPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
 
 impl Serialize for ConditionValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

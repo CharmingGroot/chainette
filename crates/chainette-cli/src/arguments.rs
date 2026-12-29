@@ -8,6 +8,7 @@ Usage: chainette check --rules <path> [--topology <file>]
        chainette test --rules <path> [options] <events> <expected>
        chainette explain --rules <path> [options] <events> [id]...
        chainette explain --rules <path> [options] --result <id> <events>
+       chainette diff [--json] <previous> <current>
 
 Commands:
   check    Validate the rules and the topology
@@ -15,12 +16,15 @@ Commands:
   test     Compare the result with an expected result
   explain  Print the conditions of the rules for the events with the given ids,
            up to the first failed condition, or the conditions of one result
+  diff     Print the differences between the reports of two evaluations
 
 Files:
   events    One JSON object per line. `-` reads the standard input, which is the
             default for `run`
   expected  YAML or JSON with the keys of the output of `run --json`. Only the
             given keys are compared
+  previous, current
+            Outputs of `run --json`
 
 Options:
   --rules <path>      Rule file, or directory with rule files in YAML
@@ -33,7 +37,7 @@ Options:
                       is 1000000
   --skip-invalid      Exclude invalid lines and events from `run` and `explain`,
                       and print them to the standard error
-  --json              Print the result of `run` or `explain` as JSON
+  --json              Print the result of `run`, `explain` or `diff` as JSON
   --html <file>       Write the result of `run` to an HTML file
   --rule <id>         Explain only this rule. The default is every rule that
                       selects all given events
@@ -57,6 +61,7 @@ pub enum Command {
     Run,
     Test,
     Explain,
+    Diff,
 }
 
 #[derive(Debug)]
@@ -103,6 +108,7 @@ impl Arguments {
             "run" => Command::Run,
             "test" => Command::Test,
             "explain" => Command::Explain,
+            "diff" => Command::Diff,
             "help" | "--help" | "-h" => return Ok(read),
             "--version" | "-V" => {
                 read.command = Command::Version;
@@ -167,7 +173,9 @@ impl Arguments {
                 return Err(format!("`{name}` is given twice"));
             }
         }
-        read.rules = rules.ok_or("`--rules` is missing")?;
+        if read.command != Command::Diff {
+            read.rules = rules.ok_or("`--rules` is missing")?;
+        }
         read.check_files(&first)?;
         read.check_result()?;
         Ok(read)
@@ -178,6 +186,7 @@ impl Arguments {
             Command::Run => (0, 1, "at most one event file"),
             Command::Test => (2, 2, "an event file and a file with the expected result"),
             Command::Explain => (1, usize::MAX, "an event file"),
+            Command::Diff => (2, 2, "a previous and a current report"),
             _ => (0, 0, "no files other than the options"),
         };
         if !(least..=most).contains(&self.files.len()) {
@@ -218,10 +227,11 @@ impl Arguments {
 impl Command {
     fn accepts(self, option: &str) -> bool {
         match option {
-            "--rules" | "--topology" => true,
-            "--as-of" | "--max-comparisons" => self != Self::Check,
+            "--rules" | "--topology" => self != Self::Diff,
+            "--as-of" | "--max-comparisons" => !matches!(self, Self::Check | Self::Diff),
             "--html" => self == Self::Run,
-            "--json" | "--skip-invalid" => matches!(self, Self::Run | Self::Explain),
+            "--json" => matches!(self, Self::Run | Self::Explain | Self::Diff),
+            "--skip-invalid" => matches!(self, Self::Run | Self::Explain),
             "--rule" | "--silent" | "--result" => self == Self::Explain,
             _ => false,
         }

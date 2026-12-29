@@ -46,6 +46,12 @@ chainette is at version 0.x.
   can be read while the service is running (#71)
 - `chainette-cli`: a library with the parts that the command and the service have in common. It
   can change in any release (#71)
+- `chainette`: `Diff` contains the differences between the reports of two evaluations. A result
+  whose id has changed because of a late event is connected with its previous result, and each
+  removed result has a reason. With the feature `serde`, `ReportFile` reads the JSON output of a
+  report (#76)
+- `chainette-cli`: the command `diff` (#76)
+- `chainette-server`: the path `/v1/diff` (#76)
 
 ### Changed
 

@@ -12,7 +12,9 @@ use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
 use arguments::{Arguments, Command};
-use chainette::{Correlator, EventError, Explanation, Report, RuleFile, Timestamp};
+use chainette::{
+    Correlator, Diff, EventError, Explanation, Report, ReportFile, RuleFile, Timestamp,
+};
 use chainette_cli::evaluation::{self, Question};
 use chainette_cli::files;
 use input::Events;
@@ -43,6 +45,7 @@ fn main() -> ExitCode {
         Command::Run => run(&arguments),
         Command::Test => test(&arguments),
         Command::Explain => explain(&arguments),
+        Command::Diff => diff(&arguments),
     };
     match result {
         Ok((text, code)) => match io::stdout().lock().write_all(text.as_bytes()) {
@@ -160,6 +163,22 @@ fn explain(arguments: &Arguments) -> Result {
     for rule in explained.skipped {
         text.push_str(&format!("skipped: {rule}\n"));
     }
+    Ok((text, ExitCode::SUCCESS))
+}
+
+fn diff(arguments: &Arguments) -> Result {
+    let [previous, current] = arguments.files.as_slice() else {
+        return Err("`diff` requires a previous and a current report".to_owned());
+    };
+    let read = |path: &String| -> std::result::Result<ReportFile, String> {
+        serde_json::from_str(&files::text(path)?).map_err(|error| format!("{path}: {error}"))
+    };
+    let diff = Diff::new(&read(previous)?, &read(current)?).map_err(|error| error.to_string())?;
+    let text = if arguments.json {
+        json(&diff)?
+    } else {
+        output::diff_text(&diff)
+    };
     Ok((text, ExitCode::SUCCESS))
 }
 

@@ -844,7 +844,7 @@ that the cause explains, such as `device_down@switch-1#u3`.
   Events that are not part of the result do not change the id.
 - Further events of a `count` do not change the id. If an earlier event is added to a
   group, or if the first event is no longer part of the input, the group has a different
-  first event and a different id.
+  first event and a different id. [`chainette diff`](CLI.md#diff) connects both results.
 - If several results have the same id, `~2`, `~3` and so on are appended in the order of
   the results. This is possible if an event has several tags or groups in common with
   other events.

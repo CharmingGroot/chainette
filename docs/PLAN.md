@@ -136,14 +136,15 @@ A module depends only on modules in the rows above.
 | `ids` | ids of created events and causes without an event |
 | `correlate` | application of the rules and creation of the report |
 | `explain` | satisfied and failed conditions for given events or for a result |
-| `json` | serialization of the report and of explanations (feature `serde`) |
-| `compare` | differences between two reports |
+| `diff` | differences between two reports |
+| `json` | serialization of the report, of explanations and of differences (feature `serde`) |
 
 ## Steps
 
 Version 0.1 contains steps 1 to 5 and `sum`. Version 0.2 completes step 6, and
 version 0.3 contains the features of step 7. Version 0.4 improves the use as a library and
-the handling of errors. Version 0.5 adds the HTTP service. The remaining steps follow in later minor releases.
+the handling of errors. Version 0.5 adds the HTTP service and the
+differences between two reports. The remaining steps follow in later minor releases.
 
 1. Events, topology, rules and validation
 2. Rule and topology files, `docs/RULES.md`, test with a complete set of network

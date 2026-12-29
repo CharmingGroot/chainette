@@ -27,12 +27,13 @@ These words have a fixed meaning in the documentation, in messages and in names:
 |---|---|---|
 | absent | an event that must not occur, with `count: 0` | results that are no longer part of a report |
 | cause | an event or an entity that explains other events | reasons of errors |
-| comparison | the evaluation of two events by a rule, or of a value with a limit | the differences between two reports |
+| comparison | the evaluation of two events by a rule, or of a value with a limit | the differences between two reports, which are a diff |
 | decided | later events cannot change the result | |
 | entry | an item of `events` in a rule, which is `Pattern` in the library | rules, or links of the topology |
 | excluded | an exception applies to the result, or an event is invalid | rules |
 | group | the entities of a group in the topology | the events of a result |
 | match | the events that satisfy a rule | |
+| continue | a result refers to the same events as a result of the previous report | |
 | missing | an event has no value for a field, or an entity has no path | |
 | result | a created or provisional event, or a cause | the output as a whole, which is the report |
 | rule set | the rules that are applied together | |
@@ -48,38 +49,43 @@ the parameter of this name.
 |---|---|---|
 | `above` | rule file | number of events after which a value of `ignore` has no effect on a relation |
 | `absent` | explain | condition for an entry with `count: 0` |
+| `added` | diff | current results without a previous result |
 | `allowed` | rule file | value of `silent` |
 | `as` | rule file | name of an entry within its rule |
 | `as_of` | explain, option, parameter, report | time up to which the events are complete |
-| `at` | event file, report, rule file | time of an event. In `emit`, the entry that determines the time of the created event |
+| `at` | diff, event file, report, rule file | time of an event. In `emit`, the entry that determines the time of the created event |
 | `cause` | report, rule file | entry that explains the others. In a link, the id of the cause |
-| `causes` | report | possible causes of an incident |
+| `causes` | diff, report | possible causes of an incident |
 | `chainette-excluded-lines` | header | number of lines that `skip_invalid` excluded |
 | `chainette-rules-digest` | header | SHA-256 of the rule files and the topology file |
 | `chainette-skipped-rules` | header | number of skipped rules |
+| `changed` | diff | continued results with a difference |
 | `check` | command, path | validates rules |
 | `common` | explain | values that all events of a `same` relation have |
 | `conditions` | explain | conditions of a rule in the order of evaluation |
 | `context` | rule file | kinds of events that are not listed as unexplained |
 | `count` | explain, rule file | minimum number of events or of distinct values, or their actual number |
 | `created` | report | events that rules have created |
+| `current` | diff | report of the current evaluation, or the id of a result in it |
 | `cut_off` | explain, rule file | relation: a failure of an entity disconnects the other |
-| `decided_at` | report | time at which all conditions of a result were satisfied |
+| `decided` | diff | whether a result is decided or provisional |
+| `decided_at` | diff, report | time at which all conditions of a result were satisfied |
 | `dependent` | report, topology file | entities that depend on another. In the topology, the side of a link that depends on the other |
 | `description` | rule file | description of a rule file |
+| `diff` | command, path | determines the differences between two reports |
 | `different` | explain, rule file | relation: the events have different values of a field |
 | `distinct` | explain, rule file | field whose distinct values are counted |
 | `effect` | report | event that a cause explains |
 | `emit` | rule file | event that the rule creates |
 | `entities` | rule file | entities of an exception |
-| `entity` | event file, explain, report, rule file | object to which an event refers |
+| `entity` | diff, event file, explain, report, rule file | object to which an event refers |
 | `entries` | explain | names of the entries to which a condition applies |
 | `entry` | report | name of the entry to which a warning applies |
 | `error` | report | text of the error of an event |
 | `event` | parameter, report | created event. As a parameter, the id of an event to explain |
-| `events` | explain, report, rule file | events of a rule, a condition or a result. In a warning, the number of events |
+| `events` | diff, explain, report, rule file | events of a rule, a condition or a result. In a warning, the number of events |
 | `exceptions` | explain, rule file | results that are excluded by entity, value or period |
-| `excluded` | report | results that an exception excludes |
+| `excluded` | diff, report | results that an exception excludes |
 | `expected` | explain | values that a condition requires |
 | `explain` | command, path | explains why rules match or do not match |
 | `explanations` | explain | list of explained rules |
@@ -99,20 +105,20 @@ the parameter of this name.
 | `help` | option, service option | prints the options |
 | `hops` | explain, rule file | largest number of links between two entities |
 | `html` | option | file for the report |
-| `id` | event file, report, rule file | id of a rule, an event or a cause |
+| `id` | diff, event file, report, rule file | id of a rule, an event or a cause |
 | `ignore` | rule file | values that do not connect events |
 | `ignored` | explain, report | values that `ignore` has excluded |
 | `impacts` | report | entities that the failure of a cause affects |
-| `incidents` | report | events with a common cause |
+| `incidents` | diff, report | events with a common cause |
 | `invalid_events` | report | errors of the events that `skip_invalid` excluded |
 | `json` | option | prints JSON |
 | `keep` | rule file | values that the created event takes from its entry |
-| `kind` | event file, explain, report, rule file | type of an event. In a warning, the type of the warning |
+| `kind` | diff, event file, explain, report, rule file | type of an event. In a warning, the type of the warning |
 | `kinds` | explain, rule file | kinds that an entry selects |
 | `line` | error | line of an error |
 | `link` | explain | kind of a link in a relation |
 | `linked` | explain, rule file | relation: links connect the entities |
-| `links` | report, topology file | connections between entities. In an incident, the connections from causes to events |
+| `links` | diff, report, topology file | connections between entities. In an incident, the connections from causes to events |
 | `listen` | service option | address and port |
 | `lost` | report | entities without a connection to an origin |
 | `lt` | rule file | less than |
@@ -130,25 +136,31 @@ the parameter of this name.
 | `min` | rule file | shortest time of a time limit |
 | `min_ms` | explain | `min` in milliseconds |
 | `missing` | explain | entities without a path to the other entity of a relation |
+| `missing_events` | diff | the current report does not contain the events |
 | `missing_field` | report | warning: no event has the field |
 | `mixed_types` | report | warning: a field has numbers and texts |
 | `name` | explain, rule file | name of a rule file or of a function |
 | `not_evaluated` | explain | a previous condition failed |
+| `not_matched` | diff | the events no longer satisfy the rule |
 | `not_selected` | explain | given events that no entry selects |
 | `of` | rule file | entries of a relation |
 | `origins` | topology file | entities from which reachability is evaluated |
 | `owner` | rule file | owner of a rule file |
+| `parts` | diff | names of the parts with a difference |
 | `peers` | rule file | comparison of a value with the other members of a group |
 | `pending` | report | matches that are not decided yet |
+| `previous` | diff | report of the previous evaluation, or the id of a result in it |
 | `provisional` | report, rule file | results before their decision |
 | `ratio` | explain, rule file | limit for the ratio between a value and the median |
 | `readyz` | path | the rules have been read |
-| `reason` | explain, report, rule file | reason of an exception |
+| `reason` | diff, explain, report, rule file | reason of an exception |
 | `rejected` | explain | events for which a registered function returned `false` |
 | `relate` | rule file | relations of a rule |
 | `reload` | service option | interval at which files are read again |
+| `removed` | diff | previous results without a current result |
 | `rerouted` | report | entities that remain connected through another path |
 | `result` | explain, option, parameter | id of a created or provisional result |
+| `results` | diff | created and provisional events |
 | `rule` | error, explain, option, parameter, report | id of a rule |
 | `rules` | option, rule file, service option | list of rules, or the path of the rule files |
 | `run` | command, path | applies rules to events |
@@ -157,7 +169,7 @@ the parameter of this name.
 | `shared` | explain, rule file | relation: the events have at least one value of a field in common |
 | `silent` | explain, option, parameter, rule file | cause without an event |
 | `skip_invalid` | option, parameter | excludes invalid events |
-| `skipped` | explain, report | rules without a result because of `max_comparisons` |
+| `skipped` | diff, explain, report | rules without a result because of `max_comparisons` |
 | `skipped_rules` | report | skipped rules on which a skipped rule depends |
 | `source` | event file, explain | system that reported an event |
 | `span` | rule file | time within which the counted events occur |
@@ -168,21 +180,22 @@ the parameter of this name.
 | `test` | command | compares the result with an expected result |
 | `text` | explain | condition as a sentence |
 | `text_value` | report | warning: a value is a text instead of a number |
-| `tied` | report | number of causes with the highest rank |
+| `tied` | diff, report | number of causes with the highest rank |
 | `time` | explain, rule file | time limits of a rule |
 | `timeout` | service option | time limit of a request |
 | `to` | explain, rule file, topology file | end of a time limit, a relation or a link |
 | `topology` | option, service option | path of the topology file |
-| `type` | explain, rule file | type of a rule file or of a condition |
+| `type` | diff, explain, rule file | type of a rule file, of a condition or of a removal |
+| `unchanged` | diff | continued results without a difference |
 | `undirected` | topology file | kinds of links that apply in both directions |
 | `unexplained` | explain, report | events that are not part of a result |
 | `unknown_entity` | report | warning: the topology does not contain the entity |
-| `until` | explain, report, rule file | time of a decision, or the end of a period |
-| `used` | report | `true` if another rule uses the created event |
+| `until` | diff, explain, report, rule file | time of a decision, or the end of a period |
+| `used` | diff, report | `true` if another rule uses the created event |
 | `valid` | rule file | period of an exception |
 | `value` | explain, report, rule file | numeric limit, or the field with a value of an event |
-| `values` | event file, explain, report, rule file | named values of an event |
-| `version` | explain, option, report, rule file, service option | version of a rule, or of the program |
+| `values` | diff, event file, explain, report, rule file | named values of an event |
+| `version` | diff, explain, option, report, rule file, service option | version of a rule, or of the program |
 | `warning` | report | text of a warning |
 | `warnings` | report | conditions that events cannot satisfy because of their data |
 | `within` | rule file | time within which the members of a group are compared |
@@ -192,15 +205,16 @@ the parameter of this name.
 
 The [documentation of the library](https://docs.rs/chainette) describes the public types:
 
-`Cause`, `Condition`, `ConditionState`, `ConditionType`, `ConditionValue`, `Correlator`,
-`Count`, `Errors`, `Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`,
-`Exception`, `Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`,
-`FileProblem`, `Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`,
-`Link`, `LinkEnd`, `Number`, `Outcome`, `Pattern`, `Peers`, `Pending`, `Provisional`,
-`Quantity`, `Relation`, `Report`, `Rule`, `RuleError`, `RuleFile`, `RuleProblem`, `RuleSet`,
-`RuleSetBuilder`, `SkipReason`, `Skipped`, `TimeLimit`, `TimeSpan`, `Timestamp`,
-`TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`, `Value`, `Warning`,
-`WarningKind`
+`Cause`, `Changed`, `ChangedPart`, `Condition`, `ConditionState`, `ConditionType`,
+`ConditionValue`, `Correlator`, `Count`, `Diff`, `DiffError`, `Differences`, `Errors`,
+`Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`, `Exception`,
+`Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`, `FileProblem`,
+`Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`, `Link`, `LinkEnd`,
+`Number`, `Outcome`, `Pattern`, `Peers`, `Pending`, `Provisional`, `Quantity`, `Relation`,
+`RemovalReason`, `Removed`, `Report`, `ReportFile`, `Rule`, `RuleError`, `RuleFile`,
+`RuleProblem`, `RuleSet`, `RuleSetBuilder`, `SkipReason`, `Skipped`, `TimeLimit`,
+`TimeSpan`, `Timestamp`, `TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`,
+`Value`, `Warning`, `WarningKind`
 
 ## Planned names
 
