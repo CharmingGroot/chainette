@@ -48,6 +48,9 @@ Before opening a pull request:
     cargo test --workspace --all-features
     cargo build -p chainette --target wasm32-unknown-unknown
 
+Consult `docs/NAMES.md` before you choose a name for a key, an option or a type, and add new
+names to it. `python3 scripts/names.py` compares it with the source code.
+
 Describe each change that affects users under "Unreleased" in `CHANGELOG.md`.
 
 ## License
