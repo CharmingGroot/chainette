@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use chainette::{Cause, Event, Explanation, Impact, Report, RuleFile};
+use chainette_cli::files::printable;
 
 /// The number of entities that the text output prints for each part of an impact.
 const MAX_ENTITIES: usize = 10;
@@ -90,25 +91,6 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     }
     let lines: Vec<String> = lines.iter().map(|line| printable(line)).collect();
     lines.join("\n") + "\n"
-}
-
-/// Replaces characters that change the display of the other text, such as line breaks and
-/// terminal commands, by their escaped form.
-pub fn printable(text: &str) -> String {
-    let changes_display = |c: char| {
-        let is_separator = matches!(c, '\u{2028}' | '\u{2029}');
-        let is_direction = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        c.is_control() || is_separator || is_direction
-    };
-    let mut result = String::with_capacity(text.len());
-    for c in text.chars() {
-        if changes_display(c) {
-            result.extend(c.escape_default());
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }
 
 fn impact_text(impact: &Impact) -> String {

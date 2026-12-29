@@ -10,18 +10,13 @@ mod output;
 
 use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
-use std::time::SystemTime;
 
 use arguments::{Arguments, Command};
-use chainette::{
-    Correlator, EventError, ExplainError, Explanation, Report, RuleFile, Skipped, TimeSpan,
-    Timestamp,
-};
+use chainette::{Correlator, EventError, Explanation, Report, RuleFile, Timestamp};
+use chainette_cli::evaluation::{self, Question};
+use chainette_cli::files;
 use input::Events;
 use serde::Serialize;
-
-/// The accepted difference between the clocks of the event sources and this computer.
-const MAX_CLOCK_DIFFERENCE: TimeSpan = TimeSpan::from_mins(5);
 
 const FAILED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
@@ -67,8 +62,8 @@ fn main() -> ExitCode {
 fn check(arguments: &Arguments) -> Result {
     let path = &arguments.rules;
     let files = match arguments.topology.as_deref() {
-        None => input::rules(path)?.1,
-        topology => input::correlator(path, topology)?.1,
+        None => files::rules(path)?.files,
+        topology => files::load(path, topology)?.files,
     };
     Ok((output::files_text(path, &files), ExitCode::SUCCESS))
 }
@@ -109,7 +104,7 @@ fn test(arguments: &Arguments) -> Result {
     let [events, path] = arguments.files.as_slice() else {
         return Err("`test` requires an event file and a file with the expected result".to_owned());
     };
-    let mut expected: serde_json::Value = serde_saphyr::from_str(&input::text(path)?)
+    let mut expected: serde_json::Value = serde_saphyr::from_str(&files::text(path)?)
         .map_err(|error| format!("{path}: {}", error.without_snippet()))?;
     let as_of = expected::as_of(&expected).map_err(|error| format!("{path}: {error}"))?;
     expected::require_no_skipped_rule(&mut expected);
@@ -137,40 +132,15 @@ fn explain(arguments: &Arguments) -> Result {
         .explainer(input.events().iter().cloned(), as_of)
         .map_err(|errors| input.errors(errors.as_slice()))?;
     print_excluded(&input, explainer.invalid_events());
-    let explain = |rule: &str| match &arguments.silent {
-        Some(entity) => explainer.explain_silent(rule, entity, &ids),
-        None => explainer.explain(rule, &ids),
+    let question = Question {
+        events: ids,
+        rule: arguments.rule.as_deref(),
+        silent: arguments.silent.as_deref(),
+        result: arguments.result.as_deref(),
     };
-    let mut skipped = Vec::new();
-    let explanations = if let Some(id) = &arguments.result {
-        vec![
-            explainer
-                .explain_result(id)
-                .map_err(|error| error.to_string())?,
-        ]
-    } else if let Some(rule) = &arguments.rule {
-        vec![explain(rule).map_err(|error| error.to_string())?]
-    } else {
-        let mut explanations = Vec::new();
-        for rule in correlator.rules().rules() {
-            if arguments.silent.is_some() && !rule.accepts_silent_cause() {
-                continue;
-            }
-            match explain(rule.id()) {
-                Ok(explanation) if explanation.selects_events() => explanations.push(explanation),
-                Ok(_) => {}
-                Err(ExplainError::Skipped(rule)) => skipped.push(rule),
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        explanations
-    };
+    let explained = evaluation::explain(&correlator, &explainer, as_of, &question)
+        .map_err(|error| error.to_string())?;
     if arguments.json {
-        let explained = Explained {
-            as_of: as_of.to_string(),
-            explanations,
-            skipped,
-        };
         return Ok((json(&explained)?, ExitCode::SUCCESS));
     }
     let can_be_silent = |explanation: &Explanation| {
@@ -179,30 +149,22 @@ fn explain(arguments: &Arguments) -> Result {
             && arguments.silent.is_none()
             && rules.any(|rule| rule.id() == explanation.rule() && rule.accepts_silent_cause())
     };
-    let texts = explanations
+    let texts = explained
+        .explanations
         .iter()
         .map(|explanation| output::explanation_text(explanation, can_be_silent(explanation)));
     let mut text: String = texts.collect();
     if text.is_empty() {
         text.push_str("no rule selects all given events\n");
     }
-    for rule in skipped {
+    for rule in explained.skipped {
         text.push_str(&format!("skipped: {rule}\n"));
     }
     Ok((text, ExitCode::SUCCESS))
 }
 
-/// The output of `explain --json`.
-#[derive(Serialize)]
-struct Explained {
-    as_of: String,
-    explanations: Vec<Explanation>,
-    skipped: Vec<Skipped>,
-}
-
 fn json(value: &impl Serialize) -> std::result::Result<String, String> {
-    let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
-    Ok(text + "\n")
+    evaluation::json(value).map_err(|error| error.to_string())
 }
 
 fn report(
@@ -234,7 +196,8 @@ fn print_excluded(input: &Events, errors: &[EventError]) {
 }
 
 fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<RuleFile>), String> {
-    let (correlator, files) = input::correlator(&arguments.rules, arguments.topology.as_deref())?;
+    let loaded = files::load(&arguments.rules, arguments.topology.as_deref())?;
+    let (correlator, files) = (loaded.correlator, loaded.files);
     let correlator = match arguments.max_comparisons {
         Some(comparisons) => correlator.with_max_comparisons(comparisons),
         None => correlator,
@@ -247,22 +210,7 @@ fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<Rul
     Ok((correlator, files))
 }
 
-/// Returns the given time, or the time of the latest event. An event in the future is an
-/// error in this case, because it would confirm the absence of events that can still occur.
+/// Returns the given time, or the time of the latest event.
 fn as_of(given: Option<Timestamp>, input: &Events) -> std::result::Result<Timestamp, String> {
-    if let Some(as_of) = given {
-        return Ok(as_of);
-    }
-    let Some((position, latest)) = input.latest() else {
-        return Ok(Timestamp::from_millis(0));
-    };
-    if latest.at() > Timestamp::from(SystemTime::now()) + MAX_CLOCK_DIFFERENCE {
-        return Err(output::printable(&format!(
-            "{position}: event `{}` has the time {}, which is in the future. Correct the event, \
-             or set `--as-of` to the time up to which the events are complete",
-            latest.id(),
-            latest.at()
-        )));
-    }
-    Ok(latest.at())
+    given.map_or_else(|| input.latest_time(), Ok)
 }

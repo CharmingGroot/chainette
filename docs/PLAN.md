@@ -100,9 +100,11 @@ are computed in advance and represented by a separate event kind.
 | Path | Content | Added in |
 |---|---|---|
 | `crates/chainette` | library | step 1 |
-| `crates/chainette-cli` | `chainette` command | step 5 |
+| `crates/chainette-cli` | `chainette` command, and the parts that the service also uses | step 5 |
+| `crates/chainette-server` | HTTP service | step 7 |
 | `docs/RULES.md` | reference for rule and topology files | step 2 |
 | `docs/CLI.md` | reference for the command line, event files and results | step 5 |
+| `docs/SERVER.md` | reference for the HTTP service | step 7 |
 | `plugins/chainette` | instructions for AI agents, with copies of `docs/RULES.md` and `docs/CLI.md` | step 7 |
 | `examples/` | synthetic rules, events and expected results from four domains | step 3 |
 | `crates/chainette-eval` | datasets, metrics and baselines (not published) | step 8 |
@@ -140,7 +142,7 @@ A module depends only on modules in the rows above.
 
 Version 0.1 contains steps 1 to 5 and `sum`. Version 0.2 completes step 6, and
 version 0.3 contains the features of step 7. Version 0.4 improves the use as a library and
-the handling of errors. The remaining steps follow in later minor releases.
+the handling of errors. Version 0.5 adds the HTTP service. The remaining steps follow in later minor releases.
 
 1. Events, topology, rules and validation
 2. Rule and topology files, `docs/RULES.md`, test with a complete set of network
