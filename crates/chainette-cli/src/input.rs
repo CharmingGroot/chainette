@@ -1,64 +1,19 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use chainette::{
-    Correlator, Errors, Event, EventError, Functions, Number, RuleFile, RuleSet, Timestamp,
-    Topology, Value,
+    Correlator, Errors, Event, EventError, EventLines, Functions, LineError, RuleFile, RuleSet,
+    Topology,
 };
-use serde::Deserialize;
 
 use crate::output::printable;
 
 /// The maximum number of errors that are printed for an event file.
 const MAX_ERRORS: usize = 100;
-
-/// A line of the event file.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EventEntry {
-    id: String,
-    at: String,
-    kind: String,
-    entity: String,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    values: BTreeMap<String, serde_json::Value>,
-    source: Option<String>,
-}
-
-impl EventEntry {
-    fn event(self) -> Result<Event, String> {
-        let at: Timestamp = self
-            .at
-            .parse()
-            .map_err(|error| format!("`at` is `{}`: {error}", self.at))?;
-        let mut event = Event::new(self.id, self.kind, self.entity, at);
-        for tag in self.tags {
-            event = event.with_tag(tag);
-        }
-        for (name, value) in self.values {
-            let value: Value = match value {
-                serde_json::Value::String(text) => text.into(),
-                serde_json::Value::Number(number) => number
-                    .as_f64()
-                    .and_then(Number::new)
-                    .ok_or_else(|| format!("the value `{name}` is outside the range of numbers"))?
-                    .into(),
-                _ => return Err(format!("the value `{name}` is not a text or a number")),
-            };
-            event = event.with_value(name, value);
-        }
-        Ok(match self.source {
-            Some(source) => event.with_source(source),
-            None => event,
-        })
-    }
-}
 
 /// Reads a file, or the standard input if the path is `-`.
 fn bytes(path: &str) -> Result<Vec<u8>, String> {
@@ -212,61 +167,47 @@ pub fn check_output<'a>(
     Ok(())
 }
 
-/// The events of a file with their line numbers.
+/// The events of a file.
 pub struct Events {
     path: String,
-    pub events: Vec<Event>,
-    lines: Vec<usize>,
-    /// The errors of the lines that contain no event.
-    unreadable: Vec<(usize, String)>,
+    lines: EventLines,
 }
 
 impl Events {
-    /// Reads events in JSON Lines format. Empty lines are skipped.
     pub fn read(path: &str) -> Result<Self, String> {
-        let mut read = Self {
+        Ok(Self {
             path: path.to_owned(),
-            events: Vec::new(),
-            lines: Vec::new(),
-            unreadable: Vec::new(),
-        };
-        let bytes = bytes(path)?;
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        for (number, line) in (1..).zip(bytes.split(|&byte| byte == b'\n')) {
-            match event(line) {
-                Ok(Some(event)) => {
-                    read.events.push(event);
-                    read.lines.push(number);
-                }
-                Ok(None) => {}
-                Err(error) => read.unreadable.push((number, error)),
-            }
-        }
-        Ok(read)
+            lines: EventLines::from_json(&bytes(path)?),
+        })
+    }
+
+    pub fn events(&self) -> &[Event] {
+        self.lines.events()
     }
 
     /// Returns the latest event with its path and line.
     pub fn latest(&self) -> Option<(String, &Event)> {
-        let events = self.lines.iter().zip(&self.events);
-        let (line, event) = events.max_by_key(|(line, event)| (event.at(), Reverse(**line)))?;
+        let events = self.lines.iter();
+        let (line, event) = events.max_by_key(|(line, event)| (event.at(), Reverse(*line)))?;
         Some((format!("{}:{line}", self.path), event))
     }
 
     /// Returns an error if a line contains no event.
     pub fn require_readable(&self) -> Result<(), String> {
-        if self.unreadable.is_empty() {
+        if self.lines.unreadable().is_empty() {
             return Ok(());
         }
         Err(self.errors(&[]))
     }
 
     /// Returns the errors of the unreadable lines and the given errors in the order of
-    /// the lines. An error that refers to several lines is listed for each line.
+    /// the lines.
     pub fn errors(&self, errors: &[EventError]) -> String {
-        let lines = self.lines_with(errors);
+        let lines = self.lines.errors(errors);
         let shown = lines.iter().take(MAX_ERRORS);
         let mut shown: Vec<String> = shown
-            .map(|(line, error)| printable(&format!("{}:{line}: {error}", self.path)))
+            .map(|error| format!("{}:{}: {}", self.path, error.line(), error.problem()))
+            .map(|error| printable(&error))
             .collect();
         if lines.len() > MAX_ERRORS {
             let further = lines.len() - MAX_ERRORS;
@@ -277,57 +218,10 @@ impl Events {
 
     /// Returns the number of lines with one of the given errors or without an event.
     pub fn excluded(&self, errors: &[EventError]) -> usize {
-        let lines = self.lines_with(errors).into_iter();
-        lines.map(|(line, _)| line).collect::<BTreeSet<_>>().len()
+        let lines = self.lines.errors(errors);
+        let lines: BTreeSet<usize> = lines.iter().map(LineError::line).collect();
+        lines.len()
     }
-
-    fn lines_with(&self, errors: &[EventError]) -> Vec<(usize, String)> {
-        let mut by_id: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        let mut without_id = BTreeMap::new();
-        for error in errors {
-            match error {
-                EventError::EmptyId { kind, entity } => {
-                    without_id.insert((kind.as_str(), entity.as_str()), error.to_string());
-                }
-                _ => {
-                    let id = error.id().unwrap_or_default();
-                    by_id.entry(id).or_default().push(error.to_string());
-                }
-            }
-        }
-        let mut lines = self.unreadable.clone();
-        for (&line, event) in self.lines.iter().zip(&self.events) {
-            let found = if event.id().trim().is_empty() {
-                let error = without_id.get(&(event.kind(), event.entity()));
-                error.map(std::slice::from_ref)
-            } else {
-                by_id.get(event.id()).map(Vec::as_slice)
-            };
-            lines.extend(
-                found
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|error| (line, error.clone())),
-            );
-        }
-        lines.sort();
-        lines
-    }
-}
-
-/// Returns the event of a line, or `None` if the line is empty.
-fn event(line: &[u8]) -> Result<Option<Event>, String> {
-    let line = std::str::from_utf8(line).map_err(|_| "the line is not UTF-8".to_owned())?;
-    if line.trim().is_empty() {
-        return Ok(None);
-    }
-    let entry: EventEntry = serde_json::from_str(line).map_err(|error| {
-        let message = error.to_string();
-        let position = format!(" at line {} column {}", error.line(), error.column());
-        let message = message.strip_suffix(&position).unwrap_or(&message);
-        format!("column {}: {message}", error.column())
-    })?;
-    entry.event().map(Some)
 }
 
 /// Adds the path to each error.

@@ -1002,7 +1002,7 @@ rules:
         format!("\u{feff}{}", line("1", 0, "down", "db")),
         "{oops".to_owned(),
         line("2", 1, "slow", "web"),
-        line("3", 1, "slow", " "),
+        line("3", 1, " ", " "),
         String::new(),
         line("4", 1, "slow", "a"),
         line("4", 2, "slow", "a"),
@@ -1024,6 +1024,7 @@ rules:
     ];
     let invalid = [
         (4, "event `3` has an empty entity"),
+        (4, "event `3` has an empty kind"),
         (6, "different events have the id `4`"),
         (7, "different events have the id `4`"),
         (8, "an event of kind `slow` at `a` has an empty id"),
@@ -1051,6 +1052,7 @@ rules:
     let found: Value = serde_json::from_str(&text).unwrap();
     let expected = serde_json::json!([
         { "id": null, "error": "an event of kind `slow` at `a` has an empty id" },
+        { "id": "3", "error": "event `3` has an empty kind" },
         { "id": "3", "error": "event `3` has an empty entity" },
         { "id": "4", "error": "different events have the id `4`" },
     ]);
@@ -1061,9 +1063,10 @@ rules:
     fs::write(&path, readable.join("\n")).unwrap();
     let moved = [
         (3, invalid[0].1),
-        (4, invalid[1].1),
-        (5, invalid[2].1),
-        (6, invalid[3].1),
+        (3, invalid[1].1),
+        (4, invalid[2].1),
+        (5, invalid[3].1),
+        (6, invalid[4].1),
     ];
     assert_eq!(run(&[]), (1, String::new(), listed(&moved)));
 
@@ -1147,7 +1150,8 @@ rules:
     };
     let asked = line("a", "2026-01-05T10:00:00Z", "ask");
     let events = |other: &str| file("future.jsonl", &format!("{asked}\n{other}\n"));
-    let far = events(&line("z", "2999-01-05T10:00:00Z", "other"));
+    let far = ["z", "y"].map(|id| line(id, "2999-01-05T10:00:00Z", "other"));
+    let far = events(&far.join("\n"));
     let message = format!(
         "{far}:2: event `z` has the time 2999-01-05T10:00:00Z, which is in the future. Correct \
          the event, or set `--as-of` to the time up to which the events are complete\n"

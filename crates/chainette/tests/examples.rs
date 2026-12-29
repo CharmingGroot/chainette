@@ -1,5 +1,5 @@
 //! The tests of `chainette-cli` compare the results with `expected.yaml`.
-#![cfg(feature = "yaml")]
+#![cfg(all(feature = "json", feature = "yaml"))]
 
 mod common;
 

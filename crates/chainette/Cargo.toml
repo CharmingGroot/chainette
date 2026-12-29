@@ -12,12 +12,14 @@ categories = ["algorithms"]
 exclude = ["tests/"]
 
 [features]
+json = ["dep:serde", "dep:serde_json"]
 serde = ["dep:serde"]
 yaml = ["dep:serde", "dep:serde-saphyr"]
 
 [dependencies]
 serde = { workspace = true, optional = true }
 serde-saphyr = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true
