@@ -718,3 +718,613 @@ rules:
     assert_eq!(silent("x", "u"), excluded("d"));
     assert_eq!(silent("y", "v"), None);
 }
+
+/// The events, the rule, the given ids, the type of a condition, its state, and the required
+/// and the found values.
+#[cfg(feature = "serde")]
+type ValueCase<'a> = (
+    &'a [&'a str],
+    &'a str,
+    &'a [&'a str],
+    &'a str,
+    &'a str,
+    serde_json::Value,
+    serde_json::Value,
+);
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_condition_contains_the_required_and_the_found_values() {
+    use serde_json::json;
+    let refund = ["r1 0 refund a load=9.1", "r2 3 refund a load=0.9"];
+    let burst = [
+        "o1 0 order s user=u",
+        "o2 1 order t user=u",
+        "o3 2 order t user=u",
+        "o4 3 order v user=u",
+    ];
+    let warm = [
+        "t1 0 warm a load=9",
+        "t2 0 warm b load=4",
+        "t3 0 warm c load=6",
+    ];
+    let moved = [
+        "a1 0 login s user=u",
+        "b1 1 visit s user=v",
+        "b2 1 visit s user=u",
+    ];
+    let user = json!({ "field": { "value": "user" } });
+    let limits = json!({ "gte": 5.0, "peers": {
+        "group": "line", "ratio": { "gte": 2.0 }, "count": { "gte": 2 }, "within_ms": 120_000,
+    } });
+    let cut = ["c1 0 down a", "e1 1 lost b tag=y"];
+    let satisfied = "satisfied";
+    let failed = "failed";
+    let cases: Vec<ValueCase<'_>> = vec![
+        (
+            &cut,
+            "cuts-off",
+            &["e1"],
+            "events",
+            satisfied,
+            json!({ "kinds": ["down"] }),
+            json!({ "events": ["c1"] }),
+        ),
+        (
+            &["h1 0 hot a load=5"],
+            "loaded",
+            &[],
+            "events",
+            failed,
+            json!({ "kinds": ["hot"], "values": { "load": { "gte": 1.0, "lt": 5.0 } } }),
+            json!({}),
+        ),
+        (
+            &warm,
+            "stands-out",
+            &[],
+            "events",
+            failed,
+            json!({ "kinds": ["warm"], "values": { "load": limits } }),
+            json!({}),
+        ),
+        (
+            &warm,
+            "stands-out",
+            &["t1"],
+            "given",
+            failed,
+            json!({}),
+            json!({ "not_selected": { "t1": { "value": "load", "found": 9.0, "median": 5.0, "members": 2 } } }),
+        ),
+        (
+            &["t1 0 warm a load=9"],
+            "stands-out",
+            &["t1"],
+            "given",
+            failed,
+            json!({}),
+            json!({ "not_selected": { "t1": { "value": "load", "members": 0 } } }),
+        ),
+        (
+            &["t1 29 warm a load=9"],
+            "stands-out",
+            &["t1"],
+            "given",
+            failed,
+            json!({}),
+            json!({ "not_selected": { "t1": { "value": "load", "until": "1970-01-01T00:31:00Z" } } }),
+        ),
+        (
+            &["c1 0 down a", "e1 1 lost b"],
+            "cuts-off",
+            &["e1"],
+            "given",
+            failed,
+            json!({}),
+            json!({ "not_selected": { "e1": { "kind": "lost" } } }),
+        ),
+        (
+            &["a1 1 slow w", "a2 1 slow w"],
+            "uses",
+            &["a1", "a2"],
+            "given",
+            failed,
+            json!({}),
+            json!({}),
+        ),
+        (
+            &["a1 1 slow w source=1", "b1 0 busy y source=1"],
+            "uses",
+            &["a1", "b1"],
+            "source",
+            failed,
+            json!({}),
+            json!({}),
+        ),
+        (
+            &["c1 0 down a", "e1 1 lost b tag=y", "e2 3 lost b tag=y"],
+            "cuts-off",
+            &["c1", "e1", "e2"],
+            "time",
+            satisfied,
+            json!({ "min_ms": 0, "max_ms": 300_000 }),
+            json!({ "min_ms": 60_000, "max_ms": 180_000 }),
+        ),
+        (
+            &["c1 0 down a", "e1 6 lost b tag=y"],
+            "cuts-off",
+            &["c1", "e1"],
+            "time",
+            failed,
+            json!({ "min_ms": 0, "max_ms": 300_000 }),
+            json!({ "min_ms": 360_000, "max_ms": 360_000 }),
+        ),
+        (
+            &["c1 0 down a", "e1 6 lost b tag=y"],
+            "cuts-off",
+            &["e1"],
+            "time",
+            failed,
+            json!({ "min_ms": 0, "max_ms": 300_000 }),
+            json!({}),
+        ),
+        (
+            &burst,
+            "burst",
+            &["o1"],
+            "same",
+            satisfied,
+            user.clone(),
+            json!({ "common": ["u"] }),
+        ),
+        (
+            &["o1 0 order s user=u", "o2 0 order s"],
+            "burst",
+            &["o1", "o2"],
+            "same",
+            failed,
+            user.clone(),
+            json!({ "values": { "o1": ["u"], "o2": [] } }),
+        ),
+        (
+            &["o1 0 order s user=guest"],
+            "unpaid",
+            &["o1"],
+            "same",
+            failed,
+            user.clone(),
+            json!({ "values": { "o1": [] }, "ignored": { "o1": ["guest"] } }),
+        ),
+        (
+            &moved,
+            "moved",
+            &["a1", "b1"],
+            "different",
+            satisfied,
+            user.clone(),
+            json!({ "values": { "a1": ["u"], "b1": ["v"] } }),
+        ),
+        (
+            &moved,
+            "moved",
+            &["a1", "b2"],
+            "different",
+            failed,
+            user,
+            json!({ "values": { "a1": ["u"], "b2": ["u"] } }),
+        ),
+        (
+            &["a1 1 slow w", "b1 0 busy y"],
+            "uses",
+            &["a1"],
+            "linked",
+            satisfied,
+            json!({ "link": "uses", "hops": 2 }),
+            json!({ "from": ["w"], "to": ["y"] }),
+        ),
+        (
+            &["a1 1 slow w", "b1 0 busy z"],
+            "uses",
+            &["a1", "b1"],
+            "linked",
+            failed,
+            json!({ "link": "uses", "hops": 2 }),
+            json!({ "missing": { "w": ["z"] } }),
+        ),
+        (
+            &cut,
+            "cuts-off",
+            &["c1", "e1"],
+            "cut_off",
+            satisfied,
+            json!({ "link": "on" }),
+            json!({ "from": ["a"], "to": ["b"] }),
+        ),
+        (
+            &["c1 0 down c", "e1 1 lost b tag=y"],
+            "cuts-off",
+            &["c1", "e1"],
+            "cut_off",
+            failed,
+            json!({ "link": "on" }),
+            json!({ "missing": { "c": ["b"] } }),
+        ),
+        (
+            &refund,
+            "refunds",
+            &["r2"],
+            "count",
+            satisfied,
+            json!({ "gte": 2, "within_ms": 300_000 }),
+            json!({ "count": 2 }),
+        ),
+        (
+            &burst,
+            "burst",
+            &["o1"],
+            "count",
+            failed,
+            json!({ "gte": 4, "distinct": "entity", "within_ms": 300_000 }),
+            json!({ "count": 3 }),
+        ),
+        (
+            &refund,
+            "refunds",
+            &["r2"],
+            "sum",
+            satisfied,
+            json!({ "value": "load", "gte": 10.0, "within_ms": 300_000 }),
+            json!({ "sum": 10.0 }),
+        ),
+        (
+            &["r1 0 refund a load=4.1", "r2 3 refund a load=0.2"],
+            "refunds",
+            &["r1"],
+            "sum",
+            failed,
+            json!({ "value": "load", "gte": 10.0, "within_ms": 300_000 }),
+            json!({ "sum": 4.3 }),
+        ),
+        (
+            &["r1 0 refund a", "r2 3 refund a load=4"],
+            "refunds",
+            &["r1"],
+            "sum",
+            failed,
+            json!({ "value": "load", "gte": 10.0, "within_ms": 300_000 }),
+            json!({}),
+        ),
+        (
+            &["o1 0 order s user=u"],
+            "unpaid",
+            &["o1"],
+            "absent",
+            satisfied,
+            json!({ "kinds": ["paid"] }),
+            json!({}),
+        ),
+        (
+            &["o1 0 order s user=u", "p1 4 paid t user=u"],
+            "unpaid",
+            &["o1"],
+            "absent",
+            failed,
+            json!({ "kinds": ["paid"] }),
+            json!({ "events": ["p1"] }),
+        ),
+        (
+            &["o1 25 order s user=u"],
+            "unpaid",
+            &["o1"],
+            "absent",
+            failed,
+            json!({ "kinds": ["paid"] }),
+            json!({ "until": "1970-01-01T00:35:00Z" }),
+        ),
+    ];
+    for (events, rule, ids, name, state, expected, found) in cases {
+        let explanation = explain(events, |of| of.explain(rule, ids).unwrap());
+        let condition = explanation.conditions().iter().find(|condition| {
+            condition.condition_type().to_string() == name
+                && (condition.state() == ConditionState::Failed) == (state == "failed")
+        });
+        let condition = condition.unwrap_or_else(|| panic!("{rule} {ids:?}: no `{name}`"));
+        let condition = serde_json::to_value(condition).unwrap();
+        assert_eq!(condition["state"], state, "{rule} {ids:?}");
+        assert_eq!(condition["expected"], expected, "{rule} {ids:?}");
+        assert_eq!(condition["found"], found, "{rule} {ids:?}: {name}");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_conditions_of_a_cause_without_an_event_contain_values() {
+    use serde_json::json;
+    let events = ["c1 0 down a", "e1 2 lost b tag=x", "e2 20 lost b tag=x"];
+    let ask = |entity: &str, id: &str| {
+        let explanation = explain(&events, |of| {
+            of.explain_silent("cuts-off", entity, &[id]).unwrap()
+        });
+        serde_json::to_value(&explanation).unwrap()
+    };
+    let found = ask("a", "e1");
+    let conditions = found["conditions"].as_array().unwrap();
+    assert_eq!(
+        conditions[0],
+        json!({
+            "type": "silent", "entries": ["c"], "state": "satisfied",
+            "expected": { "entity": "a" }, "found": {},
+            "text": "`c` is the entity `a` without an event",
+        })
+    );
+    assert_eq!(
+        *conditions.last().unwrap(),
+        json!({
+            "type": "unexplained", "entries": ["c"], "state": "failed",
+            "expected": { "entity": "a" }, "found": { "events": ["c1"] },
+            "text": "one cause without an event explains all given events: c1 explains the events",
+        })
+    );
+    assert_eq!(
+        (&found["matches"], &found["from"]),
+        (&json!(false), &json!({}))
+    );
+    let found = ask("b", "e1");
+    assert_eq!(found["matches"], true);
+    assert_eq!(found["from"], json!({ "c": [], "e": ["e1"] }));
+    let found = ask("o", "e1");
+    assert_eq!(found["conditions"][0]["state"], "failed");
+    assert_eq!(found["conditions"][1]["state"], "not_evaluated");
+    assert_eq!(found["conditions"][1]["found"], json!({}));
+}
+
+const RESULTS: &str = "
+exceptions: [{ entities: [d], reason: test machine }]
+rules:
+  - first_match:
+      - id: failed
+        provisional: true
+        events:
+          - { as: j, kind: job }
+          - { as: e, kind: error, count: { gte: 2 }, sum: { load: { gte: 5 } } }
+        relate: [{ same: entity, of: [j, e] }]
+        time: [{ from: j, to: e, max: 10m }]
+        emit: { kind: failed_job, entity: j }
+      - id: silent
+        provisional: true
+        events:
+          - { as: j, kind: job }
+          - { as: e, kind: error, count: 0 }
+        relate: [{ shared: { group: line }, of: [j, e] }]
+        time: [{ from: j, to: e, max: 6m }]
+        emit: { kind: silent_job, entity: j }
+      - id: other
+        events: [{ as: j, kind: job }]
+        emit: { kind: other_job, entity: j }
+  - id: again
+    events: [{ as: r, kinds: [failed_job, silent_job], count: { gte: 2, distinct: entity }, span: 9m }]
+    emit: { kind: repeated, entity: r }
+  - id: far
+    events: [{ as: a, kind: job }, { as: b, kind: error, count: { gte: 1 } }]
+    relate: [{ different: entity, of: [a, b] }, { linked: on, from: a, to: b, hops: 2 }]
+    time: [{ from: a, to: b, min: -2m, max: 3m }]
+    emit: { kind: far_error, entity: a }
+";
+
+/// Requires that the found values of satisfied conditions satisfy the required values.
+fn check_values(explanation: &Explanation) -> usize {
+    use chainette::{ConditionType, ConditionValue};
+    let mut checked = 0;
+    let conditions = explanation.conditions().iter();
+    for condition in conditions.filter(|one| one.state() == ConditionState::Satisfied) {
+        let number = |values: &std::collections::BTreeMap<String, ConditionValue>, name: &str| {
+            Some(match values.get(name)? {
+                ConditionValue::Integer(integer) => *integer as f64,
+                ConditionValue::Number(number) => number.get(),
+                other => panic!("{other:?}"),
+            })
+        };
+        let expected = |name: &str| number(condition.expected_values(), name).unwrap();
+        let found = |name: &str| number(condition.found_values(), name).unwrap();
+        let is_satisfied = match condition.condition_type() {
+            ConditionType::Count => found("count") >= expected("gte"),
+            ConditionType::Sum => found("sum") >= expected("gte"),
+            ConditionType::Time => {
+                found("min_ms") >= expected("min_ms") && found("max_ms") <= expected("max_ms")
+            }
+            ConditionType::Events | ConditionType::Same => !condition.found_values().is_empty(),
+            _ => continue,
+        };
+        assert!(is_satisfied, "{condition:?}");
+        checked += 1;
+    }
+    checked
+}
+
+#[test]
+fn each_result_is_explained_with_its_events() {
+    let topology = "{ undirected: [on], links: [[a, on, b], [b, on, c], [c, on, d]], \
+                    groups: { line: { l1: [a, b], l2: [b, c], l3: [d] } } }";
+    let rules = RuleSet::from_yaml(RESULTS).unwrap();
+    let correlator = Correlator::new(rules, Topology::from_yaml(topology).unwrap()).unwrap();
+    let mut seed: u64 = 7;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut results = [0; 3];
+    for _ in 0..60 {
+        let events: Vec<Event> = (0..14)
+            .map(|i| {
+                let kind = ["job", "error", "error"][random(3) as usize];
+                let entity = ["a", "b", "c", "d"][random(4) as usize];
+                event(&format!(
+                    "e{i} {} {kind} {entity} load={}",
+                    random(20),
+                    random(6)
+                ))
+            })
+            .collect();
+        let as_of = Timestamp::from_millis(12 * 60_000);
+        let report = correlator.run(events.clone(), as_of).unwrap();
+        let explainer = correlator.explainer(events.clone(), as_of).unwrap();
+        for created in report.created() {
+            let explanation = explainer.explain_result(created.event().id()).unwrap();
+            assert_eq!(explanation.result(), Some(created.event().id()));
+            assert_eq!(
+                (
+                    explanation.rule(),
+                    explanation.events(),
+                    explanation.until()
+                ),
+                (created.rule(), created.events(), None)
+            );
+            assert!(explanation.is_match() && explanation.selects_events());
+            results[0] += check_values(&explanation);
+        }
+        for provisional in report.provisional() {
+            let explanation = explainer.explain_result(provisional.event().id()).unwrap();
+            assert_eq!(
+                (
+                    explanation.rule(),
+                    explanation.events(),
+                    explanation.until()
+                ),
+                (
+                    provisional.rule(),
+                    provisional.events(),
+                    Some(provisional.until())
+                )
+            );
+            assert!(explanation.is_match());
+            results[1] += check_values(&explanation);
+        }
+        for event in &events {
+            for rule in ["failed", "silent", "other", "far"] {
+                let explanation = explainer.explain(rule, &[event.id()]).unwrap();
+                assert_eq!((explanation.result(), explanation.until()), (None, None));
+                results[2] += check_values(&explanation);
+            }
+        }
+        for id in ["e1", "x", "again#x", ""] {
+            assert_eq!(
+                explainer.explain_result(id).unwrap_err(),
+                ExplainError::UnknownResult(id.to_owned())
+            );
+        }
+    }
+    assert!(results.iter().all(|&checked| checked > 100), "{results:?}");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_values_name_functions_previous_rules_and_exceptions() {
+    use serde_json::json;
+    let functions = chainette::Functions::new().with("never", |_| false);
+    let rules = "
+exceptions: [{ rules: [first], entities: [x], reason: test machine }]
+rules:
+  - first_match:
+      - id: first
+        events: [{ as: j, kind: job }, { as: e, kind: error }]
+        relate: [{ same: entity, of: [j, e] }]
+        time: [{ from: j, to: e, max: 10m }]
+        emit: { kind: failed_job, entity: j }
+      - id: second
+        events: [{ as: j, kind: job, value: { load: { gte: 5 } } }]
+        emit: { kind: large_job, entity: j }
+      - { id: third, events: [{ as: j, kind: job }], emit: { kind: other_job, entity: j } }
+  - id: function
+    events: [{ as: j, kind: job }, { as: e, kind: error, count: { gte: 1 } }]
+    relate: [{ function: never, of: [j, e] }]
+    time: [{ from: j, to: e, max: 10m }]
+    emit: { kind: never, entity: j }
+";
+    let rules = RuleSet::from_yaml_with(rules, functions).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let events = ["a 0 job x", "e 4 error x", "b 1 job y load=5", "c 20 job z"].map(event);
+    let as_of = Timestamp::from_millis(20 * 60_000);
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    for (rule, ids, name, entries, expected, found) in [
+        (
+            "first",
+            &["a"][..],
+            "exceptions",
+            json!(["j"]),
+            json!({}),
+            json!({ "reason": "test machine" }),
+        ),
+        (
+            "third",
+            &["a"],
+            "first_match",
+            json!(["j"]),
+            json!({}),
+            json!({ "rule": "first" }),
+        ),
+        (
+            "third",
+            &["b"],
+            "first_match",
+            json!(["j"]),
+            json!({}),
+            json!({ "rule": "second", "result": "second#b" }),
+        ),
+        (
+            "third",
+            &["c"],
+            "first_match",
+            json!(["j"]),
+            json!({}),
+            json!({ "until": "1970-01-01T00:30:00Z" }),
+        ),
+        (
+            "function",
+            &["a", "e"],
+            "function",
+            json!(["j", "e"]),
+            json!({ "name": "never" }),
+            json!({ "rejected": [["a", "e"]] }),
+        ),
+    ] {
+        let explanation = explainer.explain(rule, ids).unwrap();
+        let failed = serde_json::to_value(explanation.failed().unwrap()).unwrap();
+        assert_eq!(failed["type"], name);
+        assert_eq!(failed["entries"], entries);
+        assert_eq!((&failed["expected"], &failed["found"]), (&expected, &found));
+    }
+}
+
+#[test]
+fn satisfied_conditions_contain_the_events_of_a_combination() {
+    let rules = "
+rules:
+  - id: stuck
+    events:
+      - { as: s, kind: start }
+      - { as: f, kind: error, count: { gte: 3 }, sum: { load: { gte: 5 } } }
+      - { as: c, kind: end, count: 0 }
+    relate: [{ same: entity, of: [s, f, c] }]
+    time: [{ from: s, to: f, max: 1h }, { from: s, to: c, max: 1h }]
+    emit: { kind: stuck, entity: s }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    let events = [
+        "s 0 start x",
+        "1 1 error x load=2",
+        "2 2 error x load=2",
+        "3 3 error x load=2",
+        "c 9 end x",
+    ];
+    let as_of = Timestamp::from_millis(3 * 3_600_000);
+    let explainer = correlator.explainer(events.map(event), as_of).unwrap();
+    let explanation = explainer.explain("stuck", &["2"]).unwrap();
+    let conditions = explanation.conditions().iter();
+    let found: Vec<_> = conditions
+        .map(|condition| condition.found().unwrap())
+        .collect();
+    assert_eq!(found, ["s", "2", "2m", "`x`", "3 events", "6", "c"]);
+    assert!(explanation.events().is_empty());
+}

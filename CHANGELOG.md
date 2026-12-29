@@ -33,6 +33,12 @@ chainette is at version 0.x.
   later event can no longer prevent it. `Report::provisional` and the key `provisional` of the
   JSON output also contain matches that only wait for previous rules in `first_match` (#66)
 - `chainette-cli`: `run` and the HTML report list the provisional results (#66)
+- `chainette`: `Condition::condition_type`, `Condition::patterns`, `Condition::expected_values`
+  and `Condition::found_values` return the content of a condition as values. The feature `serde`
+  implements `Serialize` for `Explanation` (#68)
+- `chainette`: `Explainer::explain_result` explains a created or provisional result with the
+  events of this result (#68)
+- `chainette-cli`: the options `--json` and `--result` of `explain` (#68)
 
 ### Changed
 
@@ -40,6 +46,13 @@ chainette is at version 0.x.
   the rule contains `same`, `linked` or `cut_off`. The number of comparisons decreases with
   the number of different values, and a rule that was skipped can now have results. The
   results of all other rules are unchanged (#52)
+
+### Fixed
+
+- `chainette`: if a rule does not match, `explain` listed only the given events for the
+  satisfied conditions before the failed one, such as `at least 3 events: 1 events`. Counts and
+  sums now include all events of the combination, and entries without a given event list their
+  events (#68)
 
 ## 0.4.0 (2026-12-28)
 

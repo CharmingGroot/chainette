@@ -55,11 +55,11 @@ pub struct Correlator {
 pub(crate) struct Applied {
     /// The input events, followed by the created events.
     pub(crate) events: Vec<Event>,
-    given: usize,
+    pub(crate) given: usize,
     pub(crate) invalid: Vec<EventError>,
     pub(crate) ignored: Ignored,
     reported: Vec<IgnoredValue>,
-    created: Vec<Finding>,
+    pub(crate) created: Vec<Finding>,
     /// The position of the rule and the match for each provisional result.
     provisional: Vec<(usize, Match)>,
     pending: Vec<Pending>,
@@ -144,26 +144,23 @@ impl Correlator {
         events: impl IntoIterator<Item = Event>,
         as_of: Timestamp,
     ) -> Result<Report, Errors<EventError>> {
+        let mut applied = self.apply(events, as_of)?;
+        let (silent, provisional) = self.complete(&mut applied);
         let Applied {
             events,
             given,
             invalid,
             reported,
             mut created,
-            provisional,
             pending,
             excluded,
             in_excluded,
             skipped,
             warnings,
             sources,
-            mut links,
-            silent,
-            mut ids,
+            links,
             ..
-        } = self.apply(events, as_of)?;
-        let silent = silent_causes(silent, &events, &mut links, &mut ids);
-        let provisional = self.provisional(provisional, &events, &mut ids);
+        } = applied;
         let linked = links.iter().flat_map(|&(cause, effect, _)| [cause, effect]);
         for used in linked.chain(in_excluded.iter().copied()) {
             if let Some(used) = used.checked_sub(given).and_then(|i| created.get_mut(i)) {
@@ -392,6 +389,18 @@ impl Correlator {
             delays,
             results,
         })
+    }
+
+    /// Returns the causes without an event and the provisional results. Their ids are
+    /// assigned after the ids of all created events.
+    pub(crate) fn complete(&self, applied: &mut Applied) -> (Vec<Cause>, Vec<Provisional>) {
+        let Applied {
+            events, links, ids, ..
+        } = applied;
+        let silent = std::mem::take(&mut applied.silent);
+        let silent = silent_causes(silent, events, links, ids);
+        let provisional = std::mem::take(&mut applied.provisional);
+        (silent, self.provisional(provisional, events, ids))
     }
 
     /// Returns the provisional results, sorted by the time of the decision.

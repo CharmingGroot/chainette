@@ -124,7 +124,6 @@ A module depends only on modules in the rows above.
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
 | `report` | incidents, findings, provisional results, pending rules, excluded results, unexplained events |
-| `json` | serialization of the report (feature `serde`) |
 | `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |
 | `warnings` | conditions that events cannot satisfy because of their data |
@@ -132,7 +131,8 @@ A module depends only on modules in the rows above.
 | `causes` | traversal of links and selection between causes |
 | `ids` | ids of created events and causes without an event |
 | `correlate` | application of the rules and creation of the report |
-| `explain` | satisfied and failed conditions for given events |
+| `explain` | satisfied and failed conditions for given events or for a result |
+| `json` | serialization of the report and of explanations (feature `serde`) |
 | `compare` | differences between two reports |
 
 ## Steps

@@ -1,3 +1,6 @@
+mod condition;
+
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -8,9 +11,12 @@ use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::rules::{Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
-    Correlator, Count, Errors, Event, EventError, Exception, Field, Outcome, Pattern, Quantity,
-    Relation, Rule, Skipped, TimeLimit, Timestamp,
+    Correlator, Count, Errors, Event, EventError, Exception, Field, Outcome, Pattern, Provisional,
+    Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan, Timestamp, Value,
 };
+
+pub use condition::{Condition, ConditionState, ConditionType, ConditionValue, Explanation};
+use condition::{Found, Values, number, values};
 
 impl Correlator {
     /// Applies the rules and returns an [`Explainer`] for the same events. The
@@ -21,9 +27,17 @@ impl Correlator {
         events: impl IntoIterator<Item = Event>,
         as_of: Timestamp,
     ) -> Result<Explainer<'_>, Errors<EventError>> {
+        let mut applied = self.apply(events, as_of)?;
+        let (_, provisional) = self.complete(&mut applied);
+        let ids = applied.events.iter().map(|event| event.id().to_owned());
         Ok(Explainer {
             correlator: self,
-            applied: self.apply(events, as_of)?,
+            positions: ids.zip(0..).collect(),
+            provisional: provisional
+                .into_iter()
+                .map(|result| (result.event.id().to_owned(), result))
+                .collect(),
+            applied,
             as_of,
         })
     }
@@ -62,6 +76,10 @@ impl Correlator {
 pub struct Explainer<'a> {
     correlator: &'a Correlator,
     applied: Applied,
+    /// The index of each event by id.
+    positions: BTreeMap<String, usize>,
+    /// The provisional results by id.
+    provisional: BTreeMap<String, Provisional>,
     as_of: Timestamp,
 }
 
@@ -95,6 +113,36 @@ impl Explainer<'_> {
         self.evaluate(rule, events, Some((silent, entity)))
     }
 
+    /// Explains a result of [`Report::created`](crate::Report::created) or
+    /// [`Report::provisional`](crate::Report::provisional) with the events of this result.
+    ///
+    /// All conditions of the rule are satisfied. For a provisional result, they are evaluated
+    /// as if no further events occur, and [`Explanation::until`] returns the time of the
+    /// decision.
+    pub fn explain_result(&self, id: &str) -> Result<Explanation, ExplainError> {
+        let created = self.positions.get(id).and_then(|&position| {
+            let created = &self.applied.created[position.checked_sub(self.applied.given)?];
+            Some((created.rule(), created.events(), None))
+        });
+        let provisional = || {
+            let found = self.provisional.get(id)?;
+            Some((found.rule(), found.events(), Some(found.until())))
+        };
+        let found = created.or_else(provisional);
+        let (rule, events, until) =
+            found.ok_or_else(|| ExplainError::UnknownResult(id.to_owned()))?;
+        let events = events.iter().map(|(name, ids)| {
+            let positions = ids.iter().filter_map(|id| self.positions.get(id));
+            (name.clone(), positions.copied().collect())
+        });
+        let case = self.case(self.rule(rule)?, None, &[]);
+        Ok(Explanation {
+            result: Some(id.to_owned()),
+            until,
+            ..case.matched(&case.steps(false), events.collect())
+        })
+    }
+
     fn rule(&self, id: &str) -> Result<&Rule, ExplainError> {
         let mut skipped = self.applied.skipped.iter();
         if let Some(skipped) = skipped.find(|skipped| skipped.rule == id) {
@@ -115,22 +163,33 @@ impl Explainer<'_> {
     ) -> Result<Explanation, ExplainError> {
         let mut wanted = BTreeSet::new();
         for id in ids {
-            let position = self.applied.events.iter().position(|one| one.id() == *id);
+            let position = self.positions.get(*id).copied();
             wanted.insert(position.ok_or_else(|| ExplainError::UnknownEvent((*id).to_owned()))?);
         }
         let assumed = silent.map_or_else(Vec::new, |(pattern, entity)| {
             self.assumed(rule, pattern, entity)
         });
-        let case = Case {
+        let mut case = self.case(rule, silent, &assumed);
+        case.selections = rule.patterns.iter().map(|of| self.selection(of)).collect();
+        Ok(case.explanation(&wanted))
+    }
+
+    /// Returns a case without selections.
+    fn case<'s>(
+        &'s self,
+        rule: &'s Rule,
+        silent: Option<(&'s Pattern, &'s str)>,
+        assumed: &'s [Event],
+    ) -> Case<'s> {
+        Case {
             explainer: self,
             rule,
             silent,
-            selections: rule.patterns.iter().map(|of| self.selection(of)).collect(),
-            events: self.applied.events.iter().chain(&assumed).collect(),
+            selections: Vec::new(),
+            events: self.applied.events.iter().chain(assumed).collect(),
             budget: Budget::unlimited(),
             previous: self.correlator.previous(rule, &self.applied.delays),
-        };
-        Ok(case.explanation(&wanted))
+        }
     }
 
     fn selection<'s>(&'s self, pattern: &'s Pattern) -> Selection<'s> {
@@ -183,10 +242,10 @@ enum Step<'a> {
     Sum(&'a Pattern, &'a Count, &'a Sum),
     Absent(&'a Pattern),
     /// The previous rules of the group have no result for the event of the pattern.
-    First(&'a str),
+    First(&'a String),
     NotExplained,
     /// No exception applies to the event of the pattern or to the cause without an event.
-    NotExcluded(&'a str),
+    NotExcluded(&'a String),
 }
 
 /// A rule with the given events, evaluated with one condition after another.
@@ -226,53 +285,82 @@ impl<'a> Case<'a> {
             }
         }
         let (passed, assigned, found, rule) = best.unwrap_or_default();
-        let is_match = passed == steps.len();
         let mut events: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        if !is_match {
-            for &(event, name) in &assigned {
-                events.entry(name.to_owned()).or_default().push(event);
-            }
-        } else if let (Some(found), Some(rule)) = (found, rule) {
-            for (pattern, of) in rule.patterns.into_iter().zip(found.events) {
-                events.insert(pattern.name, of);
-            }
+        if let (Some(found), Some(rule)) = (found, rule) {
+            let names = rule.patterns.into_iter().map(|pattern| pattern.name);
+            events.extend(names.zip(found.events));
         }
-        let is_reported = |(i, step): &(usize, &Step<'_>)| {
-            !matches!(step, Step::Selected | Step::Separate) || *i == passed
-        };
-        let steps_reported = steps.iter().enumerate().filter(is_reported);
-        let conditions = steps_reported.map(|(i, &step)| {
-            let (state, found) = match i.cmp(&passed) {
-                std::cmp::Ordering::Less => {
-                    (ConditionState::Satisfied, self.satisfied(step, &events))
-                }
-                std::cmp::Ordering::Equal => (
-                    ConditionState::Failed,
-                    Some(self.failed(step, &steps[..=i], &assigned, wanted)),
-                ),
-                std::cmp::Ordering::Greater => (ConditionState::NotEvaluated, None),
-            };
-            Condition {
-                requirement: self.requirement(step),
-                state,
-                found,
-            }
-        });
+        if passed == steps.len() {
+            return self.matched(&steps, events);
+        }
+        let mut given: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for &(event, name) in &assigned {
+            given.entry(name.to_owned()).or_default().push(event);
+        }
+        for (name, of) in &events {
+            given.entry(name.clone()).or_insert_with(|| of.clone());
+        }
+        let failed = self.failed(steps[passed], &steps[..=passed], &assigned, wanted);
+        Explanation {
+            conditions: self.conditions(&steps, &given, &events, Some((passed, failed))),
+            selects_events: wanted.is_empty() || passed > 0,
+            events: BTreeMap::new(),
+            ..self.matched(&[], BTreeMap::new())
+        }
+    }
+
+    /// Returns the explanation of a match with these events for each pattern.
+    fn matched(&self, steps: &[Step<'a>], events: BTreeMap<String, Vec<usize>>) -> Explanation {
+        let conditions = self.conditions(steps, &events, &events, None);
+        let ids = |of: Vec<usize>| self.real(&of).map(|event| event.id().to_owned()).collect();
+        let events = events.into_iter().map(|(name, of)| (name, ids(of)));
         Explanation {
             rule: self.rule.id.clone(),
             version: self.rule.version,
-            conditions: conditions.collect(),
-            selects_events: wanted.is_empty() || passed > 0,
-            events: if is_match {
-                let ids = |of: &[usize]| self.real(of).map(|event| event.id().to_owned()).collect();
-                events
-                    .iter()
-                    .map(|(name, of)| (name.clone(), ids(of)))
-                    .collect()
-            } else {
-                BTreeMap::new()
-            },
+            result: None,
+            until: None,
+            conditions,
+            selects_events: true,
+            events: events.collect(),
         }
+    }
+
+    /// `all` contains the events that satisfy the conditions before the failed step, whose
+    /// position is part of `failed`. `events` contains only the given events for each pattern
+    /// with a given event.
+    fn conditions(
+        &self,
+        steps: &[Step<'a>],
+        events: &BTreeMap<String, Vec<usize>>,
+        all: &BTreeMap<String, Vec<usize>>,
+        failed: Option<(usize, Found)>,
+    ) -> Vec<Condition> {
+        let (position, mut failed) = failed.map_or((steps.len(), None), |(at, of)| (at, Some(of)));
+        let mut conditions = Vec::new();
+        for (i, &step) in steps.iter().enumerate() {
+            if matches!(step, Step::Selected | Step::Separate) && i != position {
+                continue;
+            }
+            let events = match step {
+                Step::Count(..) | Step::Sum(..) => all,
+                _ => events,
+            };
+            let (state, found) = match i.cmp(&position) {
+                Ordering::Less => (ConditionState::Satisfied, self.satisfied(step, events)),
+                Ordering::Equal => (ConditionState::Failed, failed.take().unwrap_or_default()),
+                Ordering::Greater => (ConditionState::NotEvaluated, Found::default()),
+            };
+            let (condition_type, patterns, expected) = self.expected(step);
+            conditions.push(Condition {
+                condition_type,
+                patterns: patterns.into_iter().cloned().collect(),
+                requirement: self.requirement(step),
+                expected,
+                state,
+                found,
+            });
+        }
+        conditions
     }
 
     /// Time limits precede relations, because they reduce the number of events to
@@ -626,57 +714,146 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn satisfied(&self, step: Step<'_>, events: &BTreeMap<String, Vec<usize>>) -> Option<String> {
+    /// Returns the type, the pattern names and the required values of a condition.
+    fn expected(&self, step: Step<'a>) -> (ConditionType, Vec<&'a String>, Values) {
+        let patterns = self.rule.patterns.iter();
+        match step {
+            Step::Selected => {
+                let names = patterns.map(|pattern| &pattern.name);
+                (ConditionType::Given, names.collect(), Values::new())
+            }
+            Step::Separate => {
+                let present = patterns.filter(|pattern| pattern.quantity != Quantity::None);
+                let names = present.map(|pattern| &pattern.name);
+                (ConditionType::Source, names.collect(), Values::new())
+            }
+            Step::Pattern(pattern) => {
+                let names = vec![&pattern.name];
+                match self.silent {
+                    Some((silent, entity)) if silent.name == pattern.name => {
+                        let expected = values([("entity", Some(entity.into()))]);
+                        (ConditionType::Silent, names, expected)
+                    }
+                    _ => (ConditionType::Events, names, selected(pattern)),
+                }
+            }
+            Step::Time(TimeLimit { from, to, min, max }) => {
+                let expected = [
+                    ("min_ms", Some((*min).into())),
+                    ("max_ms", Some((*max).into())),
+                ];
+                (ConditionType::Time, vec![from, to], values(expected))
+            }
+            Step::Relation(relation) => related(relation),
+            Step::Count(pattern, count) => {
+                let expected = [
+                    ("gte", Some(count.at_least.into())),
+                    ("distinct", count.distinct.as_ref().map(Into::into)),
+                    ("within_ms", count.within.map(Into::into)),
+                ];
+                (ConditionType::Count, vec![&pattern.name], values(expected))
+            }
+            Step::Sum(pattern, count, Sum { value, at_least }) => {
+                let expected = [
+                    ("value", Some(value.into())),
+                    ("gte", number(*at_least)),
+                    ("within_ms", count.within.map(Into::into)),
+                ];
+                (ConditionType::Sum, vec![&pattern.name], values(expected))
+            }
+            Step::Absent(pattern) => (
+                ConditionType::Absent,
+                vec![&pattern.name],
+                selected(pattern),
+            ),
+            Step::First(name) => (ConditionType::FirstMatch, vec![name], Values::new()),
+            Step::NotExcluded(name) => (ConditionType::Exceptions, vec![name], Values::new()),
+            Step::NotExplained => {
+                let silent = self.silent.map(|(silent, _)| &silent.name);
+                let entity = self.silent.map(|(_, entity)| entity.into());
+                let expected = values([("entity", entity)]);
+                (
+                    ConditionType::Unexplained,
+                    silent.into_iter().collect(),
+                    expected,
+                )
+            }
+        }
+    }
+
+    fn satisfied(&self, step: Step<'_>, events: &BTreeMap<String, Vec<usize>>) -> Found {
         let of = |name: &String| -> &[usize] { events.get(name).map_or(&[], Vec::as_slice) };
         match step {
             Step::Pattern(pattern) => {
                 let ids: Vec<&str> = self.real(of(&pattern.name)).map(Event::id).collect();
-                (!ids.is_empty()).then(|| ids.join(", "))
+                if ids.is_empty() {
+                    return Found::default();
+                }
+                Found::text(ids.join(", ")).with("events", ConditionValue::from_iter(ids))
             }
-            Step::Time(limit) => self.differences(of(&limit.from), of(&limit.to)),
+            Step::Time(limit) => self
+                .differences(of(&limit.from), of(&limit.to))
+                .unwrap_or_default(),
             Step::Relation(relation) => match relation {
                 Relation::Same { field, of: names } => {
                     let all: Vec<usize> = names.iter().flat_map(of).copied().collect();
-                    Some(self.common_values(field, &all))
+                    let common = self.common_values(field, &all);
+                    let found = Found::text(texts(&common));
+                    if common.is_empty() {
+                        return found;
+                    }
+                    found.with("common", ConditionValue::from_iter(&common))
                 }
                 Relation::Different { field, of: names }
                 | Relation::Shared { field, of: names } => {
                     let events = names.iter().flat_map(of).copied();
                     let real = self.explainer.applied.events.len();
-                    Some(self.each_value(field, events.filter(|&event| event < real)))
+                    self.each_value(field, events.filter(|&event| event < real))
                 }
                 Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
-                    let entities = |name| {
+                    let entities = |name| -> BTreeSet<&str> {
                         let entities = of(name).iter().map(|&event| self.events[event].entity());
-                        quoted(&entities.collect::<BTreeSet<_>>())
+                        entities.collect()
                     };
-                    Some(format!("{} to {}", entities(from), entities(to)))
+                    let (from, to) = (entities(from), entities(to));
+                    let mut found = Found::text(format!("{} to {}", quoted(&from), quoted(&to)));
+                    for (name, entities) in [("from", from), ("to", to)] {
+                        if !entities.is_empty() {
+                            found = found.with(name, ConditionValue::from_iter(entities));
+                        }
+                    }
+                    found
                 }
-                Relation::Function { .. } => None,
+                Relation::Function { .. } => Found::default(),
             },
             Step::Count(pattern, count) => {
                 let events = of(&pattern.name);
-                Some(match &count.distinct {
-                    Some(field) => {
-                        let values = events.iter().flat_map(|&event| {
-                            matching::values(self.events[event], field, self.topology())
-                        });
-                        quoted(&values.map(|value| value.to_string()).collect())
-                    }
-                    None => format!("{} events", events.len()),
-                })
+                let Some(field) = &count.distinct else {
+                    return Found::text(format!("{} events", events.len()))
+                        .with("count", events.len());
+                };
+                let distinct = events.iter().flat_map(|&event| {
+                    matching::values(self.events[event], field, self.topology())
+                });
+                let distinct: BTreeSet<Value> = distinct.collect();
+                Found::text(texts(&distinct))
+                    .with("count", distinct.len())
+                    .with("values", ConditionValue::from_iter(&distinct))
             }
             Step::Sum(pattern, _, sum) => {
                 let events: Vec<&Event> = self.real(of(&pattern.name)).collect();
                 let total = matching::sums(&events, &sum.value, None, f64::MIN);
-                total.first().map(|&total| rounded(total))
+                total.first().map_or_else(Found::default, |&total| {
+                    let total = rounded(total);
+                    sum_found(total.to_string(), total)
+                })
             }
             Step::Selected
             | Step::Separate
             | Step::Absent(_)
             | Step::First(_)
             | Step::NotExplained
-            | Step::NotExcluded(_) => None,
+            | Step::NotExcluded(_) => Found::default(),
         }
     }
 
@@ -687,24 +864,25 @@ impl<'a> Case<'a> {
         steps: &[Step<'_>],
         assigned: &[(usize, &str)],
         wanted: &BTreeSet<usize>,
-    ) -> String {
+    ) -> Found {
         let of = |name: &String| -> Vec<usize> {
             let assigned = assigned.iter().filter(|(_, of)| of == name);
             assigned.map(|(event, _)| *event).collect()
         };
         let is_silent = |name: &String| self.silent.is_some_and(|(silent, _)| silent.name == *name);
-        let others = || "no other events satisfy this and the previous conditions".to_owned();
+        let others = || Found::text("no other events satisfy this and the previous conditions");
         match step {
             Step::Selected => self.unselected(wanted),
             Step::Pattern(pattern) if is_silent(&pattern.name) => {
-                "an origin cannot be a cause without an event".to_owned()
+                Found::text("an origin cannot be a cause without an event")
             }
-            Step::Pattern(_) => "no event".to_owned(),
-            Step::Separate => "the events have the same source".to_owned(),
+            Step::Pattern(_) => Found::text("no event"),
+            Step::Separate => Found::text("the events have the same source"),
             Step::Time(limit) => {
                 if is_silent(&limit.from) || is_silent(&limit.to) {
-                    return "no time of the cause satisfies the time limits for all events"
-                        .to_owned();
+                    return Found::text(
+                        "no time of the cause satisfies the time limits for all events",
+                    );
                 }
                 self.differences(&of(&limit.from), &of(&limit.to))
                     .unwrap_or_else(others)
@@ -735,13 +913,16 @@ impl<'a> Case<'a> {
                         high = middle;
                     }
                 }
-                format!("at most {low}")
+                Found::text(format!("at most {low}")).with("count", low)
             }
             Step::Sum(pattern, count, sum) => self
                 .largest_sum(pattern, count, sum, steps, assigned)
                 .map_or_else(
-                    || format!("no event has a number `{}`", sum.value),
-                    |sum| format!("at most {}", rounded(sum)),
+                    || Found::text(format!("no event has a number `{}`", sum.value)),
+                    |sum| {
+                        let sum = rounded(sum);
+                        sum_found(format!("at most {sum}"), sum)
+                    },
                 ),
             Step::Absent(pattern) => self.present(pattern, steps, assigned),
             Step::First(name) => self.preceded(name, assigned),
@@ -750,9 +931,10 @@ impl<'a> Case<'a> {
                 let (_, entity) = self.silent.unwrap_or((&self.rule.patterns[0], ""));
                 let causes = self.explaining(entity, assigned);
                 if causes.is_empty() {
-                    "separate causes explain the events".to_owned()
+                    Found::text("separate causes explain the events")
                 } else {
-                    format!("{} explains the events", causes.join(", "))
+                    Found::text(format!("{} explains the events", causes.join(", ")))
+                        .with("events", ConditionValue::from_iter(causes))
                 }
             }
         }
@@ -798,57 +980,74 @@ impl<'a> Case<'a> {
         Some(low)
     }
 
-    fn unselected(&self, wanted: &BTreeSet<usize>) -> String {
+    fn unselected(&self, wanted: &BTreeSet<usize>) -> Found {
         let is_unselected = |event: &&usize| {
             let (absent, present) = self.selecting(**event);
             absent.is_empty() && present.is_empty()
         };
-        let unselected: Vec<String> = wanted
-            .iter()
-            .filter(is_unselected)
-            .map(|&event| {
-                let event = self.events[event];
-                self.compared(event)
-                    .unwrap_or_else(|| format!("{} (kind `{}`)", event.id(), event.kind()))
-            })
-            .collect();
-        if unselected.is_empty() {
-            "several events are given for an entry with a single event".to_owned()
-        } else {
-            format!("no entry selects {}", unselected.join(", "))
+        let (mut unselected, mut not_selected) = (Vec::new(), Values::new());
+        for &event in wanted.iter().filter(is_unselected) {
+            let event = self.events[event];
+            let (reason, found) = self.compared(event).unwrap_or_else(|| {
+                let kind = [("kind", Some(event.kind().into()))];
+                (format!("kind `{}`", event.kind()), values(kind))
+            });
+            unselected.push(format!("{} ({reason})", event.id()));
+            not_selected.insert(event.id().to_owned(), ConditionValue::Map(found));
         }
+        if unselected.is_empty() {
+            return Found::text("several events are given for an entry with a single event");
+        }
+        Found::text(format!("no entry selects {}", unselected.join(", ")))
+            .with("not_selected", ConditionValue::Map(not_selected))
     }
 
     /// Describes the comparison with a group that excludes the event. Returns `None`
     /// if the event is excluded by another condition.
-    fn compared(&self, event: &Event) -> Option<String> {
+    fn compared(&self, event: &Event) -> Option<(String, Values)> {
         let mut selections = self.selections.iter();
         let selection = selections.find(|of| of.contains_alone(event))?;
-        let reason = selection.comparisons(event).find_map(|(limit, found)| {
-            let value = &limit.value;
-            Some(match found {
+        selection.comparisons(event).find_map(|(limit, found)| {
+            let name = &limit.value;
+            let (text, found) = match found {
                 Comparison::Median { is_met: true, .. } => return None,
                 Comparison::Median {
                     median, members, ..
-                } => format!(
-                    "`{value}` is {}, and the median of {members} other members is {}",
-                    event.value(value)?,
-                    rounded(median)
-                ),
-                Comparison::TooFew(members) => {
-                    format!("the number of other members with `{value}` is {members}")
+                } => {
+                    let (value, median) = (event.value(name)?, rounded(median));
+                    (
+                        format!(
+                            "`{name}` is {value}, and the median of {members} other members is \
+                             {median}"
+                        ),
+                        values([
+                            ("found", Some(value.into())),
+                            ("median", number(median)),
+                            ("members", Some(members.into())),
+                        ]),
+                    )
                 }
-                Comparison::Undecided(end) => format!(
-                    "the comparison of `{value}` ends at {end}, after the end of the events at {}",
-                    self.explainer.as_of
+                Comparison::TooFew(members) => (
+                    format!("the number of other members with `{name}` is {members}"),
+                    values([("members", Some(members.into()))]),
                 ),
-            })
-        })?;
-        Some(format!("{} ({reason})", event.id()))
+                Comparison::Undecided(end) => (
+                    format!(
+                        "the comparison of `{name}` ends at {end}, after the end of the events at \
+                         {}",
+                        self.explainer.as_of
+                    ),
+                    values([("until", Some(end.into()))]),
+                ),
+            };
+            let mut found = found;
+            found.insert("value".to_owned(), name.into());
+            Some((text, found))
+        })
     }
 
     /// Returns the smallest and the largest time between the events.
-    fn differences(&self, from: &[usize], to: &[usize]) -> Option<String> {
+    fn differences(&self, from: &[usize], to: &[usize]) -> Option<Found> {
         if self.real(from).chain(self.real(to)).count() < from.len() + to.len() {
             return None;
         }
@@ -856,17 +1055,18 @@ impl<'a> Case<'a> {
             let from = self.events[from].at();
             to.iter().map(move |&to| self.events[to].at().since(from))
         });
-        let differences: BTreeSet<_> = differences.collect();
-        let (first, last) = (differences.first()?, differences.last()?);
-        Some(if first == last {
+        let differences: BTreeSet<TimeSpan> = differences.collect();
+        let (&first, &last) = (differences.first()?, differences.last()?);
+        let text = if first == last {
             first.to_string()
         } else {
             format!("{first} to {last}")
-        })
+        };
+        Some(Found::text(text).with("min_ms", first).with("max_ms", last))
     }
 
-    fn common_values(&self, field: &Field, events: &[usize]) -> String {
-        let mut common: Option<BTreeSet<String>> = None;
+    fn common_values(&self, field: &Field, events: &[usize]) -> BTreeSet<Value> {
+        let mut common: Option<BTreeSet<Value>> = None;
         for &event in events {
             let values = self.values(field, event).0;
             common = Some(match common {
@@ -874,30 +1074,32 @@ impl<'a> Case<'a> {
                 None => values,
             });
         }
-        quoted(&common.unwrap_or_default())
+        common.unwrap_or_default()
     }
 
     /// Lists each event with its values.
-    fn each_value(&self, field: &Field, events: impl IntoIterator<Item = usize>) -> String {
-        let describe = |event: usize| {
+    fn each_value(&self, field: &Field, events: impl IntoIterator<Item = usize>) -> Found {
+        let (mut described, mut by_event) = (Vec::new(), Values::new());
+        for event in events {
             let event = self.events[event];
             let values = matching::values(event, field, self.topology());
-            let values = values.iter().map(ToString::to_string).collect();
-            format!("{}: {}", event.id(), quoted(&values))
-        };
-        let described: Vec<String> = events.into_iter().map(describe).collect();
-        described.join(", ")
+            described.push(format!("{}: {}", event.id(), texts(&values)));
+            by_event.insert(event.id().to_owned(), ConditionValue::from_iter(&values));
+        }
+        let found = Found::text(described.join(", "));
+        if by_event.is_empty() {
+            return found;
+        }
+        found.with("values", ConditionValue::Map(by_event))
     }
 
     /// Returns the values used for a comparison and the excluded values.
-    fn values(&self, field: &Field, event: usize) -> (BTreeSet<String>, BTreeSet<String>) {
+    fn values(&self, field: &Field, event: usize) -> (BTreeSet<Value>, BTreeSet<Value>) {
         let ignored = self.explainer.applied.ignored.get(field);
-        let (excluded, used): (Vec<_>, Vec<_>) =
-            matching::values(self.events[event], field, self.topology())
-                .into_iter()
-                .partition(|value| ignored.is_some_and(|all| all.contains(value)));
-        let texts = |values: Vec<crate::Value>| values.iter().map(ToString::to_string).collect();
-        (texts(used), texts(excluded))
+        let values = matching::values(self.events[event], field, self.topology());
+        let is_ignored = |value: &Value| ignored.is_some_and(|all| all.contains(value));
+        let (excluded, used) = values.into_iter().partition(is_ignored);
+        (used, excluded)
     }
 
     /// Describes a failed relation. Returns `None` if an event of the relation is
@@ -907,22 +1109,36 @@ impl<'a> Case<'a> {
         relation: &Relation,
         of: &impl Fn(&String) -> Vec<usize>,
         is_silent: &impl Fn(&String) -> bool,
-    ) -> Option<String> {
+    ) -> Option<Found> {
         match relation {
             Relation::Same { field, of: names } | Relation::Shared { field, of: names } => {
                 let events: Vec<usize> = names.iter().flat_map(of).collect();
-                let describe = |&event: &usize| {
-                    let (used, excluded) = self.values(field, event);
-                    let id = self.events[event].id();
-                    if used.is_empty() && !excluded.is_empty() {
-                        format!("{id}: {} (excluded by `ignore`)", quoted(&excluded))
-                    } else {
-                        format!("{id}: {}", quoted(&used))
-                    }
-                };
-                let described: Vec<String> = events.iter().map(describe).collect();
                 let is_empty = |&event: &usize| self.values(field, event).0.is_empty();
-                (events.len() > 1 || events.iter().any(is_empty)).then(|| described.join(", "))
+                if events.len() < 2 && !events.iter().any(is_empty) {
+                    return None;
+                }
+                let (mut used, mut ignored) = (Values::new(), Values::new());
+                let mut described = Vec::new();
+                for event in events {
+                    let (of_event, excluded) = self.values(field, event);
+                    let id = self.events[event].id();
+                    described.push(if of_event.is_empty() && !excluded.is_empty() {
+                        format!("{id}: {} (excluded by `ignore`)", texts(&excluded))
+                    } else {
+                        format!("{id}: {}", texts(&of_event))
+                    });
+                    used.insert(id.to_owned(), ConditionValue::from_iter(&of_event));
+                    if !excluded.is_empty() {
+                        ignored.insert(id.to_owned(), ConditionValue::from_iter(&excluded));
+                    }
+                }
+                let found = Found::text(described.join(", "));
+                let found = found.with("values", ConditionValue::Map(used));
+                Some(if ignored.is_empty() {
+                    found
+                } else {
+                    found.with("ignored", ConditionValue::Map(ignored))
+                })
             }
             Relation::Different { field, of: names } => {
                 let mut seen: BTreeSet<crate::Value> = BTreeSet::new();
@@ -950,7 +1166,7 @@ impl<'a> Case<'a> {
                     }
                 };
                 let (from, to) = (entities(from), entities(to));
-                let mut failed = Vec::new();
+                let (mut failed, mut unreachable) = (Vec::new(), Values::new());
                 for from in &from {
                     let (reached, text) = match relation {
                         Relation::CutOff { kind, .. } => {
@@ -968,9 +1184,13 @@ impl<'a> Case<'a> {
                         .collect();
                     if !missing.is_empty() {
                         failed.push(format!("`{from}` {text} {}", quoted(&missing)));
+                        let missing = ConditionValue::from_iter(missing);
+                        unreachable.insert((*from).to_owned(), missing);
                     }
                 }
-                (!failed.is_empty()).then(|| failed.join(", "))
+                (!failed.is_empty()).then(|| {
+                    Found::text(failed.join(", ")).with("missing", ConditionValue::Map(unreachable))
+                })
             }
             Relation::Function { name, of: names } => {
                 let mut given: Vec<Vec<&Event>> = vec![Vec::new()];
@@ -990,20 +1210,28 @@ impl<'a> Case<'a> {
                     format!("({})", ids.join(", "))
                 };
                 let rejected: Vec<String> = given.iter().map(ids).collect();
-                (!rejected.is_empty()).then(|| format!("`false` for {}", rejected.join(", ")))
+                (!rejected.is_empty()).then(|| {
+                    let ids = |events: &Vec<&Event>| -> ConditionValue {
+                        events.iter().map(|event| event.id()).collect()
+                    };
+                    let events: ConditionValue = given.iter().map(ids).collect();
+                    Found::text(format!("`false` for {}", rejected.join(", ")))
+                        .with("rejected", events)
+                })
             }
         }
     }
 
     /// Describes why an absence is not confirmed.
-    fn present(&self, pattern: &Pattern, steps: &[Step<'_>], assigned: &[(usize, &str)]) -> String {
+    fn present(&self, pattern: &Pattern, steps: &[Step<'_>], assigned: &[(usize, &str)]) -> Found {
         let mut rule = self.partial(steps);
         let end_of_time = self.given(Timestamp::from_millis(i64::MAX));
         if let Some(found) = matching::first_match(&rule, &end_of_time, assigned) {
-            return format!(
+            return Found::text(format!(
                 "the absence is confirmed at {}, after the end of the events at {}",
                 found.at, self.explainer.as_of
-            );
+            ))
+            .with("until", found.at);
         }
         let absent = rule.patterns.iter().position(|of| of.name == pattern.name);
         if let Some(absent) = absent {
@@ -1011,36 +1239,43 @@ impl<'a> Case<'a> {
             let given = self.given(self.explainer.as_of);
             if let Some(found) = matching::first_match(&rule, &given, assigned) {
                 let ids: Vec<&str> = self.real(&found.events[absent]).map(Event::id).collect();
-                return ids.join(", ");
+                return Found::text(ids.join(", ")).with("events", ConditionValue::from_iter(ids));
             }
         }
-        "an event occurred".to_owned()
+        Found::text("an event occurred")
     }
 
     /// Describes the result of a previous rule for the event of the pattern `name`.
-    fn preceded(&self, name: &str, assigned: &[(usize, &str)]) -> String {
+    fn preceded(&self, name: &str, assigned: &[(usize, &str)]) -> Found {
         let given = self.given(self.explainer.as_of);
         let found = matching::first_match(self.rule, &given, assigned);
         let Some(base) = found.and_then(|found| self.base(name, &found)) else {
-            return "a previous rule has a result".to_owned();
+            return Found::text("a previous rule has a result");
         };
         match self.first_result(base) {
             Some((rule, Some(created))) => {
-                format!("rule `{rule}` has the result {}", self.events[created].id())
+                let id = self.events[created].id();
+                Found::text(format!("rule `{rule}` has the result {id}"))
+                    .with("rule", rule)
+                    .with("result", id)
             }
             Some((rule, None)) => {
-                format!("rule `{rule}` has a result that an exception excludes")
+                let text = format!("rule `{rule}` has a result that an exception excludes");
+                Found::text(text).with("rule", rule)
             }
-            None => format!(
-                "the previous rules are decided at {}, after the end of the events at {}",
-                decision(&self.previous, self.events[base]),
-                self.explainer.as_of
-            ),
+            None => {
+                let until = decision(&self.previous, self.events[base]);
+                Found::text(format!(
+                    "the previous rules are decided at {until}, after the end of the events at {}",
+                    self.explainer.as_of
+                ))
+                .with("until", until)
+            }
         }
     }
 
     /// Describes the exception that applies to the pattern `name`.
-    fn excepted(&self, name: &str, assigned: &[(usize, &str)]) -> String {
+    fn excepted(&self, name: &str, assigned: &[(usize, &str)]) -> Found {
         let given = self.given(self.explainer.as_of);
         let is_first = |found: &Match| self.is_first(name, found);
         let silent = self.silent_matches(assigned);
@@ -1053,8 +1288,11 @@ impl<'a> Case<'a> {
             found.and_then(|found| self.exception(&found))
         };
         exception.map_or_else(
-            || "an exception applies".to_owned(),
-            |exception| format!("the exception `{}` applies", exception.reason()),
+            || Found::text("an exception applies"),
+            |exception| {
+                let reason = exception.reason();
+                Found::text(format!("the exception `{reason}` applies")).with("reason", reason)
+            },
         )
     }
 
@@ -1077,6 +1315,55 @@ impl<'a> Case<'a> {
             .filter(|cause: &&Event| cause.entity() == entity)
             .map(Event::id)
             .collect()
+    }
+}
+
+/// Returns the kinds, the tags and the limits that select the events of a pattern.
+fn selected(pattern: &Pattern) -> Values {
+    let list = |names: &BTreeSet<String>| (!names.is_empty()).then(|| names.iter().collect());
+    let mut limits = Values::new();
+    for limit in &pattern.limits {
+        limits.insert(limit.value.clone(), limit.into());
+    }
+    values([
+        ("kinds", list(&pattern.kinds)),
+        ("tags", list(&pattern.tags)),
+        (
+            "values",
+            (!limits.is_empty()).then_some(ConditionValue::Map(limits)),
+        ),
+    ])
+}
+
+fn related(relation: &Relation) -> (ConditionType, Vec<&String>, Values) {
+    let field = |field: &Field| values([("field", Some(field.into()))]);
+    match relation {
+        Relation::Same { field: name, of } => {
+            (ConditionType::Same, of.iter().collect(), field(name))
+        }
+        Relation::Different { field: name, of } => {
+            (ConditionType::Different, of.iter().collect(), field(name))
+        }
+        Relation::Shared { field: name, of } => {
+            (ConditionType::Shared, of.iter().collect(), field(name))
+        }
+        Relation::Linked {
+            kind,
+            from,
+            to,
+            hops,
+        } => {
+            let expected = [("link", Some(kind.into())), ("hops", Some((*hops).into()))];
+            (ConditionType::Linked, vec![from, to], values(expected))
+        }
+        Relation::CutOff { kind, from, to } => {
+            let expected = values([("link", Some(kind.into()))]);
+            (ConditionType::CutOff, vec![from, to], expected)
+        }
+        Relation::Function { name, of } => {
+            let expected = values([("name", Some(name.into()))]);
+            (ConditionType::Function, of.iter().collect(), expected)
+        }
     }
 }
 
@@ -1165,117 +1452,26 @@ fn quoted<T: AsRef<str>>(names: &BTreeSet<T>) -> String {
     names.join(", ")
 }
 
-/// The conditions of a rule, evaluated for given events.
-///
-/// The conditions are evaluated in order. Each condition is evaluated together
-/// with the previous conditions, and the evaluation ends at the first failed
-/// condition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Explanation {
-    rule: String,
-    version: u32,
-    events: BTreeMap<String, Vec<String>>,
-    conditions: Vec<Condition>,
-    selects_events: bool,
-}
-
-impl Explanation {
-    /// Returns the id of the rule.
-    pub fn rule(&self) -> &str {
-        &self.rule
-    }
-
-    /// Returns the version of the rule.
-    pub fn version(&self) -> u32 {
-        self.version
-    }
-
-    /// Returns `true` if one match of the rule contains all given events. A given
-    /// event that only an absent entry selects is not part of a match. The result
-    /// is `true` if this event does not prevent the match.
-    pub fn is_match(&self) -> bool {
-        self.failed().is_none()
-    }
-
-    /// Returns the ids of the events of one match for each pattern name. The
-    /// result is empty if the rule does not match.
-    pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
-        &self.events
-    }
-
-    /// Returns all conditions in the order of evaluation.
-    pub fn conditions(&self) -> &[Condition] {
-        &self.conditions
-    }
-
-    /// Returns the first failed condition, or `None` if the rule matches.
-    pub fn failed(&self) -> Option<&Condition> {
-        let mut conditions = self.conditions.iter();
-        conditions.find(|condition| condition.state == ConditionState::Failed)
-    }
-
-    /// Returns `true` if the entries of the rule select all given events.
-    pub fn selects_events(&self) -> bool {
-        self.selects_events
-    }
-}
-
-/// A condition of a rule with its result. The texts are intended for display and
-/// can change between versions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Condition {
-    requirement: String,
-    state: ConditionState,
-    found: Option<String>,
-}
-
-impl Condition {
-    /// Returns a description of the condition.
-    pub fn requirement(&self) -> &str {
-        &self.requirement
-    }
-
-    /// Returns the result.
-    pub fn state(&self) -> ConditionState {
-        self.state
-    }
-
-    /// Returns the events or values that determined the result.
-    pub fn found(&self) -> Option<&str> {
-        self.found.as_deref()
-    }
-}
-
-/// The result of a [`Condition`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConditionState {
-    /// The condition and all previous conditions are satisfied.
-    Satisfied,
-    /// The condition is not satisfied together with the previous conditions.
-    Failed,
-    /// A previous condition failed.
-    NotEvaluated,
-}
-
-impl fmt::Display for ConditionState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Self::Satisfied => "satisfied",
-            Self::Failed => "failed",
-            Self::NotEvaluated => "not evaluated",
-        })
-    }
-}
-
 fn within(count: &Count) -> String {
     let span = count.within;
     span.map_or_else(String::new, |span| format!(" within {span}"))
 }
 
-/// Formats the number with 12 significant digits, which omits rounding errors.
-fn rounded(number: f64) -> String {
+/// Returns the number with 12 significant digits, which omits rounding errors.
+fn rounded(number: f64) -> f64 {
     let digits = format!("{number:.11e}");
-    digits.parse().unwrap_or(number).to_string()
+    digits.parse().unwrap_or(number)
+}
+
+fn sum_found(text: String, sum: f64) -> Found {
+    Found {
+        text: Some(text),
+        values: values([("sum", number(sum))]),
+    }
+}
+
+fn texts(values: &BTreeSet<Value>) -> String {
+    quoted(&values.iter().map(ToString::to_string).collect())
 }
 
 /// An error in the request for an explanation.
@@ -1286,6 +1482,8 @@ pub enum ExplainError {
     UnknownRule(String),
     /// No input event or created event has this id.
     UnknownEvent(String),
+    /// No created or provisional result has this id.
+    UnknownResult(String),
     /// The rule does not accept a cause without an event.
     NotSilent(String),
     /// The rule was skipped.
@@ -1297,6 +1495,7 @@ impl fmt::Display for ExplainError {
         match self {
             Self::UnknownRule(id) => write!(f, "rule `{id}` does not exist"),
             Self::UnknownEvent(id) => write!(f, "event `{id}` does not exist"),
+            Self::UnknownResult(id) => write!(f, "result `{id}` does not exist"),
             Self::NotSilent(id) => {
                 write!(f, "rule `{id}` does not accept a cause without an event")
             }

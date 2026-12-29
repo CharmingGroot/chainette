@@ -1323,3 +1323,91 @@ rules:
     assert_eq!(found["provisional"], expected);
     assert_eq!(found["created"], serde_json::json!([]));
 }
+
+#[test]
+fn an_explanation_is_printed_as_json_and_for_one_result() {
+    let rules = file(
+        "explain-values.yaml",
+        "
+rules:
+  - id: repeated-failure
+    events:
+      - { as: last, kind: job_failed }
+      - { as: earlier, kind: job_failed, count: { gte: 2 } }
+    relate: [{ same: entity, of: [last, earlier] }]
+    time: [{ from: earlier, to: last, min: 1s, max: 10m }]
+    emit: { kind: unstable_job, entity: last }
+  - id: open
+    provisional: true
+    events: [{ as: a, kind: job_failed }, { as: c, kind: job_completed, count: 0 }]
+    relate: [{ same: entity, of: [a, c] }]
+    time: [{ from: a, to: c, max: 1h }]
+    emit: { kind: open_job, entity: a }
+",
+    );
+    let line = |id: i32| {
+        format!(
+            r#"{{"id": "{id}", "at": "2026-01-05T10:0{}:00Z", "kind": "job_failed", "entity": "a"}}"#,
+            2 * (id - 1)
+        ) + "\n"
+    };
+    let events: String = (1..=4).map(line).collect();
+    let explain = |options: &[&str], ids: &[&str]| {
+        let mut arguments = vec!["explain", "--rules", &rules];
+        arguments.extend(options);
+        arguments.push("-");
+        arguments.extend(ids);
+        result(&run_with_input(&arguments, &events))
+    };
+    let values = |options: &[&str], ids: &[&str]| -> Value {
+        let (code, text, error) = explain(options, ids);
+        assert_eq!((code, error.as_str()), (0, ""));
+        serde_json::from_str(&text).unwrap()
+    };
+    let found = values(&["--json", "--result", "repeated-failure#4"], &[]);
+    assert_eq!(found["as_of"], "2026-01-05T10:06:00Z");
+    let explanation = &found["explanations"][0];
+    assert_eq!(explanation["result"], "repeated-failure#4");
+    assert_eq!(explanation["until"], Value::Null);
+    let from = serde_json::json!({ "earlier": ["1", "2", "3"], "last": ["4"] });
+    assert_eq!(explanation["from"], from);
+    let count = serde_json::json!({
+        "type": "count", "entries": ["earlier"], "state": "satisfied",
+        "expected": { "gte": 2 }, "found": { "count": 3 },
+        "text": "`earlier` has at least 2 events: 3 events",
+    });
+    assert_eq!(explanation["conditions"][4], count);
+
+    let (code, text, _) = explain(&["--result=open#4"], &[]);
+    let note = "  note: a later event can change this result until 2026-01-05T11:06:00Z\n";
+    assert!(code == 0 && text.starts_with("rule open matches\n") && text.ends_with(note));
+
+    let found = values(&["--json"], &["2"]);
+    let rules: Vec<_> = found["explanations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| (one["rule"].as_str().unwrap(), one["matches"].as_bool()))
+        .collect();
+    assert_eq!(
+        rules,
+        [("open", Some(false)), ("repeated-failure", Some(true))]
+    );
+    let found = values(&["--json", "--rule=open"], &["2"]);
+    assert_eq!(found["explanations"].as_array().unwrap().len(), 1);
+    let found = values(&["--json", "--max-comparisons=1"], &["2"]);
+    assert_eq!(found["skipped"][1]["rule"], "repeated-failure");
+
+    let (code, text, error) = explain(&["--result", "2", "--json"], &[]);
+    assert_eq!((code, text.as_str()), (1, ""));
+    assert_eq!(error, "result `2` does not exist\n");
+    for (options, ids, other) in [
+        (&["--result=x", "--rule=open"][..], &[][..], "`--rule`"),
+        (&["--result=x", "--silent=a"], &[], "`--silent`"),
+        (&["--result=x"], &["2"], "the ids of events"),
+    ] {
+        let (code, _, error) = explain(options, ids);
+        let expected = format!("error: `--result` cannot be combined with {other}\n");
+        assert!(code == 2 && error.starts_with(&expected), "{error}");
+    }
+}

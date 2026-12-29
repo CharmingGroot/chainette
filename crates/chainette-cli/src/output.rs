@@ -220,6 +220,12 @@ pub fn explanation_text(explanation: &Explanation, can_be_silent: bool) -> Strin
         }
         text.push('\n');
     }
+    if let Some(until) = explanation.until() {
+        let _ = writeln!(
+            text,
+            "  note: a later event can change this result until {until}"
+        );
+    }
     if can_be_silent {
         text += "  note: `--silent <entity>` evaluates a cause without an event\n";
     }

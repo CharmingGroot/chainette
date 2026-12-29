@@ -14,9 +14,11 @@ use std::time::SystemTime;
 
 use arguments::{Arguments, Command};
 use chainette::{
-    Correlator, EventError, ExplainError, Explanation, Report, Rule, RuleFile, TimeSpan, Timestamp,
+    Correlator, EventError, ExplainError, Explanation, Report, RuleFile, Skipped, TimeSpan,
+    Timestamp,
 };
 use input::Events;
+use serde::Serialize;
 
 /// The accepted difference between the clocks of the event sources and this computer.
 const MAX_CLOCK_DIFFERENCE: TimeSpan = TimeSpan::from_mins(5);
@@ -96,7 +98,7 @@ fn run(arguments: &Arguments) -> Result {
         std::fs::write(path, page).map_err(|error| format!("{path}: {error}"))?;
     }
     let text = if arguments.json {
-        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())? + "\n"
+        json(&report)?
     } else {
         output::report_text(&report, &input.events)
     };
@@ -139,40 +141,68 @@ fn explain(arguments: &Arguments) -> Result {
         Some(entity) => explainer.explain_silent(rule, entity, &ids),
         None => explainer.explain(rule, &ids),
     };
-    let text = |rule: &Rule, explanation: &Explanation| {
-        let can_be_silent = rule.accepts_silent_cause() && arguments.silent.is_none();
-        output::explanation_text(explanation, can_be_silent && !explanation.is_match())
-    };
-    let mut texts = Vec::new();
     let mut skipped = Vec::new();
-    if let Some(rule) = &arguments.rule {
-        let explanation = explain(rule).map_err(|error| error.to_string())?;
-        let mut rules = correlator.rules().rules().iter();
-        let rule = rules.find(|known| known.id() == rule);
-        texts.extend(rule.map(|rule| text(rule, &explanation)));
-        return Ok((texts.concat(), ExitCode::SUCCESS));
-    }
-    for rule in correlator.rules().rules() {
-        if arguments.silent.is_some() && !rule.accepts_silent_cause() {
-            continue;
-        }
-        let explanation = match explain(rule.id()) {
-            Ok(explanation) => explanation,
-            Err(ExplainError::Skipped(rule)) => {
-                skipped.push(format!("skipped: {rule}\n"));
+    let explanations = if let Some(id) = &arguments.result {
+        vec![
+            explainer
+                .explain_result(id)
+                .map_err(|error| error.to_string())?,
+        ]
+    } else if let Some(rule) = &arguments.rule {
+        vec![explain(rule).map_err(|error| error.to_string())?]
+    } else {
+        let mut explanations = Vec::new();
+        for rule in correlator.rules().rules() {
+            if arguments.silent.is_some() && !rule.accepts_silent_cause() {
                 continue;
             }
-            Err(error) => return Err(error.to_string()),
-        };
-        if explanation.selects_events() {
-            texts.push(text(rule, &explanation));
+            match explain(rule.id()) {
+                Ok(explanation) if explanation.selects_events() => explanations.push(explanation),
+                Ok(_) => {}
+                Err(ExplainError::Skipped(rule)) => skipped.push(rule),
+                Err(error) => return Err(error.to_string()),
+            }
         }
+        explanations
+    };
+    if arguments.json {
+        let explained = Explained {
+            as_of: as_of.to_string(),
+            explanations,
+            skipped,
+        };
+        return Ok((json(&explained)?, ExitCode::SUCCESS));
     }
-    if texts.is_empty() {
-        texts.push("no rule selects all given events\n".to_owned());
+    let can_be_silent = |explanation: &Explanation| {
+        let mut rules = correlator.rules().rules().iter();
+        !explanation.is_match()
+            && arguments.silent.is_none()
+            && rules.any(|rule| rule.id() == explanation.rule() && rule.accepts_silent_cause())
+    };
+    let texts = explanations
+        .iter()
+        .map(|explanation| output::explanation_text(explanation, can_be_silent(explanation)));
+    let mut text: String = texts.collect();
+    if text.is_empty() {
+        text.push_str("no rule selects all given events\n");
     }
-    texts.extend(skipped);
-    Ok((texts.concat(), ExitCode::SUCCESS))
+    for rule in skipped {
+        text.push_str(&format!("skipped: {rule}\n"));
+    }
+    Ok((text, ExitCode::SUCCESS))
+}
+
+/// The output of `explain --json`.
+#[derive(Serialize)]
+struct Explained {
+    as_of: String,
+    explanations: Vec<Explanation>,
+    skipped: Vec<Skipped>,
+}
+
+fn json(value: &impl Serialize) -> std::result::Result<String, String> {
+    let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    Ok(text + "\n")
 }
 
 fn report(
