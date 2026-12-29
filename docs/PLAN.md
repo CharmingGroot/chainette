@@ -37,7 +37,8 @@ group.
 ```
 
 `first_match` contains an ordered list of rules, of which only the first match has a
-result for an event.
+result for an event. `exceptions` excludes results by entity, value or period. The report
+lists the excluded results with a reason.
 
 The rule format has no expression language. Conditions that the components do not
 support are implemented as Rust functions and registered by the application.
@@ -121,7 +122,7 @@ A module depends only on modules in the rows above.
 | `budget` | limit for the comparisons of a rule |
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
-| `report` | incidents, findings, pending rules, unexplained events |
+| `report` | incidents, findings, pending rules, excluded results, unexplained events |
 | `json` | serialization of the report (feature `serde`) |
 | `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |

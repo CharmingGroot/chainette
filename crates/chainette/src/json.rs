@@ -3,8 +3,8 @@ use std::fmt::Display;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
-    Cause, Event, EventError, Finding, IgnoredValue, Impact, Incident, Link, Pending, Report,
-    SkipReason, Skipped, Value, Warning, WarningKind,
+    Cause, Event, EventError, Excluded, Finding, IgnoredValue, Impact, Incident, Link, Pending,
+    Report, SkipReason, Skipped, Value, Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -29,6 +29,7 @@ object!(Report, |report| {
     impacts: report.impacts.iter().map(ImpactOf).collect::<Vec<_>>(),
     created: report.created,
     pending: report.pending,
+    excluded: report.excluded,
     unexplained: report.unexplained,
     ignored: report.ignored,
     skipped: report.skipped,
@@ -72,6 +73,15 @@ object!(Pending, |pending| {
     version: pending.version,
     until: Text(pending.until),
     from: pending.events,
+});
+
+object!(Excluded, |excluded| {
+    rule: excluded.rule,
+    version: excluded.version,
+    reason: excluded.reason,
+    entity: excluded.entity,
+    at: excluded.at.map(Text),
+    events: excluded.events,
 });
 
 object!(IgnoredValue, |ignored| {

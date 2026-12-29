@@ -184,6 +184,14 @@ pub enum RuleProblem {
     UnusedIgnore(Field),
     /// A number is excluded for a field that contains only texts.
     IgnoredNumber(Field),
+    /// An [`Exception`](crate::Exception) has an empty reason.
+    NoReason,
+    /// The exception with this reason has neither an entity, a value nor a period.
+    NoCondition(String),
+    /// The period of the exception with this reason ends at or before its start.
+    EmptyPeriod(String),
+    /// An exception refers to a rule that does not exist.
+    UnknownRule(String),
 }
 
 impl fmt::Display for RuleProblem {
@@ -313,6 +321,21 @@ impl fmt::Display for RuleProblem {
                 f,
                 "`ignore` contains a number for the {field}, which requires a text in quotes"
             ),
+            Self::NoReason => f.write_str("the reason of an exception is empty"),
+            Self::NoCondition(reason) => write!(
+                f,
+                "the exception `{reason}` has neither an entity, a value nor a period"
+            ),
+            Self::EmptyPeriod(reason) => write!(
+                f,
+                "the period of the exception `{reason}` ends at or before its start"
+            ),
+            Self::UnknownRule(id) => {
+                write!(
+                    f,
+                    "an exception refers to the rule `{id}`, which does not exist"
+                )
+            }
         }
     }
 }

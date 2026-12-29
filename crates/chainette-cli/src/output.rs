@@ -56,6 +56,15 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
         let from = ids_text(pending.events());
         lines.push(format!("pending: rule {rule}, until {until}, from {from}"));
     }
+    for excluded in report.excluded() {
+        let (rule, entity) = (excluded.rule(), excluded.entity());
+        let at = excluded.at();
+        let at = at.map_or_else(|| "no event".to_owned(), |at| at.to_string());
+        let (from, reason) = (excluded.events().join(", "), excluded.reason());
+        lines.push(format!(
+            "excluded: rule {rule} at {entity}, {at}, from {from}, reason: {reason}"
+        ));
+    }
     for id in report.unexplained() {
         let event = events.get(id.as_str());
         let event = event.map_or_else(|| id.clone(), |event| event_text(event));
@@ -146,9 +155,10 @@ pub fn files_text(path: &str, files: &[RuleFile]) -> String {
     for file in files {
         let _ = writeln!(
             text,
-            "{}: {}",
+            "{}: {}{}",
             file.path(),
-            counted(file.rules().len(), "rule")
+            counted(file.rules().len(), "rule"),
+            exceptions_text(file.exceptions())
         );
         let entries = [
             ("name", file.name()),
@@ -164,14 +174,23 @@ pub fn files_text(path: &str, files: &[RuleFile]) -> String {
     }
     if files.iter().any(|file| file.path() != path) {
         let rules = files.iter().map(|file| file.rules().len()).sum();
+        let exceptions = files.iter().map(RuleFile::exceptions).sum();
         let _ = writeln!(
             text,
-            "{path}: {} in {}",
+            "{path}: {}{} in {}",
             counted(rules, "rule"),
+            exceptions_text(exceptions),
             counted(files.len(), "file")
         );
     }
     text
+}
+
+fn exceptions_text(count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    format!(", {}", counted(count, "exception"))
 }
 
 /// Returns a number with a noun, such as `1 rule` or `3 rules`.

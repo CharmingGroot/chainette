@@ -47,11 +47,11 @@ pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanatio
 pub use file::{FileError, FileProblem, RuleFile};
 pub use impact::Impact;
 pub use report::{
-    Cause, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped, Warning,
-    WarningKind,
+    Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped,
+    Warning, WarningKind,
 };
 pub use rules::{
-    Count, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule, RuleError,
-    RuleProblem, RuleSet, RuleSetBuilder, TimeLimit,
+    Count, Exception, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule,
+    RuleError, RuleProblem, RuleSet, RuleSetBuilder, TimeLimit,
 };
 pub use topology::{LinkEnd, Topology, TopologyBuilder, TopologyError};

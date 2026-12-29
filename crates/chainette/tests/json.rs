@@ -80,6 +80,7 @@ rules:
             "rule": "no-end", "version": 1, "until": "2026-01-05T11:00:00Z",
             "from": { "e": [], "o": ["p"] },
         }],
+        "excluded": [],
         "unexplained": [],
         "ignored": [{ "field": "value `account`", "value": "7", "events": 2 }],
         "skipped": [],

@@ -121,8 +121,9 @@ rules: 1 rule in 2 files
 
 ## run
 
-`run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings, the pending rules, the unexplained events,
-the ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--json` prints an object with the following keys:
+`run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings,
+the pending rules, the [excluded results](RULES.md#exceptions), the unexplained events, the
+ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
@@ -136,9 +137,11 @@ the ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--
 | `created` | events created with `emit`, with `rule`, `version`, `event`, `decided_at`, `from` and `used` |
 | `created[].decided_at` | time at which all conditions of the rule were satisfied. It is later than the time of the event if the rule contains `at` |
 | `created[].from` | ids of the matched events for each entry of the rule |
-| `created[].used` | `true` if another rule uses the event |
+| `created[].used` | `true` if another rule uses the event, also for an excluded result |
 | `pending` | rules that are not decided yet, sorted by time, with `rule`, `version`, `until` and `from` |
 | `pending[].until` | time at which the rule is decided |
+| `excluded` | results excluded by `exceptions`, with `rule`, `version`, `reason`, `entity`, `at` and `events` |
+| `excluded[].at` | time of the event that provides the entity, or `null` for a cause without an event |
 | `unexplained` | ids of the unexplained events |
 | `ignored` | values excluded by `above`, with `field`, `value` and `events` |
 | `skipped` | rules without a result, with `rule`, `version`, `max_comparisons` and `skipped_rules` |
