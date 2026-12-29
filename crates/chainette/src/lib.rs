@@ -7,8 +7,9 @@
 //! given events.
 //!
 //! With the feature `yaml`, rules and topologies can be read from YAML files.
-//! The [reference] describes the file format. With the feature `serde`, a [`Report`], an
-//! [`Explanation`] and their parts implement `Serialize`.
+//! The [reference] describes the file format. With the feature `json`, events can be read from
+//! texts in JSON Lines format. With the feature `serde`, a [`Report`], an [`Explanation`] and
+//! their parts implement `Serialize`.
 //!
 //! [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md
 
@@ -32,6 +33,8 @@ mod ids;
 mod impact;
 #[cfg(feature = "serde")]
 mod json;
+#[cfg(feature = "json")]
+mod lines;
 mod matching;
 mod report;
 mod rules;
@@ -48,6 +51,8 @@ pub use explain::{
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem, RuleFile};
 pub use impact::Impact;
+#[cfg(feature = "json")]
+pub use lines::{EventLines, LineError, LineProblem};
 pub use report::{
     Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Provisional, Report,
     SkipReason, Skipped, Warning, WarningKind,

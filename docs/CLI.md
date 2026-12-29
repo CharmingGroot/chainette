@@ -75,6 +75,8 @@ which is the default for `run`.
 Unknown keys are reported as errors. The order of the lines has no effect on the
 result.
 
+In the library, `EventLines` reads the same format with the feature `json`.
+
 ### Invalid events
 
 A line is invalid if it cannot be read, if the `id`, the `kind` or the `entity` is empty,

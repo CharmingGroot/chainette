@@ -92,7 +92,7 @@ fn run(arguments: &Arguments) -> Result {
         let page = html::page(&html::Input {
             report: &report,
             topology: correlator.topology(),
-            events: &input.events,
+            events: input.events(),
             excluded: input.excluded(report.invalid_events()),
         });
         std::fs::write(path, page).map_err(|error| format!("{path}: {error}"))?;
@@ -100,7 +100,7 @@ fn run(arguments: &Arguments) -> Result {
     let text = if arguments.json {
         json(&report)?
     } else {
-        output::report_text(&report, &input.events)
+        output::report_text(&report, input.events())
     };
     Ok((text, ExitCode::SUCCESS))
 }
@@ -134,7 +134,7 @@ fn explain(arguments: &Arguments) -> Result {
     let input = events(arguments, path)?;
     let as_of = as_of(arguments.as_of, &input)?;
     let explainer = correlator
-        .explainer(input.events.iter().cloned(), as_of)
+        .explainer(input.events().iter().cloned(), as_of)
         .map_err(|errors| input.errors(errors.as_slice()))?;
     print_excluded(&input, explainer.invalid_events());
     let explain = |rule: &str| match &arguments.silent {
@@ -212,7 +212,7 @@ fn report(
 ) -> std::result::Result<Report, String> {
     let as_of = self::as_of(as_of, input)?;
     let report = correlator
-        .run(input.events.iter().cloned(), as_of)
+        .run(input.events().iter().cloned(), as_of)
         .map_err(|errors| input.errors(errors.as_slice()))?;
     Ok(report.with_impacts(correlator.topology()))
 }

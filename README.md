@@ -70,8 +70,11 @@ rules:
 }
 ```
 
-The feature `yaml` reads rules and topologies from YAML. Without features, the library
-has no dependencies, and rules are created with `Rule::new`.
+The feature `yaml` reads rules and topologies from YAML. The feature `json` reads events from
+JSON Lines with `EventLines::from_json`, in the
+[format](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md#events) of the
+command. Without features, the library has no dependencies, and rules are created with
+`Rule::new`.
 
 An application can run the rules periodically. It creates the `Correlator` once
 and passes the recent events to each run:
