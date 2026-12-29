@@ -71,6 +71,7 @@ pub fn page(input: &Input<'_>) -> String {
     }
     further_incidents(&mut body, report.incidents());
     findings(&mut body, report);
+    provisional(&mut body, report);
     pending(&mut body, report);
     excluded(&mut body, report);
     unexplained(&mut body, report, &items);
@@ -146,6 +147,11 @@ fn head(input: &Input<'_>) -> String {
     let counts = [
         ("incident-1", "incident", incidents),
         ("findings", "finding", report.findings().count()),
+        (
+            "provisional",
+            "provisional result",
+            report.provisional().len(),
+        ),
         ("pending", "pending rule", report.pending().len()),
         ("excluded", "excluded result", report.excluded().len()),
         (
@@ -397,23 +403,6 @@ fn findings(body: &mut String, report: &Report) {
     body.push_str("<section id=\"findings\"><h2>Findings</h2>\n");
     let rows = findings.into_iter().map(|finding| {
         let event = finding.event();
-        let values = event.values().iter();
-        let values: Vec<String> = values
-            .map(|(name, value)| format!("{} {}", escaped(name), escaped(&value.to_string())))
-            .collect();
-        let name = format!(
-            "{} <span class=\"at\">at</span> {}",
-            escaped(event.kind()),
-            escaped(event.entity())
-        );
-        let name = if values.is_empty() {
-            name
-        } else {
-            format!(
-                "{name}<br><span class=\"soft\">{}</span>",
-                values.join(", ")
-            )
-        };
         let mut time = date_and_time(event.at());
         if finding.decided_at() != event.at() {
             let decided = date_and_time(finding.decided_at());
@@ -423,12 +412,53 @@ fn findings(body: &mut String, report: &Report) {
         }
         [
             time,
-            name,
+            created_cell(event),
             escaped(finding.rule()),
             ids(finding.events().values().flatten()),
         ]
     });
     table(body, ["Time", "Finding", "Rule", "From the events"], rows);
+    body.push_str("</section>\n");
+}
+
+/// Returns the kind, the entity and the values of a created event.
+fn created_cell(event: &Event) -> String {
+    let values = event.values().iter();
+    let values: Vec<String> = values
+        .map(|(name, value)| format!("{} {}", escaped(name), escaped(&value.to_string())))
+        .collect();
+    let name = format!(
+        "{} <span class=\"at\">at</span> {}",
+        escaped(event.kind()),
+        escaped(event.entity())
+    );
+    if values.is_empty() {
+        return name;
+    }
+    format!(
+        "{name}<br><span class=\"soft\">{}</span>",
+        values.join(", ")
+    )
+}
+
+fn provisional(body: &mut String, report: &Report) {
+    if report.provisional().is_empty() {
+        return;
+    }
+    body.push_str(
+        "<section id=\"provisional\"><h2>Provisional results that later events can change</h2>\n",
+    );
+    let rows = report.provisional().iter().map(|provisional| {
+        [
+            time_cell(Some(provisional.event().at())),
+            created_cell(provisional.event()),
+            escaped(provisional.rule()),
+            time_cell(Some(provisional.until())),
+            ids(provisional.events().values().flatten()),
+        ]
+    });
+    let titles = ["Time", "Result", "Rule", "Decided at", "From the events"];
+    table(body, titles, rows);
     body.push_str("</section>\n");
 }
 

@@ -160,6 +160,7 @@ rules:
         "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [],
         "pending": [],
+        "provisional": [],
         "excluded": [],
         "unexplained": ["3", "4"],
         "ignored": [],
@@ -1272,4 +1273,53 @@ rules:
         text.ends_with("exceptions.yaml: 1 rule, 1 exception\n"),
         "{text}"
     );
+}
+
+#[test]
+fn provisional_results_are_listed_with_the_time_of_the_decision() {
+    let rules = file(
+        "provisional.yaml",
+        "
+rules:
+  - id: aborted
+    version: 2
+    provisional: true
+    events: [{ as: a, kind: job_aborted }, { as: c, kind: job_completed, count: 0 }]
+    relate: [{ same: job, of: [a, c] }]
+    time: [{ from: a, to: c, max: 1h }]
+    emit: { kind: aborted_job, entity: a, at: a, keep: [job] }
+",
+    );
+    let events = r#"{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "job_aborted", "entity": "server-1", "values": {"job": "<A>"}}"#;
+    let page = directory("provisional").join("report.html");
+    let html = format!("--html={}", page.display());
+    let (code, text, errors) = result(&run_with_input(&["run", "--rules", &rules, &html], events));
+    assert_eq!((code, errors), (0, String::new()));
+    assert_eq!(
+        text,
+        "provisional: aborted#1 (aborted_job at server-1, 2026-01-05T10:00:00Z), \
+         until 2026-01-05T11:00:00Z, from 1\n\
+         pending: rule aborted, until 2026-01-05T11:00:00Z, from 1\n\
+         unexplained: 1 (job_aborted at server-1, 2026-01-05T10:00:00Z)\n"
+    );
+    let page = fs::read_to_string(page).unwrap();
+    assert!(page.contains("<a href=\"#provisional\">1 provisional result</a>"));
+    assert!(page.contains("<section id=\"provisional\">"));
+    let created = "aborted_job <span class=\"at\">at</span> server-1<br>\
+                   <span class=\"soft\">job &lt;A&gt;</span></td><td>aborted</td>";
+    assert!(page.contains(created), "{page}");
+
+    let run = ["run", "--rules", &rules, "--json"];
+    let (_, text, _) = result(&run_with_input(&run, events));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!([{
+        "rule": "aborted", "version": 2,
+        "event": {
+            "id": "aborted#1", "kind": "aborted_job", "entity": "server-1",
+            "at": "2026-01-05T10:00:00Z", "values": { "job": "<A>" },
+        },
+        "until": "2026-01-05T11:00:00Z", "from": { "a": ["1"], "c": [] },
+    }]);
+    assert_eq!(found["provisional"], expected);
+    assert_eq!(found["created"], serde_json::json!([]));
 }

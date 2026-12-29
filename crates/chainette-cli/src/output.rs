@@ -51,6 +51,11 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
         let from = ids_text(finding.events());
         lines.push(format!("finding: {event}{decided}, from {from}"));
     }
+    for provisional in report.provisional() {
+        let (event, until) = (event_text(provisional.event()), provisional.until());
+        let from = ids_text(provisional.events());
+        lines.push(format!("provisional: {event}, until {until}, from {from}"));
+    }
     for pending in report.pending() {
         let (rule, until) = (pending.rule(), pending.until());
         let from = ids_text(pending.events());

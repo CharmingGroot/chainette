@@ -402,6 +402,9 @@ fn outcome(rule: &Rule, found: &mut Vec<RuleProblem>) {
             if !has_effect {
                 found.push(RuleProblem::NoEffect(name.clone()));
             }
+            if rule.is_provisional {
+                found.push(RuleProblem::ProvisionalCause);
+            }
         }
         Outcome::Emit { ref at, .. } => {
             if pattern.quantity == Quantity::None {

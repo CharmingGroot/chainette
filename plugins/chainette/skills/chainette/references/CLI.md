@@ -122,7 +122,7 @@ rules: 1 rule in 2 files
 ## run
 
 `run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings,
-the pending rules, the [excluded results](RULES.md#exceptions), the unexplained events, the
+the [provisional results](RULES.md#provisional), the pending rules, the [excluded results](RULES.md#exceptions), the unexplained events, the
 ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--json` prints an object with the following keys:
 
 | Key | Content |
@@ -138,6 +138,7 @@ ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--json
 | `created[].decided_at` | time at which all conditions of the rule were satisfied. It is later than the time of the event if the rule contains `at` |
 | `created[].from` | ids of the matched events for each entry of the rule |
 | `created[].used` | `true` if another rule uses the event, also for an excluded result |
+| `provisional` | results that a later event can change, sorted by the time of the decision, with `rule`, `version`, `event`, `until` and `from` |
 | `pending` | rules that are not decided yet, sorted by time, with `rule`, `version`, `until` and `from` |
 | `pending[].until` | time at which the rule is decided |
 | `excluded` | results excluded by `exceptions`, with `rule`, `version`, `reason`, `entity`, `at` and `events` |

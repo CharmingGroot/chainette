@@ -21,6 +21,7 @@ rules:
     events: [{ as: o, kind: peak }]
     emit: { kind: noted, entity: o, keep: [load, unit] }
   - id: no-end
+    provisional: true
     events: [{ as: o, kind: peak }, { as: e, kind: end, count: 0 }]
     time: [{ from: o, to: e, max: 1h }]
     emit: { kind: no_end, entity: o }
@@ -75,6 +76,16 @@ rules:
             "decided_at": "2026-01-05T10:00:00Z",
             "from": { "o": ["p"] },
             "used": false,
+        }],
+        "provisional": [{
+            "rule": "no-end",
+            "version": 1,
+            "event": {
+                "id": "no-end#p", "kind": "no_end", "entity": "db", "at": "2026-01-05T11:00:00Z",
+                "values": {},
+            },
+            "until": "2026-01-05T11:00:00Z",
+            "from": { "e": [], "o": ["p"] },
         }],
         "pending": [{
             "rule": "no-end", "version": 1, "until": "2026-01-05T11:00:00Z",

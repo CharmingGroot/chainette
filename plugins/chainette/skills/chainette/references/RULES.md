@@ -83,6 +83,7 @@ for an event, the rules are listed in [`first_match`](#first_match).
 |---|---|---|
 | `id` | yes | unique identifier, included in each result |
 | `version` | no | integer, included in each result (default: 1) |
+| `provisional` | no | `true` lists a result before a later event can no longer prevent it, see [provisional](#provisional) |
 | `events` | yes | events that the rule requires |
 | `relate` | no | relations between the events, all of which must be satisfied |
 | `time` | with two or more entries in `events` | time limits between the events, all of which must be satisfied |
@@ -554,7 +555,8 @@ result. The last rule has no further conditions and applies to all remaining job
   matches have a result.
 - A rule has a result as soon as none of the previous rules can match the base event any
   more. If a previous rule accepts an error within 10 minutes after the job, the following
-  rules are [pending](#pending-rules) for 10 minutes. A previous rule is not considered if its
+  rules are [pending](#pending-rules) for 10 minutes. Their matches are listed as
+  [provisional results](#provisional) in this time. A previous rule is not considered if its
   entry in `entity` excludes the base event by kind, tag or a numeric limit.
 - Without `at`, the time of the created event includes this waiting time.
 - If a previous rule is [skipped](#skipped-rules), the following rules are skipped as well.
@@ -562,6 +564,62 @@ result. The last rule has no further conditions and applies to all remaining job
   circular dependency.
 - The rules of a list are in one file. A list cannot contain another list. A file can contain
   several lists and other rules.
+
+## provisional
+
+A rule has a result only after no later event can change it. With `provisional: true`, the
+report also lists a match before this time:
+
+```yaml
+rules:
+  - first_match:
+      - id: aborted-job
+        provisional: true
+        events:
+          - { as: s, kind: job_started }
+          - { as: a, kind: job_aborted }
+          - { as: c, kind: job_completed, count: 0 }
+        relate: [{ same: job, of: [s, a, c] }]
+        time: [{ from: s, to: a, max: 1d }, { from: s, to: c, max: 1d }]
+        emit: { kind: aborted_job, entity: s, at: s }
+
+      - id: slow-job
+        events:
+          - { as: s, kind: job_started }
+          - { as: c, kind: job_completed, count: 0 }
+        relate: [{ same: job, of: [s, c] }]
+        time: [{ from: s, to: c, max: 5m }]
+        emit: { kind: slow_job, entity: s, at: s }
+```
+
+A job that was aborted can be started again and completed within one day. Without
+`provisional`, an aborted job is therefore reported one day after its start.
+
+| Job | Provisional result | Result after one day |
+|---|---|---|
+| started at 10:00, aborted at 10:02 | `aborted-job` from 10:02 | `aborted-job` |
+| started at 10:00, no further event | `slow-job` from 10:05 | `slow-job` |
+| started at 10:00, aborted at 10:02, completed at 10:20 | `aborted-job` from 10:02, `slow-job` from 10:20 | `slow-job` |
+
+`slow-job` does not contain the key. Its conditions are decided after 5 minutes, and it only
+waits for `aborted-job`. A match that only waits for previous rules in
+[`first_match`](#first_match) is always listed as a provisional result.
+
+- `provisional: true` is suitable for a rule that applies as soon as its events have occurred,
+  and that a later event can cancel. A rule that applies because time has passed does not
+  require the key. With the key, `slow-job` would be listed as soon as a job starts.
+- In `first_match`, only the first of these rules is listed for each base event. A previous
+  rule that is only pending does not prevent this. A previous rule with a result does.
+- Each entry contains the event that the rule creates if no other events occur, the matched
+  events and the time of the decision. Without `at`, the time of the event is the time of the
+  decision.
+- A provisional result is not a result of the rule. Other rules cannot use its event, its
+  events are listed as unexplained, and the rule is also listed as
+  [pending](#pending-rules).
+- An [exception](#exceptions) also excludes a provisional result, and the following rules in
+  `first_match` do not replace it. It is not listed under the excluded results before the rule
+  is decided.
+- The key requires `emit`.
 
 ## context
 
@@ -666,7 +724,8 @@ effects:
 - In [`first_match`](#first_match), the following rules have no result for the event.
 - `cause` creates no link. If all causes of an event are excluded, the event is not part of an
   incident. Otherwise, another cause is selected.
-- A pending rule is listed as pending. The exception applies as soon as the rule is decided.
+- A pending rule is listed as pending, without a [provisional result](#provisional). The
+  exception applies as soon as the rule is decided.
 
 Texts are case-sensitive, and a number such as `7` is not equal to the text `"7"`. `explain`
 names the exception that excludes a result.
@@ -730,6 +789,7 @@ The result of a run contains:
 |---|---|
 | incidents | events with a common cause |
 | findings | events created with `emit` that no other rule uses |
+| provisional results | results that apply to the current events and that a later event can change, see [provisional](#provisional) |
 | pending rules | matches that depend on events after the time of the evaluation |
 | excluded results | results that match one of the [exceptions](#exceptions), with the reason |
 | unexplained events | input events that are not part of an incident, a created event or an excluded result, except for `context` kinds |

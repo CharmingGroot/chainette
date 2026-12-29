@@ -195,7 +195,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 22);
+    assert_eq!(rules, 24);
 }
 
 #[test]
@@ -703,7 +703,7 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
         messages.collect::<Vec<_>>()
     };
     let (a, b) = (rule("a"), rule("b"));
-    let known = "expected one of `id`, `version`, `events`, `relate`, `time`, `cause`, `emit`";
+    let known = "expected one of `id`, `version`, `provisional`, `events`, `relate`, `time`, `cause`, `emit`";
     for (items, expected) in [
         (
             format!("  - first_match:\n    - {a}\n    - {a}\n"),
@@ -809,5 +809,34 @@ fn errors_in_exceptions_have_a_line_and_a_reason() {
         let errors = RuleSet::from_yaml(&text).unwrap_err().to_string();
         assert!(errors.starts_with("line 3: "), "{exception}: {errors}");
         assert!(errors.contains(expected), "{exception}: {errors}");
+    }
+}
+
+#[test]
+fn errors_in_provisional_have_a_line_and_a_reason() {
+    let rule = |key: &str, outcome: &str| {
+        format!(
+            "rules:\n  - {{ id: a, {key}, events: [{{ as: j, kind: k }}, {{ as: x, kind: l }}], \
+             time: [{{ from: j, to: x, max: 1m }}], {outcome} }}\n"
+        )
+    };
+    let (cause, emit) = ("cause: j", "emit: { kind: o, entity: j }");
+    for (text, expected) in [
+        (
+            rule("provisional: true", cause),
+            "line 2: rule `a`: `provisional` requires `emit` instead of `cause`",
+        ),
+        (rule("provisional: 1", emit), "line 2: "),
+        (rule("provisional: ", emit), "line 2: "),
+    ] {
+        let errors = RuleSet::from_yaml(&text).unwrap_err().to_string();
+        assert!(errors.starts_with(expected), "{text}: {errors}");
+        assert!(!errors.contains('\n'), "{errors}");
+    }
+    for text in [
+        rule("provisional: false", cause),
+        rule("provisional: true", emit),
+    ] {
+        assert!(RuleSet::from_yaml(&text).is_ok(), "{text}");
     }
 }
