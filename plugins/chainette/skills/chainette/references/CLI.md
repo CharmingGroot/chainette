@@ -8,6 +8,7 @@ chainette check --rules <path> [--topology <file>]
 chainette run --rules <path> [options] [events]
 chainette test --rules <path> [options] <events> <expected>
 chainette explain --rules <path> [options] <events> [id]...
+chainette explain --rules <path> [options] --result <id> <events>
 ```
 
 | Option | Commands | Description |
@@ -17,10 +18,11 @@ chainette explain --rules <path> [options] <events> [id]...
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
-| `--json` | `run` | prints the result as JSON |
+| `--json` | `run`, `explain` | prints the result as JSON |
 | `--html` | `run` | writes the result to an HTML file |
 | `--rule <id>` | `explain` | explains only this rule |
 | `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
+| `--result <id>` | `explain` | explains a [created or provisional result](#explanation-of-a-result) |
 
 [RULES.md](RULES.md) describes the rule file and the topology file.
 
@@ -258,11 +260,110 @@ rule fault-cuts-off does not match
 - Without an id, `explain` evaluates whether a rule matches any events.
 - `--silent switch-c` evaluates whether a failure of `switch-c` without an event
   explains the given events.
-- The ids of created events, such as `line-down#p1`, are accepted.
+- The ids of created events, such as `line-down#p1`, are accepted. They select the rules that
+  use the created event.
+- For an entry without a given event, a satisfied condition lists the events of one combination
+  that satisfies the conditions. Counts and sums include all events of this combination.
 - [Skipped rules](RULES.md#skipped-rules) have no explanation and are listed as skipped.
 
 A rule that matches does not always determine the cause of an incident. If several
 causes explain the same event, `run` lists all of them by rank.
+
+### Explanation of a result
+
+`--result <id>` explains one entry of `created` or `provisional` with the events of this
+result:
+
+```sh
+chainette explain --rules rules.yaml --result 'repeated-failure#4' events.jsonl
+```
+
+```text
+rule repeated-failure matches
+  satisfied      `last` selects events with kind `job_failed`: 4
+  satisfied      `earlier` selects events with kind `job_failed`: 1, 2, 3
+  satisfied      `last` occurs between 1s and 10m after `earlier`: 2m to 6m
+  satisfied      `earlier`, `last` have the same entity: `job-a`
+  satisfied      `earlier` has at least 2 events: 3 events
+```
+
+- An event can be part of several results. The id of the result selects the events of this
+  result, while the id of an event selects any match that contains the event.
+- A [provisional result](RULES.md#provisional) is explained as if no further events occur. The
+  output contains the time of the decision.
+- The option cannot be combined with ids of events, `--rule` or `--silent`. An id without a
+  result is an error. [Excluded results](RULES.md#exceptions) have no id.
+
+### Values of the conditions
+
+`--json` prints an object with the following keys:
+
+| Key | Content |
+|---|---|
+| `as_of` | time up to which the events are complete |
+| `explanations` | list of explained rules |
+| `explanations[].rule` | id of the rule, followed by its `version` |
+| `explanations[].result` | id given by `--result`, or `null` |
+| `explanations[].until` | time of the decision for a provisional result, or `null` |
+| `explanations[].matches` | `true` if all conditions are satisfied |
+| `explanations[].from` | ids of the matched events for each entry of the rule, empty if the rule does not match |
+| `explanations[].conditions` | conditions in the order of evaluation, with `type`, `entries`, `state`, `expected`, `found` and `text` |
+| `skipped` | skipped rules, as in the output of `run` |
+
+```json
+{
+  "type": "count",
+  "entries": ["earlier"],
+  "state": "satisfied",
+  "expected": { "gte": 2 },
+  "found": { "count": 3 },
+  "text": "`earlier` has at least 2 events: 3 events"
+}
+```
+
+`state` is `satisfied`, `failed` or `not_evaluated`. The text can change between versions.
+
+#### Conditions
+
+`expected` contains the values of the rule, and `found` contains the values of the events. A
+key is omitted if the value does not exist. Durations are numbers of milliseconds.
+
+| `type` | Condition | `expected` | `found` |
+|---|---|---|---|
+| `events` | an entry selects events | `kinds`, `tags`, `values` | `events` |
+| `silent` | the entity of `--silent` is not an origin | `entity` | |
+| `time` | time limit | `min_ms`, `max_ms` | `min_ms`, `max_ms` |
+| `same` | relation `same` | `field` | `common`, or `values` and `ignored` if failed |
+| `different` | relation `different` | `field` | `values` |
+| `shared` | relation `shared` | `field` | `values`, and `ignored` if failed |
+| `linked` | relation `linked` | `link`, `hops` | `from` and `to`, or `missing` if failed |
+| `cut_off` | relation `cut_off` | `link` | `from` and `to`, or `missing` if failed |
+| `function` | relation `function` | `name` | `rejected` if failed |
+| `count` | number of events or of distinct values | `gte`, `distinct`, `within_ms` | `count`, `values` |
+| `sum` | sum of a value | `value`, `gte`, `within_ms` | `sum` |
+| `absent` | entry with `count: 0` | `kinds`, `tags`, `values` | `events` or `until` if failed |
+| `first_match` | no previous rule has a result | | `rule` and `result`, or `until` if failed |
+| `unexplained` | no event at the entity of `--silent` explains the given events | `entity` | `events` if failed |
+| `exceptions` | no exception applies | | `reason` if failed |
+| `given` | the entries select all given events, listed only if failed | | `not_selected` |
+| `source` | the entries match events with different sources, listed only if failed | | |
+
+- `field` and `distinct` are `entity`, `kind` or `tag`, or an object such as
+  `{ "group": "line" }` or `{ "value": "job" }`.
+- In `found`, `values`, `ignored` and `not_selected` are objects with the id of each event.
+  `ignored` contains the values excluded by [`ignore`](RULES.md#ignore).
+- `values` of `count` lists the distinct values.
+- `missing` lists for each entity at `from` the entities at `to` without a path, or the
+  entities that a failure does not cut off.
+- `count` and `sum` of a failed condition are the largest numbers that a combination reaches.
+- `until` is the time at which the condition can be confirmed if no further events occur.
+- `first_match` has no `result` if an exception excludes the result of the previous rule.
+- `not_selected` contains the `kind` of the event. If only a comparison with
+  [`peers`](RULES.md#value) excludes the event, it contains the name of the `value`, with
+  `found`, `median` and `members`, or with `until`.
+
+In the library, `Condition::expected_values` and `Condition::found_values` return the same
+values. The feature `serde` provides the same output for each explanation.
 
 ## Exit status
 

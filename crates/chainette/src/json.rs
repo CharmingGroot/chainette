@@ -3,14 +3,15 @@ use std::fmt::Display;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
-    Cause, Event, EventError, Excluded, Finding, IgnoredValue, Impact, Incident, Link, Pending,
-    Provisional, Report, SkipReason, Skipped, Value, Warning, WarningKind,
+    Cause, Condition, ConditionState, ConditionValue, Event, EventError, Excluded, Explanation,
+    Finding, IgnoredValue, Impact, Incident, Link, Pending, Provisional, Report, SkipReason,
+    Skipped, Value, Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
 /// which docs/CLI.md describes.
 macro_rules! object {
-    ($type:ident $(<$life:lifetime>)?, |$value:ident| { $($key:ident: $field:expr,)* }) => {
+    ($type:ident $(<$life:lifetime>)?, |$value:ident| { $($key:tt: $field:expr,)* }) => {
         impl Serialize for $type $(<$life>)? {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 let $value = self;
@@ -131,6 +132,44 @@ object!(Warning, |warning| {
     first_event: warning.first_event,
     warning: Text(warning),
 });
+
+object!(Explanation, |explanation| {
+    rule: explanation.rule,
+    version: explanation.version,
+    result: explanation.result,
+    until: explanation.until.map(Text),
+    matches: explanation.is_match(),
+    from: explanation.events,
+    conditions: explanation.conditions,
+});
+
+object!(Condition, |condition| {
+    type: Text(condition.condition_type),
+    entries: condition.patterns,
+    state: match condition.state {
+        ConditionState::Satisfied => "satisfied",
+        ConditionState::Failed => "failed",
+        ConditionState::NotEvaluated => "not_evaluated",
+    },
+    expected: condition.expected,
+    found: condition.found_values(),
+    text: match condition.found() {
+        Some(found) => format!("{}: {found}", condition.requirement),
+        None => condition.requirement.clone(),
+    },
+});
+
+impl Serialize for ConditionValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Integer(integer) => serializer.serialize_i64(*integer),
+            Self::Number(number) => serializer.serialize_f64(number.get()),
+            Self::Text(text) => serializer.serialize_str(text),
+            Self::List(list) => list.serialize(serializer),
+            Self::Map(map) => map.serialize(serializer),
+        }
+    }
+}
 
 /// The impact of a failure of an entity.
 struct ImpactOf<'a>((&'a String, &'a Impact));

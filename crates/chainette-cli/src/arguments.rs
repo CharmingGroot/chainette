@@ -7,13 +7,14 @@ Usage: chainette check --rules <path> [--topology <file>]
        chainette run --rules <path> [options] [events]
        chainette test --rules <path> [options] <events> <expected>
        chainette explain --rules <path> [options] <events> [id]...
+       chainette explain --rules <path> [options] --result <id> <events>
 
 Commands:
   check    Validate the rules and the topology
   run      Apply the rules to the events and print the result
   test     Compare the result with an expected result
   explain  Print the conditions of the rules for the events with the given ids,
-           up to the first failed condition
+           up to the first failed condition, or the conditions of one result
 
 Files:
   events    One JSON object per line. `-` reads the standard input, which is the
@@ -32,11 +33,12 @@ Options:
                       is 1000000
   --skip-invalid      Exclude invalid lines and events from `run` and `explain`,
                       and print them to the standard error
-  --json              Print the result of `run` as JSON
+  --json              Print the result of `run` or `explain` as JSON
   --html <file>       Write the result of `run` to an HTML file
   --rule <id>         Explain only this rule. The default is every rule that
                       selects all given events
   --silent <entity>   Explain whether this entity is a cause without an event
+  --result <id>       Explain this created or provisional result with its events
   --help              Print this text
   --version           Print the version
 
@@ -69,6 +71,7 @@ pub struct Arguments {
     pub html: Option<String>,
     pub rule: Option<String>,
     pub silent: Option<String>,
+    pub result: Option<String>,
     pub files: Vec<String>,
 }
 
@@ -90,6 +93,7 @@ impl Arguments {
             html: None,
             rule: None,
             silent: None,
+            result: None,
             files: Vec::new(),
         };
         let mut texts = texts.into_iter();
@@ -146,6 +150,7 @@ impl Arguments {
                 "--html" => read.html.replace(value).is_some(),
                 "--rule" => read.rule.replace(value).is_some(),
                 "--silent" => read.silent.replace(value).is_some(),
+                "--result" => read.result.replace(value).is_some(),
                 "--max-comparisons" => {
                     let number = value.parse().map_err(|_| {
                         format!("`--max-comparisons {value}`: expected a whole number")
@@ -164,6 +169,7 @@ impl Arguments {
         }
         read.rules = rules.ok_or("`--rules` is missing")?;
         read.check_files(&first)?;
+        read.check_result()?;
         Ok(read)
     }
 
@@ -193,14 +199,30 @@ impl Arguments {
     }
 }
 
+impl Arguments {
+    /// The id of a result determines the rule and the events.
+    fn check_result(&self) -> Result<(), String> {
+        let other = match self {
+            _ if self.result.is_none() => return Ok(()),
+            Self { rule: Some(_), .. } => "`--rule`",
+            Self {
+                silent: Some(_), ..
+            } => "`--silent`",
+            _ if self.files.len() > 1 => "the ids of events",
+            _ => return Ok(()),
+        };
+        Err(format!("`--result` cannot be combined with {other}"))
+    }
+}
+
 impl Command {
     fn accepts(self, option: &str) -> bool {
         match option {
             "--rules" | "--topology" => true,
             "--as-of" | "--max-comparisons" => self != Self::Check,
-            "--json" | "--html" => self == Self::Run,
-            "--skip-invalid" => matches!(self, Self::Run | Self::Explain),
-            "--rule" | "--silent" => self == Self::Explain,
+            "--html" => self == Self::Run,
+            "--json" | "--skip-invalid" => matches!(self, Self::Run | Self::Explain),
+            "--rule" | "--silent" | "--result" => self == Self::Explain,
             _ => false,
         }
     }
