@@ -39,7 +39,7 @@ chainette is at version 0.x.
 - `chainette`: `Explainer::explain_result` explains a created or provisional result with the
   events of this result (#68)
 - `chainette-cli`: the options `--json` and `--result` of `explain` (#68)
-- `chainette`: with the feature `json`, `EventLines` reads events in JSON Lines format, returns
+- `chainette`: with the feature `json`, `EventFile` reads events in JSON Lines format, returns
   the lines without an event and assigns the errors of events to their lines (#70)
 
 ### Changed

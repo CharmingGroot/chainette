@@ -118,7 +118,7 @@ A module depends only on modules in the rows above.
 |---|---|
 | `errors` | list of errors returned by a check |
 | `event` | events, kinds, tags, values, entity ids, timestamps |
-| `lines` | events in JSON Lines format (feature `json`) |
+| `event_file` | events in JSON Lines format (feature `json`) |
 | `topology` | entities, links, groups, reachability |
 | `impact` | lost, dependent and rerouted entities |
 | `budget` | limit for the comparisons of a rule |
