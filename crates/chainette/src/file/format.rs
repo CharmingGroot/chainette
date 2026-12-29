@@ -163,6 +163,8 @@ impl ExceptionEntry {
 pub(super) struct RuleEntry {
     pub(super) id: String,
     version: Option<u32>,
+    #[serde(default)]
+    provisional: bool,
     events: Vec<EventEntry>,
     #[serde(default)]
     relate: Vec<RelationEntry>,
@@ -374,6 +376,9 @@ impl RuleEntry {
         let mut rule = Rule::new(self.id, outcome);
         if let Some(version) = self.version {
             rule = rule.with_version(version);
+        }
+        if self.provisional {
+            rule = rule.provisional();
         }
         rule = patterns.into_iter().fold(rule, Rule::event);
         rule = relations.into_iter().fold(rule, Rule::relate);

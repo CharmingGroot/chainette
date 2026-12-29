@@ -29,6 +29,10 @@ chainette is at version 0.x.
   excluded results with the reason, and `explain` names the exception (#61)
 - `chainette-cli`: `run` and the HTML report list the excluded results, and `check` prints the
   number of exceptions (#61)
+- `chainette`: `provisional: true` in rule files and `Rule::provisional` list a result before a
+  later event can no longer prevent it. `Report::provisional` and the key `provisional` of the
+  JSON output also contain matches that only wait for previous rules in `first_match` (#66)
+- `chainette-cli`: `run` and the HTML report list the provisional results (#66)
 
 ### Changed
 

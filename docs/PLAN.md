@@ -38,7 +38,8 @@ group.
 
 `first_match` contains an ordered list of rules, of which only the first match has a
 result for an event. `exceptions` excludes results by entity, value or period. The report
-lists the excluded results with a reason.
+lists the excluded results with a reason. `provisional` lists a result before a later event
+can no longer prevent it.
 
 The rule format has no expression language. Conditions that the components do not
 support are implemented as Rust functions and registered by the application.
@@ -57,8 +58,8 @@ support are implemented as Rust functions and registered by the application.
 6. If several causes explain the same event, the cause that explains more events
    is selected. With equal counts, a cause with an event is preferred to a cause
    without an event. The remaining causes are reported as a tie.
-7. The report contains incidents, findings, pending rules and unexplained
-   events, with the corresponding rules and paths.
+7. The report contains incidents, findings, provisional results, pending rules and
+   unexplained events, with the corresponding rules and paths.
 
 Only rules create links. The count in step 6 selects between existing causes.
 After a late event, the report is computed again from all events. The order of
@@ -122,7 +123,7 @@ A module depends only on modules in the rows above.
 | `budget` | limit for the comparisons of a rule |
 | `rules` | rule components and their validation |
 | `file` | rule and topology files (feature `yaml`) |
-| `report` | incidents, findings, pending rules, excluded results, unexplained events |
+| `report` | incidents, findings, provisional results, pending rules, excluded results, unexplained events |
 | `json` | serialization of the report (feature `serde`) |
 | `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |

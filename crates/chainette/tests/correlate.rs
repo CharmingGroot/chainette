@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chainette::{
-    Cause, Correlator, Event, EventError, Excluded, Functions, Incident, Number, Report, RuleSet,
-    SkipReason, Timestamp, Topology, Value,
+    Cause, Correlator, Event, EventError, Excluded, Finding, Functions, Incident, Number,
+    Provisional, Report, RuleSet, SkipReason, Timestamp, Topology, Value,
 };
 
 fn minute(minute: i64) -> Timestamp {
@@ -3537,5 +3537,329 @@ rules:";
     assert!(
         kept > 100 && removed > 100 && incidents > 100,
         "{kept} {removed} {incidents}"
+    );
+}
+
+/// Each provisional result as `rule at entity@minute, until minute: ids`.
+fn provisional(report: &Report) -> Vec<String> {
+    let line = |one: &Provisional| {
+        let minutes = |at: Timestamp| at.as_millis() / 60_000;
+        let ids: Vec<&String> = one.events().values().flatten().collect();
+        let ids: Vec<&str> = ids.into_iter().map(String::as_str).collect();
+        format!(
+            "{} at {}@{}, until {}: {}",
+            one.rule(),
+            one.event().entity(),
+            minutes(one.event().at()),
+            minutes(one.until()),
+            ids.join(" ")
+        )
+    };
+    report.provisional().iter().map(line).collect()
+}
+
+const ABORTED_JOBS: &str = "
+rules:
+  - first_match:
+      - id: aborted-job
+        provisional: true
+        events:
+          - { as: s, kind: job_started }
+          - { as: a, kind: job_aborted }
+          - { as: c, kind: job_completed, count: 0 }
+        relate: [{ same: job, of: [s, a, c] }]
+        time: [{ from: s, to: a, max: 1d }, { from: s, to: c, max: 1d }]
+        emit: { kind: aborted_job, entity: s, at: s, keep: [job] }
+      - id: slow-job
+        events:
+          - { as: s, kind: job_started }
+          - { as: c, kind: job_completed, count: 0 }
+        relate: [{ same: job, of: [s, c] }]
+        time: [{ from: s, to: c, max: 5m }]
+        emit: { kind: slow_job, entity: s }
+  - id: reported
+    events: [{ as: j, kinds: [aborted_job, slow_job] }]
+    emit: { kind: reported_job, entity: j }
+";
+
+#[test]
+fn a_result_is_provisional_until_the_rule_is_decided() {
+    let events = [
+        "s1 0 job_started x job=A",
+        "s2 1 job_started x job=B",
+        "a1 2 job_aborted x job=A",
+        "s3 8 job_started x job=C",
+    ];
+    let known = |as_of: i64| -> Vec<&str> {
+        let known = events.iter().copied();
+        known
+            .filter(|line| event(line).at() <= minute(as_of))
+            .collect()
+    };
+    let run = |as_of: i64| run_in("{}", ABORTED_JOBS, &known(as_of), as_of);
+    let aborted = "aborted-job at x@0, until 1440: a1 s1";
+    let slow = "slow-job at x@1441, until 1441: s2";
+    assert!(provisional(&run(1)).is_empty());
+    assert_eq!(provisional(&run(4)), [aborted]);
+    assert_eq!(provisional(&run(5)), [aborted], "job A has one result");
+    assert_eq!(provisional(&run(6)), [aborted, slow]);
+
+    let report = run(10);
+    assert_eq!(provisional(&report), [aborted, slow]);
+    assert_eq!(report.created(), []);
+    assert_eq!(report.unexplained(), ["s1", "s2", "a1", "s3"]);
+    assert_eq!(
+        pending(&report),
+        [
+            "aborted-job@1440: a1 s1",
+            "slow-job@1440: s1",
+            "slow-job@1441: s2",
+            "slow-job@1448: s3",
+        ]
+    );
+
+    let last = run(1441);
+    assert_eq!(
+        provisional(&last),
+        ["slow-job at x@1448, until 1448: s3"],
+        "decided results are not provisional"
+    );
+    for (one, id) in report.provisional().iter().zip(["#s1+a1", "#s2"]) {
+        let mut created = last.created().iter();
+        let created = created.find(|created| created.rule() == one.rule());
+        let created = created.expect("a result");
+        assert_eq!(created.event(), one.event());
+        assert_eq!(created.decided_at(), one.until());
+        assert_eq!(created.events(), one.events());
+        assert_eq!(created.version(), one.version());
+        assert_eq!(one.event().id(), format!("{}{id}", one.rule()));
+    }
+    assert!(provisional(&run(1448)).is_empty());
+
+    let mut completed = known(10);
+    completed.push("c1 9 job_completed x job=A");
+    let report = run_in("{}", ABORTED_JOBS, &completed, 10);
+    assert_eq!(
+        provisional(&report),
+        ["slow-job at x@1440, until 1440: s1", slow],
+        "job A was completed after more than 5 minutes"
+    );
+}
+
+#[test]
+fn an_exception_excludes_a_provisional_result() {
+    let exception = "exceptions: [{ rules: [aborted-job], entities: [x], reason: test }]";
+    let rules = format!("{exception}{ABORTED_JOBS}");
+    let events = ["s1 0 job_started x job=A", "a1 2 job_aborted x job=A"];
+    let report = run_in("{}", &rules, &events, 10);
+    assert!(
+        provisional(&report).is_empty(),
+        "the next rule does not replace the result"
+    );
+    assert!(report.excluded().is_empty());
+    assert_eq!(pending(&report).len(), 2);
+    let events = ["s1 0 job_started y job=A", "a1 2 job_aborted y job=A"];
+    let report = run_in("{}", &rules, &events, 10);
+    assert_eq!(
+        provisional(&report),
+        ["aborted-job at y@0, until 1440: a1 s1"]
+    );
+}
+
+#[test]
+fn a_rule_outside_of_a_group_has_provisional_results_only_on_request() {
+    let rules = |key: &str| {
+        format!(
+            "
+rules:
+  - id: pair
+    {key}
+    events: [{{ as: a, kind: x }}, {{ as: b, kind: x }}, {{ as: c, kind: y, count: 0 }}]
+    relate: [{{ same: entity, of: [a, b] }}]
+    time: [{{ from: a, to: b, min: -5m, max: 5m }}, {{ from: a, to: c, max: 10m }}]
+    emit: {{ kind: pair, entity: a }}
+"
+        )
+    };
+    let events = ["1 0 x s", "2 2 x s"];
+    let run = |key: &str| run_in("{}", &rules(key), &events, 5);
+    assert_eq!(
+        provisional(&run("provisional: true")),
+        ["pair at s@10, until 10: 1 2"]
+    );
+    for key in ["", "provisional: false"] {
+        assert!(provisional(&run(key)).is_empty());
+        assert_eq!(pending(&run(key)), ["pair@10: 1 2"]);
+    }
+}
+
+/// The two assignments of the same events are decided at different times. The earlier one
+/// provides the result.
+#[test]
+fn equal_events_have_one_provisional_result() {
+    let rules = "
+rules:
+  - first_match:
+      - id: first
+        events: [{ as: a, kind: x }, { as: b, kind: z }]
+        time: [{ from: a, to: b, max: 30m }]
+        emit: { kind: first, entity: a }
+      - id: pair
+        events:
+          - { as: a, kind: x }
+          - { as: b, kind: x }
+          - { as: c, kind: y, count: 0 }
+        relate: [{ same: entity, of: [a, b] }]
+        time:
+          - { from: a, to: b, min: -5m, max: 5m }
+          - { from: b, to: c, max: 10m }
+        emit: { kind: pair, entity: a }
+";
+    let run = |rules: &str, as_of| run_in("{}", rules, &["1 0 x s", "2 2 x s"], as_of);
+    assert!(provisional(&run(rules, 9)).is_empty());
+    assert_eq!(
+        provisional(&run(rules, 11)),
+        ["pair at s@32, until 32: 2 1"]
+    );
+    assert_eq!(pending(&run(rules, 11)), ["pair@32: 2 1"]);
+    let marked = rules.replace("- id: pair", "- id: pair\n        provisional: true");
+    for as_of in [5, 11, 12] {
+        let report = run(&marked, as_of);
+        assert_eq!(
+            provisional(&report),
+            ["pair at s@32, until 32: 2 1"],
+            "{as_of}"
+        );
+        assert_eq!(pending(&report), ["pair@32: 2 1"], "{as_of}");
+    }
+    let (_, pair) = marked.split_once("      - id: pair").unwrap();
+    let alone = format!("rules:\n      - id: pair{pair}");
+    let report = run(&alone, 11);
+    assert_eq!(found(&report), ["s@10: 2 1"]);
+    assert!(provisional(&report).is_empty(), "the events have a result");
+    let created = run(rules, 40);
+    assert_eq!(created.created().len(), 1);
+    assert_eq!(
+        created.created()[0].event(),
+        run(rules, 11).provisional()[0].event()
+    );
+}
+
+/// For each job, the first rule is expected that has a result alone, at the time of the
+/// evaluation or, with `provisional`, after the last time limit.
+#[test]
+fn provisional_results_agree_with_separate_rules() {
+    let mut seed: u64 = 29;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let group = job_rules(true, ", at: j");
+    let marked = group.replace("- id: quiet", "- id: quiet\n        provisional: true");
+    let of_rules: Vec<(&str, String)> = rules_ids()
+        .into_iter()
+        .map(|id| {
+            let mut items = group.split("      - id: ").skip(1);
+            let rule = items.find(|item| item.starts_with(id)).unwrap();
+            (id, format!("rules:\n      - id: {rule}"))
+        })
+        .collect();
+    let mut counts: BTreeMap<(bool, String), usize> = BTreeMap::new();
+    let mut replaced = 0;
+    for _ in 0..60 {
+        let lines = random_jobs(&mut random);
+        for as_of in [2, 5, 8, 11, 14] {
+            let known = lines.iter().map(String::as_str);
+            let known: Vec<&str> = known
+                .filter(|line| event(line).at() <= minute(as_of))
+                .collect();
+            let last = run_in(JOB_TOPOLOGY, &group, &known, 100);
+            for (rules, is_marked) in [(&group, false), (&marked, true)] {
+                let report = run_in(JOB_TOPOLOGY, rules, &known, as_of);
+                let created: BTreeSet<&String> = report
+                    .created()
+                    .iter()
+                    .map(|one| &one.events()["j"][0])
+                    .collect();
+                let mut expected: BTreeMap<String, (&str, BTreeSet<_>)> = BTreeMap::new();
+                for (id, rule) in &of_rules {
+                    let end = if is_marked && *id == "quiet" {
+                        100
+                    } else {
+                        as_of
+                    };
+                    let mut of_rule: BTreeMap<String, BTreeSet<_>> = BTreeMap::new();
+                    for one in run_in(JOB_TOPOLOGY, rule, &known, end).created() {
+                        let job = one.events()["j"][0].clone();
+                        of_rule.entry(job).or_default().insert(one.events().clone());
+                    }
+                    for (job, of) in of_rule {
+                        if !created.contains(&job) {
+                            expected.entry(job).or_insert((id, of));
+                        }
+                    }
+                }
+                let mut listed: BTreeMap<String, (&str, BTreeSet<_>)> = BTreeMap::new();
+                for one in report.provisional() {
+                    let job = one.events()["j"][0].clone();
+                    let (rule, of) = listed.entry(job).or_insert((one.rule(), BTreeSet::new()));
+                    assert_eq!(*rule, one.rule());
+                    assert!(of.insert(one.events().clone()));
+                    assert!(one.until() > minute(as_of));
+                    *counts
+                        .entry((is_marked, one.rule().to_owned()))
+                        .or_default() += 1;
+                    let mut results = last.created().iter();
+                    let result = results.find(|result| result.event() == one.event());
+                    if is_marked {
+                        assert_eq!(result.map(Finding::decided_at), Some(one.until()));
+                    } else if result.is_none() {
+                        replaced += 1;
+                    }
+                }
+                assert_eq!(listed, expected, "{as_of}, {is_marked}: {known:?}");
+                if is_marked {
+                    let missing = last.created().len() - report.created().len();
+                    assert_eq!(report.provisional().len(), missing);
+                }
+            }
+        }
+    }
+    assert!(replaced > 20, "{replaced}");
+    let listed: Vec<(bool, &str)> = counts
+        .keys()
+        .map(|(is_marked, rule)| (*is_marked, rule.as_str()))
+        .collect();
+    let without = [(false, "large"), (false, "other")];
+    let with = [(true, "large"), (true, "other"), (true, "quiet")];
+    assert_eq!(listed, [&without[..], &with[..]].concat());
+    assert!(counts.values().all(|&count| count > 5), "{counts:?}");
+}
+
+#[test]
+fn provisional_results_are_sorted_by_the_time_of_the_decision() {
+    let rule = |id: &str, max: &str| {
+        format!(
+            "
+  - id: {id}
+    provisional: true
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b, count: 0 }}]
+    time: [{{ from: a, to: b, max: {max} }}]
+    emit: {{ kind: {id}, entity: a, at: a }}"
+        )
+    };
+    let rules = [
+        rule("first", "9m"),
+        rule("second", "3m"),
+        rule("third", "6m"),
+    ];
+    let rules = format!("rules:{}", rules.concat());
+    assert_eq!(
+        provisional(&run_in("{}", &rules, &["1 0 a x"], 1)),
+        [
+            "second at x@0, until 3: 1",
+            "third at x@0, until 6: 1",
+            "first at x@0, until 9: 1"
+        ]
     );
 }

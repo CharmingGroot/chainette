@@ -561,6 +561,7 @@ pub struct Rule {
     pub(crate) relations: Vec<Relation>,
     pub(crate) times: Vec<TimeLimit>,
     pub(crate) outcome: Outcome,
+    pub(crate) is_provisional: bool,
 }
 
 impl Rule {
@@ -573,12 +574,50 @@ impl Rule {
             relations: Vec::new(),
             times: Vec::new(),
             outcome,
+            is_provisional: false,
         }
     }
 
     /// Sets the version, which is included in each result. The default is 1.
     pub fn with_version(mut self, version: u32) -> Self {
         self.version = version;
+        self
+    }
+
+    /// Includes matches in [`Report::provisional`](crate::Report::provisional) that a later
+    /// event can still prevent. This setting requires [`Outcome::Emit`].
+    ///
+    /// Without this setting, a match is included only if it waits for the previous rules of
+    /// its group. A rule that matches because time has passed does not require the setting.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Event, Outcome, Pattern, Rule, RuleSet, TimeLimit, TimeSpan, Timestamp,
+    ///     Topology,
+    /// };
+    ///
+    /// let aborted = Rule::new("aborted", Outcome::emit("aborted_job", "a").at("a"))
+    ///     .event(Pattern::one("a").kind("job_aborted"))
+    ///     .event(Pattern::none("c").kind("job_completed"))
+    ///     .time(TimeLimit::new("a", "c", TimeSpan::from_mins(60)))
+    ///     .provisional();
+    /// let rules = RuleSet::builder().rule(aborted).build()?;
+    /// let correlator = Correlator::new(rules, Topology::default())?;
+    ///
+    /// let minute = |minute: i64| Timestamp::from_millis(minute * 60_000);
+    /// let abort = Event::new("e1", "job_aborted", "server-1", minute(0));
+    /// let report = correlator.run([abort.clone()], minute(5))?;
+    /// assert_eq!(report.created(), []);
+    /// assert_eq!(report.provisional()[0].event().kind(), "aborted_job");
+    /// assert_eq!(report.provisional()[0].until(), minute(60));
+    ///
+    /// let report = correlator.run([abort], minute(60))?;
+    /// assert_eq!(report.created().len(), 1);
+    /// assert_eq!(report.provisional(), []);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn provisional(mut self) -> Self {
+        self.is_provisional = true;
         self
     }
 
@@ -742,7 +781,8 @@ impl RuleSetBuilder {
     ///
     /// Each rule of the group requires [`Outcome::Emit`] with the entity of a pattern with a
     /// single event. A match of a rule is pending until the previous rules can no longer
-    /// match the base event.
+    /// match the base event. [`Report::provisional`](crate::Report::provisional) contains the
+    /// match in this time.
     ///
     /// ```
     /// use chainette::{

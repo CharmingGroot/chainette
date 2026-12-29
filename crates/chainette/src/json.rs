@@ -4,7 +4,7 @@ use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
     Cause, Event, EventError, Excluded, Finding, IgnoredValue, Impact, Incident, Link, Pending,
-    Report, SkipReason, Skipped, Value, Warning, WarningKind,
+    Provisional, Report, SkipReason, Skipped, Value, Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -28,6 +28,7 @@ object!(Report, |report| {
     incidents: report.incidents,
     impacts: report.impacts.iter().map(ImpactOf).collect::<Vec<_>>(),
     created: report.created,
+    provisional: report.provisional,
     pending: report.pending,
     excluded: report.excluded,
     unexplained: report.unexplained,
@@ -66,6 +67,14 @@ object!(Finding, |finding| {
     decided_at: Text(finding.decided_at),
     from: finding.events,
     used: finding.is_used,
+});
+
+object!(Provisional, |provisional| {
+    rule: provisional.rule,
+    version: provisional.version,
+    event: Created(&provisional.event),
+    until: Text(provisional.until),
+    from: provisional.events,
 });
 
 object!(Pending, |pending| {

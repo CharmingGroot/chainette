@@ -47,8 +47,8 @@ pub use explain::{Condition, ConditionState, ExplainError, Explainer, Explanatio
 pub use file::{FileError, FileProblem, RuleFile};
 pub use impact::Impact;
 pub use report::{
-    Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Report, SkipReason, Skipped,
-    Warning, WarningKind,
+    Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Provisional, Report,
+    SkipReason, Skipped, Warning, WarningKind,
 };
 pub use rules::{
     Count, Exception, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule,

@@ -154,6 +154,8 @@ pub enum RuleProblem {
     /// [`RuleSetBuilder::first_match`](crate::RuleSetBuilder::first_match) refers to a
     /// pattern with a count for its entity.
     BaseNotSingle(String),
+    /// A rule with [`Rule::provisional`](crate::Rule::provisional) defines a cause.
+    ProvisionalCause,
     /// A pattern accepts entities without an event but is not the cause.
     SilentNotCause(String),
     /// A pattern that accepts entities without an event does not have exactly
@@ -284,6 +286,9 @@ impl fmt::Display for RuleProblem {
                 "event `{name}` has a count and cannot provide the entity of a rule in \
                  `first_match`"
             ),
+            Self::ProvisionalCause => {
+                f.write_str("`provisional` requires `emit` instead of `cause`")
+            }
             Self::SilentNotCause(name) => {
                 write!(f, "event `{name}` is not the cause and cannot be silent")
             }
