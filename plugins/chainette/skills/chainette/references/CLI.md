@@ -75,7 +75,7 @@ which is the default for `run`.
 Unknown keys are reported as errors. The order of the lines has no effect on the
 result.
 
-In the library, `EventLines` reads the same format with the feature `json`.
+In the library, `EventFile` reads the same format with the feature `json`.
 
 ### Invalid events
 

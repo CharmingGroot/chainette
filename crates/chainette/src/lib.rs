@@ -26,6 +26,8 @@ mod correlate;
 mod delay;
 mod errors;
 mod event;
+#[cfg(feature = "json")]
+mod event_file;
 mod explain;
 #[cfg(feature = "yaml")]
 mod file;
@@ -33,8 +35,6 @@ mod ids;
 mod impact;
 #[cfg(feature = "serde")]
 mod json;
-#[cfg(feature = "json")]
-mod lines;
 mod matching;
 mod report;
 mod rules;
@@ -45,14 +45,14 @@ mod warnings;
 pub use correlate::Correlator;
 pub use errors::Errors;
 pub use event::{Event, EventError, Number, TimeSpan, Timestamp, TimestampError, Value};
+#[cfg(feature = "json")]
+pub use event_file::{EventFile, EventFileError, EventFileProblem};
 pub use explain::{
     Condition, ConditionState, ConditionType, ConditionValue, ExplainError, Explainer, Explanation,
 };
 #[cfg(feature = "yaml")]
 pub use file::{FileError, FileProblem, RuleFile};
 pub use impact::Impact;
-#[cfg(feature = "json")]
-pub use lines::{EventLines, LineError, LineProblem};
 pub use report::{
     Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Provisional, Report,
     SkipReason, Skipped, Warning, WarningKind,

@@ -10,46 +10,46 @@ use crate::event::{Event, EventError, Number, Timestamp, TimestampError, Value};
 ///
 /// Each line contains one event as a JSON object. The [reference] describes the keys. A line
 /// that contains no event does not affect the other lines and is listed in
-/// [`EventLines::unreadable`]. Empty lines are skipped.
+/// [`EventFile::unreadable`]. Empty lines are skipped.
 ///
 /// ```
-/// use chainette::EventLines;
+/// use chainette::EventFile;
 ///
 /// let text = r#"{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "down", "entity": "db"}
 /// {"id": "2", "at": "10:01", "kind": "slow", "entity": "web"}"#;
-/// let lines = EventLines::from_json(text.as_bytes());
-/// assert_eq!(lines.events().len(), 1);
+/// let file = EventFile::from_json(text.as_bytes());
+/// assert_eq!(file.events().len(), 1);
 /// assert_eq!(
-///     lines.unreadable()[0].to_string(),
+///     file.unreadable()[0].to_string(),
 ///     "line 2: `at` is `10:01`: expected a time with an offset, such as 2026-01-05T10:00:00Z"
 /// );
 /// ```
 ///
 /// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md#events
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct EventLines {
+pub struct EventFile {
     events: Vec<Event>,
     /// The line of each event.
-    numbers: Vec<usize>,
-    unreadable: Vec<LineError>,
+    lines: Vec<usize>,
+    unreadable: Vec<EventFileError>,
 }
 
-impl EventLines {
+impl EventFile {
     /// Reads all lines of a text in UTF-8. A byte order mark at the beginning is ignored.
     pub fn from_json(text: &[u8]) -> Self {
-        let mut lines = Self::default();
+        let mut file = Self::default();
         let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
         for (line, text) in (1..).zip(text.split(|&byte| byte == b'\n')) {
             match event(text) {
                 Ok(Some(event)) => {
-                    lines.events.push(event);
-                    lines.numbers.push(line);
+                    file.events.push(event);
+                    file.lines.push(line);
                 }
                 Ok(None) => {}
-                Err(problem) => lines.unreadable.push(LineError { line, problem }),
+                Err(problem) => file.unreadable.push(EventFileError { line, problem }),
             }
         }
-        lines
+        file
     }
 
     /// Returns the events in the order of the lines.
@@ -59,11 +59,11 @@ impl EventLines {
 
     /// Returns the line number of each event with the event.
     pub fn iter(&self) -> impl Iterator<Item = (usize, &Event)> {
-        self.numbers.iter().copied().zip(&self.events)
+        self.lines.iter().copied().zip(&self.events)
     }
 
     /// Returns one error for each line that contains no event.
-    pub fn unreadable(&self) -> &[LineError] {
+    pub fn unreadable(&self) -> &[EventFileError] {
         &self.unreadable
     }
 
@@ -73,7 +73,7 @@ impl EventLines {
     ///
     /// The errors of the events are returned by [`Correlator::run`](crate::Correlator::run) or
     /// [`Report::invalid_events`](crate::Report::invalid_events).
-    pub fn errors(&self, errors: &[EventError]) -> Vec<LineError> {
+    pub fn errors(&self, errors: &[EventError]) -> Vec<EventFileError> {
         let mut by_id: BTreeMap<&str, Vec<&EventError>> = BTreeMap::new();
         let mut without_id = BTreeMap::new();
         for error in errors {
@@ -87,55 +87,60 @@ impl EventLines {
                 }
             }
         }
-        let mut lines = self.unreadable.clone();
+        let mut found = self.unreadable.clone();
         for (line, event) in self.iter() {
-            let found = if event.id().trim().is_empty() {
+            let of_event = if event.id().trim().is_empty() {
                 let error = without_id.get(&(event.kind(), event.entity()));
                 error.map(std::slice::from_ref)
             } else {
                 by_id.get(event.id()).map(Vec::as_slice)
             };
-            lines.extend(found.unwrap_or_default().iter().map(|&error| LineError {
-                line,
-                problem: LineProblem::Event(error.clone()),
-            }));
+            found.extend(
+                of_event
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&error| EventFileError {
+                        line,
+                        problem: EventFileProblem::Event(error.clone()),
+                    }),
+            );
         }
-        lines.sort_by_cached_key(|error| (error.line, error.problem.to_string()));
-        lines
+        found.sort_by_cached_key(|error| (error.line, error.problem.to_string()));
+        found
     }
 }
 
-/// An error in a line with an event.
+/// An error in a line of an [`EventFile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LineError {
+pub struct EventFileError {
     line: usize,
-    problem: LineProblem,
+    problem: EventFileProblem,
 }
 
-impl LineError {
+impl EventFileError {
     /// Returns the line number, starting at 1.
     pub fn line(&self) -> usize {
         self.line
     }
 
     /// Returns the problem.
-    pub fn problem(&self) -> &LineProblem {
+    pub fn problem(&self) -> &EventFileProblem {
         &self.problem
     }
 }
 
-impl fmt::Display for LineError {
+impl fmt::Display for EventFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "line {}: {}", self.line, self.problem)
     }
 }
 
-impl Error for LineError {}
+impl Error for EventFileError {}
 
-/// The problem described by a [`LineError`].
+/// The problem described by a [`EventFileError`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum LineProblem {
+pub enum EventFileProblem {
     /// The line is not UTF-8.
     NotUtf8,
     /// The line is not a JSON object, or contains an unknown key, a missing key or a value of
@@ -156,7 +161,7 @@ pub enum LineProblem {
     Event(EventError),
 }
 
-impl fmt::Display for LineProblem {
+impl fmt::Display for EventFileProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotUtf8 => f.write_str("the line is not UTF-8"),
@@ -190,8 +195,8 @@ struct EventEntry {
 }
 
 /// Returns the event of a line, or `None` if the line is empty.
-fn event(line: &[u8]) -> Result<Option<Event>, LineProblem> {
-    let line = std::str::from_utf8(line).map_err(|_| LineProblem::NotUtf8)?;
+fn event(line: &[u8]) -> Result<Option<Event>, EventFileProblem> {
+    let line = std::str::from_utf8(line).map_err(|_| EventFileProblem::NotUtf8)?;
     if line.trim().is_empty() {
         return Ok(None);
     }
@@ -199,13 +204,13 @@ fn event(line: &[u8]) -> Result<Option<Event>, LineProblem> {
         let message = error.to_string();
         let position = format!(" at line {} column {}", error.line(), error.column());
         let message = message.strip_suffix(&position).unwrap_or(&message);
-        LineProblem::Json {
+        EventFileProblem::Json {
             column: error.column(),
             message: message.to_owned(),
         }
     })?;
     let Ok(at) = entry.at.parse::<Timestamp>() else {
-        return Err(LineProblem::Time(entry.at));
+        return Err(EventFileProblem::Time(entry.at));
     };
     let mut event = Event::new(entry.id, entry.kind, entry.entity, at);
     for tag in entry.tags {
@@ -216,9 +221,9 @@ fn event(line: &[u8]) -> Result<Option<Event>, LineProblem> {
             serde_json::Value::String(text) => text.into(),
             serde_json::Value::Number(number) => match number.as_f64().and_then(Number::new) {
                 Some(number) => number.into(),
-                None => return Err(LineProblem::ValueRange(name)),
+                None => return Err(EventFileProblem::ValueRange(name)),
             },
-            _ => return Err(LineProblem::ValueType(name)),
+            _ => return Err(EventFileProblem::ValueType(name)),
         };
         event = event.with_value(name, value);
     }

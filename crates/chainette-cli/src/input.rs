@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use chainette::{
-    Correlator, Errors, Event, EventError, EventLines, Functions, LineError, RuleFile, RuleSet,
+    Correlator, Errors, Event, EventError, EventFile, EventFileError, Functions, RuleFile, RuleSet,
     Topology,
 };
 
@@ -170,31 +170,31 @@ pub fn check_output<'a>(
 /// The events of a file.
 pub struct Events {
     path: String,
-    lines: EventLines,
+    file: EventFile,
 }
 
 impl Events {
     pub fn read(path: &str) -> Result<Self, String> {
         Ok(Self {
             path: path.to_owned(),
-            lines: EventLines::from_json(&bytes(path)?),
+            file: EventFile::from_json(&bytes(path)?),
         })
     }
 
     pub fn events(&self) -> &[Event] {
-        self.lines.events()
+        self.file.events()
     }
 
     /// Returns the latest event with its path and line.
     pub fn latest(&self) -> Option<(String, &Event)> {
-        let events = self.lines.iter();
+        let events = self.file.iter();
         let (line, event) = events.max_by_key(|(line, event)| (event.at(), Reverse(*line)))?;
         Some((format!("{}:{line}", self.path), event))
     }
 
     /// Returns an error if a line contains no event.
     pub fn require_readable(&self) -> Result<(), String> {
-        if self.lines.unreadable().is_empty() {
+        if self.file.unreadable().is_empty() {
             return Ok(());
         }
         Err(self.errors(&[]))
@@ -203,7 +203,7 @@ impl Events {
     /// Returns the errors of the unreadable lines and the given errors in the order of
     /// the lines.
     pub fn errors(&self, errors: &[EventError]) -> String {
-        let lines = self.lines.errors(errors);
+        let lines = self.file.errors(errors);
         let shown = lines.iter().take(MAX_ERRORS);
         let mut shown: Vec<String> = shown
             .map(|error| format!("{}:{}: {}", self.path, error.line(), error.problem()))
@@ -218,8 +218,8 @@ impl Events {
 
     /// Returns the number of lines with one of the given errors or without an event.
     pub fn excluded(&self, errors: &[EventError]) -> usize {
-        let lines = self.lines.errors(errors);
-        let lines: BTreeSet<usize> = lines.iter().map(LineError::line).collect();
+        let lines = self.file.errors(errors);
+        let lines: BTreeSet<usize> = lines.iter().map(EventFileError::line).collect();
         lines.len()
     }
 }

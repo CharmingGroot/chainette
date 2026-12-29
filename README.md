@@ -71,7 +71,7 @@ rules:
 ```
 
 The feature `yaml` reads rules and topologies from YAML. The feature `json` reads events from
-JSON Lines with `EventLines::from_json`, in the
+JSON Lines with `EventFile::from_json`, in the
 [format](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md#events) of the
 command. Without features, the library has no dependencies, and rules are created with
 `Rule::new`.

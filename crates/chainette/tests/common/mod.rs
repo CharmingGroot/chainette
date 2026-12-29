@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use chainette::{Correlator, Event, EventLines, Functions, RuleSet, Topology};
+use chainette::{Correlator, Event, EventFile, Functions, RuleSet, Topology};
 
 pub fn example(directory: &Path) -> (Correlator, Vec<Event>) {
     let text = |name: &str| fs::read_to_string(directory.join(name));
@@ -26,7 +26,7 @@ pub fn example(directory: &Path) -> (Correlator, Vec<Event>) {
     let correlator = Correlator::new(rules, topology)
         .unwrap_or_else(|errors| panic!("{}: {errors}", directory.display()));
     let events = text("events.jsonl").expect("events.jsonl");
-    let events = EventLines::from_json(events.as_bytes());
+    let events = EventFile::from_json(events.as_bytes());
     assert_eq!(events.unreadable(), [], "{}", directory.display());
     (correlator, events.events().to_vec())
 }
