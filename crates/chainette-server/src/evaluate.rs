@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use chainette::{
-    Correlator, EventError, EventFile, EventFileError, ExplainError, FileError, FileProblem,
-    Timestamp,
+    Correlator, Diff, EventError, EventFile, EventFileError, ExplainError, FileError, FileProblem,
+    ReportFile, Timestamp,
 };
 use chainette_cli::evaluation::{self, Question};
 use hyper::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::parameters::Parameters;
 use crate::rule_sets::RuleSet;
@@ -37,6 +37,14 @@ struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     rule: Option<String>,
     message: String,
+}
+
+/// The body of a request for the differences.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reports {
+    previous: ReportFile,
+    current: ReportFile,
 }
 
 impl From<String> for Problem {
@@ -159,6 +167,18 @@ pub fn check(body: &[u8]) -> Answer {
     match chainette::RuleSet::from_yaml(text) {
         Ok(_) => Answer::json(StatusCode::OK, &Errors { errors: &[] }),
         Err(errors) => Answer::errors(StatusCode::BAD_REQUEST, errors.as_slice()),
+    }
+}
+
+/// Returns the differences between the two reports of a request.
+pub fn diff(body: &[u8]) -> Answer {
+    let reports: Reports = match serde_json::from_slice(body) {
+        Ok(reports) => reports,
+        Err(error) => return Answer::error(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    match Diff::new(&reports.previous, &reports.current) {
+        Ok(diff) => Answer::json(StatusCode::OK, &diff),
+        Err(error) => Answer::error(StatusCode::BAD_REQUEST, error.to_string()),
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use chainette::{Cause, Event, Explanation, Impact, Report, RuleFile};
+use chainette::{Cause, ChangedPart, Diff, Event, Explanation, Impact, Report, RuleFile};
 use chainette_cli::files::printable;
 
 /// The number of entities that the text output prints for each part of an impact.
@@ -88,6 +88,38 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     }
     if lines.is_empty() {
         lines.push("no results".to_owned());
+    }
+    let lines: Vec<String> = lines.iter().map(|line| printable(line)).collect();
+    lines.join("\n") + "\n"
+}
+
+/// Returns the differences as text. The unchanged results are only counted.
+pub fn diff_text(diff: &Diff) -> String {
+    let mut lines = Vec::new();
+    for (name, differences) in [("results", diff.results()), ("incidents", diff.incidents())] {
+        lines.push(format!(
+            "{name}: {} added, {} changed, {} unchanged, {} removed",
+            differences.added().len(),
+            differences.changed().len(),
+            differences.unchanged().len(),
+            differences.removed().len()
+        ));
+        for id in differences.added() {
+            lines.push(format!("  added: {id}"));
+        }
+        for changed in differences.changed() {
+            let (previous, current) = (changed.previous(), changed.current());
+            let id = if previous == current {
+                current.to_owned()
+            } else {
+                format!("{previous} -> {current}")
+            };
+            let parts: Vec<String> = changed.parts().iter().map(ChangedPart::to_string).collect();
+            lines.push(format!("  changed: {id}, parts: {}", parts.join(", ")));
+        }
+        for removed in differences.removed() {
+            lines.push(format!("  removed: {}, {}", removed.id(), removed.reason()));
+        }
     }
     let lines: Vec<String> = lines.iter().map(|line| printable(line)).collect();
     lines.join("\n") + "\n"

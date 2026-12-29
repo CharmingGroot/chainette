@@ -324,6 +324,13 @@ fn invalid_requests_are_errors() {
         ("POST", "/", 404, "the path does not exist"),
         ("GET", "/v1/run/web", 405, "the path accepts only POST"),
         ("GET", "/v1/check", 405, "the path accepts only POST"),
+        ("GET", "/v1/diff", 405, "the path accepts only POST"),
+        (
+            "POST",
+            "/v1/diff?a=b",
+            400,
+            "the path accepts no parameters",
+        ),
         ("POST", "/healthz", 405, "the path accepts only GET"),
         (
             "POST",
@@ -414,6 +421,57 @@ fn a_rule_file_can_be_checked() {
         response.errors(),
         (400, json!([{ "message": "the text is not UTF-8" }]))
     );
+}
+
+#[test]
+fn two_reports_can_be_compared() {
+    let (path, option) = rules("diff", RULES);
+    let service = Service::start(&[&option]);
+    let report = |events: &[String]| {
+        let response = service.post("/v1/run/web?as_of=2026-01-05T11:00:00Z", events.join("\n"));
+        assert_eq!(response.status, 200);
+        response.body
+    };
+    let events = [event("1", 0, "x"), event("2", 1, "y"), event("3", 2, "y")];
+    let (previous, current) = (report(&events[..2]), report(&events[1..]));
+    let body = |previous: &str, current: &str| {
+        format!("{{\"previous\": {previous}, \"current\": {current}}}")
+    };
+    let response = service.post("/v1/diff", body(&previous, &current));
+    assert_eq!(response.status, 200);
+    let found: Value = serde_json::from_str(&response.body).unwrap();
+    let removed = json!([{
+        "id": "pair#1+2", "type": "missing_events", "events": ["1"], "reason": null,
+    }]);
+    assert_eq!(found["results"]["removed"], removed);
+
+    let write = |name: &str, text: &str| {
+        let path = path.with_file_name(name);
+        fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let files = [
+        write("diff-previous.json", &previous),
+        write("diff-current.json", &current),
+    ];
+    let output = command(&["diff", "--json", &files[0], &files[1]]);
+    assert_eq!(output.stdout, response.body.as_bytes());
+
+    let error = |body: String| {
+        let (status, errors) = service.post("/v1/diff", body).errors();
+        assert_eq!(status, 400);
+        errors[0]["message"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        error(format!("{{\"previous\": {previous}}}"))
+            .split(" at")
+            .next(),
+        Some("missing field `current`")
+    );
+    let unknown = format!("{{\"other\": 1, {}", &body(&previous, &current)[1..]);
+    assert!(error(unknown).starts_with("unknown field `other`"));
+    let late = "{\"as_of\": \"2026-01-05T12:00:00Z\"}";
+    assert!(error(body(late, &current)).starts_with("`as_of` of the previous report"));
 }
 
 #[test]

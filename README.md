@@ -152,7 +152,8 @@ incident 1: u1, u2
 ```
 
 `chainette explain` prints the first condition that failed for given events, and
-`chainette test` compares the result with an expected result.
+`chainette test` compares the result with an expected result. `chainette diff` prints the
+differences between the reports of two evaluations.
 
 ## AI agents
 

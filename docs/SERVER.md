@@ -17,6 +17,7 @@ curl --data-binary @events.jsonl http://127.0.0.1:8096/v1/run/web
 | `POST /v1/run/<name>` | the report for the events in the request body |
 | `POST /v1/explain/<name>` | the explanations for the events in the request body |
 | `POST /v1/check` | the errors of the rule file in the request body |
+| `POST /v1/diff` | the [differences](#differences-between-two-reports) between the two reports in the request body |
 | `GET /healthz` | 200 while the process is running |
 | `GET /readyz` | 200 after all rules have been read |
 
@@ -48,6 +49,17 @@ curl --data-binary @events.jsonl \
   'http://127.0.0.1:8096/v1/explain/jobs?result=repeated-failure%234'
 ```
 
+## Differences between two reports
+
+The body of `POST /v1/diff` contains two responses of `POST /v1/run/<name>`:
+
+```json
+{ "previous": { "as_of": "..." }, "current": { "as_of": "..." } }
+```
+
+The response is the output of [`diff --json`](CLI.md#diff). The service does not store the
+previous report. The application stores it and sends it with the next request.
+
 ## Headers of the response
 
 | Header | Description |
@@ -75,7 +87,7 @@ The body of an error is a JSON object. `line` and `rule` are included if they ar
 
 | Status | Meaning |
 |---|---|
-| 400 | invalid events, rules or parameters |
+| 400 | invalid events, rules, reports or parameters |
 | 404 | the path, the name, the rule, the event or the result does not exist |
 | 405 | the path requires another method |
 | 413 | the body is larger than `--max-body-bytes` |

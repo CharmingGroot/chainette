@@ -423,6 +423,22 @@ fn an_invalid_command_line_is_rejected() {
         (&["run", "events.jsonl"], "`--rules` is missing"),
         (&["run", "--rules"], "`--rules` requires a value"),
         (
+            &["diff", "a"],
+            "`diff` accepts a previous and a current report",
+        ),
+        (
+            &["diff", "--rules=a", "b", "c"],
+            "`diff` does not accept the option `--rules`",
+        ),
+        (
+            &["diff", "--as-of=a", "b", "c"],
+            "`diff` does not accept the option `--as-of`",
+        ),
+        (
+            &["diff", "-", "-"],
+            "only one file can be read from the standard input",
+        ),
+        (
             &["run", "--rules=a", "--rules=b"],
             "`--rules` is given twice",
         ),
@@ -1414,4 +1430,86 @@ rules:
         let expected = format!("error: `--result` cannot be combined with {other}\n");
         assert!(code == 2 && error.starts_with(&expected), "{error}");
     }
+}
+
+#[test]
+fn the_differences_between_two_reports_are_printed() {
+    let rules = file(
+        "diff.yaml",
+        "rules:
+  - id: failure
+    events: [{ as: f, kind: failed, count: { gte: 1 }, span: 1h }]
+    relate: [{ same: entity, of: [f] }]
+    emit: { kind: failure, entity: f }
+  - id: stop
+    events: [{ as: s, kind: stopped }]
+    emit: { kind: stop, entity: s }
+",
+    );
+    let report = |name: &str, minutes: &[(&str, u32, &str)]| {
+        let events = minutes.iter().map(|(id, minute, kind)| {
+            let at = format!("2026-01-05T10:{minute:02}:00Z");
+            let event = serde_json::json!({ "id": id, "at": at, "kind": kind, "entity": "j" });
+            format!("{event}\n")
+        });
+        let events: String = events.collect();
+        let options = ["run", "--rules", &rules, "--json", "--as-of"];
+        let output = run_with_input(&[&options[..], &["2026-01-05T11:00:00Z"]].concat(), &events);
+        let (code, text, error) = result(&output);
+        assert_eq!((code, error.as_str()), (0, ""));
+        file(name, &text)
+    };
+    let previous = report(
+        "diff-previous.json",
+        &[("a\u{7}", 5, "failed"), ("s", 6, "stopped")],
+    );
+    let late = [
+        ("late", 1, "failed"),
+        ("a\u{7}", 5, "failed"),
+        ("t", 7, "stopped"),
+    ];
+    let current = report("diff-current.json", &late);
+    let text = "\
+results: 1 added, 1 changed, 0 unchanged, 1 removed
+  added: stop#t
+  changed: failure#a\\u{7} -> failure#late, parts: id, at, events, decided_at
+  removed: stop#s, the current report does not contain s
+incidents: 0 added, 0 changed, 0 unchanged, 0 removed
+";
+    let (code, found, error) = result(&run(&["diff", &previous, &current]));
+    assert_eq!((code, error.as_str()), (0, ""));
+    assert_eq!(found, text);
+
+    let input = fs::read_to_string(&previous).unwrap();
+    let output = run_with_input(&["diff", "--json", "-", &current], &input);
+    let found: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(found["results"]["added"], serde_json::json!(["stop#t"]));
+    assert_eq!(found["results"]["removed"][0]["type"], "missing_events");
+    assert_eq!(found["results"]["removed"][0]["events"][0], "s");
+
+    let version = |name: &str, version: u32| {
+        let event = serde_json::json!({
+            "id": "r#a", "kind": "k", "entity": "e", "at": "2026-01-05T10:00:00Z",
+        });
+        let result = serde_json::json!({
+            "rule": "r", "version": version, "event": event, "from": {},
+        });
+        let report = serde_json::json!({ "as_of": "2026-01-05T11:00:00Z", "created": [result] });
+        file(name, &report.to_string())
+    };
+    let (first, second) = (version("diff-1.json", 1), version("diff-2.json", 2));
+    let (_, found, _) = result(&run(&["diff", &first, &second]));
+    assert_eq!(found.lines().nth(1), Some("  changed: r#a, parts: version"));
+
+    let invalid = file("diff-invalid.json", "{\n}");
+    let (code, found, error) = result(&run(&["diff", &invalid, &current]));
+    assert_eq!((code, found.as_str()), (1, ""));
+    assert_eq!(
+        error,
+        format!("{invalid}: missing field `as_of` at line 2 column 1\n")
+    );
+    let earlier = file("diff-earlier.json", "{\"as_of\": \"2026-01-05T09:00:00Z\"}");
+    let (code, _, error) = result(&run(&["diff", &previous, &earlier]));
+    assert_eq!(code, 1);
+    assert!(error.starts_with("`as_of` of the previous report is 2026-01-05T11:00:00Z"));
 }

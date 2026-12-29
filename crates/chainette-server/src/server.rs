@@ -39,6 +39,7 @@ enum Task {
     Run(Arc<RuleSet>, Parameters),
     Explain(Arc<RuleSet>, Parameters),
     Check,
+    Diff,
 }
 
 /// Accepts connections until SIGTERM or an interrupt, and then waits for the active requests up
@@ -98,7 +99,7 @@ async fn route(state: &State, request: Request<Incoming>) -> Response<Full<Bytes
     let is_health = matches!(path, "/healthz" | "/readyz");
     let (allowed, name) = match path.strip_prefix("/v1/") {
         _ if is_health => (Method::GET, None),
-        Some("check") => (Method::POST, None),
+        Some("check" | "diff") => (Method::POST, None),
         Some(path) if path.starts_with("run/") || path.starts_with("explain/") => {
             (Method::POST, path.split_once('/'))
         }
@@ -124,6 +125,7 @@ async fn route(state: &State, request: Request<Incoming>) -> Response<Full<Bytes
         None if query.is_some_and(|query| !query.is_empty()) => {
             return failed(StatusCode::BAD_REQUEST, "the path accepts no parameters");
         }
+        None if path == "/v1/diff" => Task::Diff,
         None => Task::Check,
         Some((action, name)) => {
             let Some(rule_set) = state.rule_sets.get(name) else {
@@ -191,6 +193,7 @@ async fn answer(body: Incoming, limit: usize, task: Task, permit: OwnedSemaphore
             Task::Run(rule_set, parameters) => evaluate::run(&rule_set, &parameters, &body),
             Task::Explain(rule_set, parameters) => evaluate::explain(&rule_set, &parameters, &body),
             Task::Check => evaluate::check(&body),
+            Task::Diff => evaluate::diff(&body),
         }
     });
     evaluation.await.unwrap_or_else(|_| {

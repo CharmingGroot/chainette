@@ -4,12 +4,12 @@
 //! their links and their groups. A [`Correlator`] applies the rules to
 //! classified events and returns a [`Report`] with incidents, their causes and the
 //! events created by rules. An [`Explainer`] evaluates the conditions of a rule for
-//! given events.
+//! given events. A [`Diff`] contains the differences between the reports of two evaluations.
 //!
 //! With the feature `yaml`, rules and topologies can be read from YAML files.
 //! The [reference] describes the file format. With the feature `json`, events can be read from
-//! texts in JSON Lines format. With the feature `serde`, a [`Report`], an [`Explanation`] and
-//! their parts implement `Serialize`.
+//! texts in JSON Lines format. With the feature `serde`, a [`Report`], an [`Explanation`],
+//! a [`Diff`] and their parts implement `Serialize`.
 //!
 //! [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md
 
@@ -24,6 +24,7 @@ mod budget;
 mod causes;
 mod correlate;
 mod delay;
+mod diff;
 mod errors;
 mod event;
 #[cfg(feature = "json")]
@@ -43,6 +44,9 @@ mod topology;
 mod warnings;
 
 pub use correlate::Correlator;
+pub use diff::{
+    Changed, ChangedPart, Diff, DiffError, Differences, RemovalReason, Removed, ReportFile,
+};
 pub use errors::Errors;
 pub use event::{Event, EventError, Number, TimeSpan, Timestamp, TimestampError, Value};
 #[cfg(feature = "json")]

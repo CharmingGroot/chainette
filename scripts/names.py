@@ -15,6 +15,10 @@ COMMAND = "crates/chainette-cli/src"
 SERVICE = "crates/chainette-server/src"
 
 NAME = r"[a-z][a-z0-9_]*"
+OUTPUTS = {
+    **dict.fromkeys(("Explanation", "Condition"), "explain"),
+    **dict.fromkeys(("Diff", "Differences", "Changed", "Removed"), "diff"),
+}
 ENTRY = re.compile(
     r"#\[derive\([^)]*[Ss]erialize[^)]*\)\]\n((?:#\[[^\n]*\n)*)"
     r"(?:pub(?:\(super\))? )?(struct|enum) (\w+) \{\n(.*?)\n\}",
@@ -73,13 +77,15 @@ def used() -> dict[str, set[str]]:
 
     json = source(f"{LIBRARY}/json.rs")
     for name, body in re.findall(r"object!\((\w+)[^|]*\|\w+\| \{(.*?)\n\}\);", json, re.DOTALL):
-        place = "explain" if name in ("Explanation", "Condition") else "report"
+        place = OUTPUTS.get(name, "report")
         add(place, re.findall(rf"^    ({NAME}):", body, re.MULTILINE))
         add(place, re.findall(rf'=> "({NAME})"', body))
     add("explain", keys(source(f"{COMMAND}/evaluation.rs"))["Explained"])
     explain = source(f"{LIBRARY}/explain")
     add("explain", re.findall(rf'Self::\w+ => "({NAME})"', explain))
     add("explain", re.findall(rf'\(\s*"({NAME})",', explain))
+
+    add("diff", re.findall(rf'Self::\w+ => "({NAME})"', source(f"{LIBRARY}/diff")))
 
     command = source(f"{COMMAND}/arguments.rs")
     add("command", re.findall(rf'"({NAME})" => Command::', command))
@@ -92,11 +98,12 @@ def used() -> dict[str, set[str]]:
     add("parameter", re.findall(rf'^ +"({NAME})"(?: if explains)? =>', parameters, re.MULTILINE))
     server = source(f"{SERVICE}/server.rs")
     add("path", re.findall(rf'"/({NAME})"', server))
-    add("path", re.findall(rf'Some\("({NAME})"\)', server))
+    for names in re.findall(r"Some\(([^()]*)\) => \(Method", server):
+        add("path", re.findall(rf'"({NAME})"', names))
     add("path", re.findall(rf'starts_with\("({NAME})/"\)', server))
     add("header", re.findall(r'"(chainette-[a-z-]+)"', server))
-    for names in keys(source(f"{SERVICE}/evaluate.rs")).values():
-        add("error", names)
+    for name, names in keys(source(f"{SERVICE}/evaluate.rs")).items():
+        add("diff" if name == "Reports" else "error", names)
     return places
 
 

@@ -9,16 +9,17 @@ chainette run --rules <path> [options] [events]
 chainette test --rules <path> [options] <events> <expected>
 chainette explain --rules <path> [options] <events> [id]...
 chainette explain --rules <path> [options] --result <id> <events>
+chainette diff [--json] <previous> <current>
 ```
 
 | Option | Commands | Description |
 |---|---|---|
-| `--rules <path>` | all | rule file, or directory with [rule files](#rule-files), required |
-| `--topology <file>` | all | topology file, required if the rules use links or groups |
+| `--rules <path>` | all except `diff` | rule file, or directory with [rule files](#rule-files), required |
+| `--topology <file>` | all except `diff` | topology file, required if the rules use links or groups |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
-| `--json` | `run`, `explain` | prints the result as JSON |
+| `--json` | `run`, `explain`, `diff` | prints the result as JSON |
 | `--html` | `run` | writes the result to an HTML file |
 | `--rule <id>` | `explain` | explains only this rule |
 | `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
@@ -366,6 +367,118 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 
 In the library, `Condition::expected_values` and `Condition::found_values` return the same
 values. The feature `serde` provides the same output for each explanation.
+
+## diff
+
+`diff` prints the differences between the reports of two evaluations. An application that
+evaluates the events periodically can determine which results are new, changed or no longer
+valid:
+
+```sh
+chainette run --rules rules.yaml --json events.jsonl > current.json
+chainette diff previous.json current.json
+```
+
+```text
+results: 0 added, 1 changed, 120 unchanged, 1 removed
+  changed: failure#e4 -> failure#late, parts: id, at, events, decided_at
+  removed: failure#e9, the events no longer satisfy the rule
+incidents: 0 added, 0 changed, 0 unchanged, 0 removed
+```
+
+The files are outputs of `run --json`. A list that is missing in the output of an earlier version
+is empty. If `as_of` of the previous report is later than `as_of` of the current report, the
+command prints an error. The rules are not required.
+
+`--json` prints an object with the differences of the created and provisional events in `results`
+and of the incidents in `incidents`. The id of an incident is the id of its first cause. Both
+objects have the same keys:
+
+| Key | Content |
+|---|---|
+| `added` | ids of the current results without a previous result |
+| `changed` | continued results with a difference |
+| `changed[].previous` | id in the previous report |
+| `changed[].current` | id in the current report |
+| `changed[].parts` | names of the [changed parts](#changed-parts) |
+| `unchanged` | ids of the continued results without a difference |
+| `removed` | previous results that are not continued |
+| `removed[].id` | id in the previous report |
+| `removed[].type` | [type of the removal](#removed-results) |
+| `removed[].events` | ids of the missing events for `missing_events`, otherwise empty |
+| `removed[].reason` | reason of the exception for `excluded`, otherwise `null` |
+
+In the library, `Diff::new` returns the same differences. The feature `serde` implements
+`Serialize` for `Diff`, and `Deserialize` for `ReportFile`, which reads the output of `run --json`.
+
+### Continued results
+
+The id of a result contains the ids of events. It changes if an earlier event arrives late. A
+result therefore continues a previous result of the same rule under one of these conditions, in
+this order:
+
+1. Both have the same id.
+2. Both have common input events. For a created event, the events from which it was created are
+   used. The results with the most common events are connected first, and then the earliest
+   results.
+3. Both have the same entity, and a result of the current report contains input events of both.
+   The results with the fewest events are evaluated first.
+
+A result continues at most one previous result, and at most one result continues it. If the events
+of a result are divided between several results, one of them continues it and the others are listed
+in `added`. If several results are combined, one of them is continued and the others are listed in
+`removed`.
+
+An incident continues the previous incident with the most common events. The events of its causes
+with the highest rank are included.
+
+Results of different rules are not connected. If another rule of a
+[`first_match`](RULES.md#first_match) list applies, the previous result is listed in `removed`
+and the new result in `added`.
+
+### Changed parts
+
+| Part | Difference |
+|---|---|
+| `id` | the id |
+| `version` | version of the rule |
+| `kind`, `entity`, `at`, `values` | the created event |
+| `events` | matched events of a result, or explained events of an incident |
+| `decided` | a provisional result has been decided, or a decided result is provisional |
+| `decided_at`, `until` | time of the decision |
+| `used` | another rule uses the created event, or no longer uses it |
+| `causes`, `tied`, `links` | causes and links of an incident |
+
+[Impacts](RULES.md#impact) and warnings are not compared.
+
+### Removed results
+
+| Type | Meaning |
+|---|---|
+| `not_matched` | the events no longer satisfy the rule, or they are part of a result that continues another result |
+| `missing_events` | the current report does not contain all input events of the result |
+| `excluded` | an [exception](RULES.md#exceptions) applies |
+| `skipped` | the rule was [skipped](RULES.md#skipped-rules) in the current evaluation |
+
+If several types apply, the first one in the order `skipped`, `excluded`, `missing_events` is
+listed. An incident has the type `skipped` if one of its rules was skipped.
+
+Only `not_matched` indicates that the result is no longer valid. A result with `missing_events`
+can still be valid if the application passes only the events of the last hours.
+
+An event with a kind in [`context`](RULES.md#context) is listed as missing if no result of the
+current report contains it, because a report does not list it as unexplained.
+
+### Changed rules
+
+`diff` also shows the effect of a changed rule. Both versions of the rules are applied to the same
+events with the same `--as-of`:
+
+```sh
+chainette run --rules rules --as-of 2026-01-05T12:00:00Z --json events.jsonl > previous.json
+chainette run --rules changed --as-of 2026-01-05T12:00:00Z --json events.jsonl > current.json
+chainette diff previous.json current.json
+```
 
 ## Exit status
 
