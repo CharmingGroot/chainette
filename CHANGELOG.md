@@ -41,6 +41,11 @@ chainette is at version 0.x.
 - `chainette-cli`: the options `--json` and `--result` of `explain` (#68)
 - `chainette`: with the feature `json`, `EventFile` reads events in JSON Lines format, returns
   the lines without an event and assigns the errors of events to their lines (#70)
+- `chainette-server`: a new crate with an HTTP service that applies rules to events and explains
+  the results. The responses are identical to the JSON output of the command. Changed rule files
+  can be read while the service is running (#71)
+- `chainette-cli`: a library with the parts that the command and the service have in common. It
+  can change in any release (#71)
 
 ### Changed
 

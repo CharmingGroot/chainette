@@ -1,0 +1,27 @@
+[package]
+name = "chainette-server"
+version.workspace = true
+description = "HTTP service that applies correlation rules to events and explains the results"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["correlation", "incident", "root-cause", "http", "service"]
+categories = ["web-programming::http-server"]
+exclude = ["tests/"]
+
+[[bin]]
+name = "chainette-server"
+path = "src/main.rs"
+
+[dependencies]
+chainette = { workspace = true, features = ["json", "serde", "yaml"] }
+chainette-cli.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["http1", "server-graceful", "tokio"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
