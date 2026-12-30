@@ -4916,3 +4916,289 @@ rules:
     let pending = |as_of| run_in("{}", rules, &events, as_of).pending().len();
     assert_eq!([4, 6, 60].map(pending), [2, 0, 0]);
 }
+
+const PLANT: &str = "
+links:
+  - [small, feeds, s1]
+  - [small, feeds, s2]
+  - [small, feeds, s3]
+  - [large, feeds, l1]
+  - [large, feeds, l2]
+  - [large, feeds, l3]
+  - [large, feeds, l4]
+  - [large, feeds, l5]
+  - [l1, feeds, m1]
+  - [l1, feeds, m2]
+  - [l1, feeds, m3]
+  - [m1, feeds, l1]
+groups:
+  line:
+    a: [s1, s2, s3, l1]
+    b: [l1, l2]
+";
+
+#[test]
+fn a_minimum_percentage_refers_to_all_related_entities() {
+    let stops = |count: &str, relation: &str| {
+        format!(
+            "
+rules:
+  - id: stops
+    events: [{{ as: d, kind: drop }}, {{ as: s, kind: stop, count: {count} }}]
+    relate: [{relation}]
+    time: [{{ from: d, to: s, max: 10m }}]
+    emit: {{ kind: stopped, entity: d }}
+"
+        )
+    };
+    let linked = |percent: u32| {
+        let relation = format!("{{ linked: feeds, from: d, to: s, min_percent: {percent} }}");
+        stops("{ gte: 1 }", &relation)
+    };
+    let group = |percent: u32| {
+        let relation = format!("{{ same: {{ group: line }}, of: [d, s], min_percent: {percent} }}");
+        stops("{ gte: 1 }", &relation)
+    };
+    let two = ["d 0 drop small", "a 1 stop s1", "b 4 stop s2"];
+    let cases: [(&str, String, &[&str], &[&str]); 14] = [
+        ("67 percent of 3 are 3", linked(67), &two, &[]),
+        (
+            "66 percent of 3 are 2",
+            linked(66),
+            &two,
+            &["small@4: d a b"],
+        ),
+        (
+            "33 percent of 3 are 1",
+            linked(33),
+            &two,
+            &["small@1: d a b"],
+        ),
+        (
+            "an entity is counted once",
+            linked(34),
+            &["d 0 drop small", "a 1 stop s1", "b 2 stop s1"],
+            &[],
+        ),
+        (
+            "events outside the time limit",
+            linked(50),
+            &["d 0 drop small", "a 1 stop s1", "b 11 stop s2"],
+            &[],
+        ),
+        (
+            "each cause has its own total",
+            linked(40),
+            &[
+                "d 0 drop small",
+                "e 0 drop large",
+                "a 1 stop s1",
+                "b 2 stop s2",
+                "c 3 stop l1",
+            ],
+            &["small@2: d a b"],
+        ),
+        (
+            "the count is a separate condition",
+            stops(
+                "{ gte: 3, distinct: entity }",
+                "{ linked: feeds, from: d, to: s, min_percent: 50 }",
+            ),
+            &two,
+            &[],
+        ),
+        (
+            "several links",
+            stops(
+                "{ gte: 1 }",
+                "{ linked: feeds, from: d, to: s, hops: 2, min_percent: 50 }",
+            ),
+            &[
+                "d 0 drop large",
+                "a 1 stop l1",
+                "b 2 stop m1",
+                "c 3 stop m2",
+            ],
+            &[],
+        ),
+        (
+            "several links with enough entities",
+            stops(
+                "{ gte: 1 }",
+                "{ linked: feeds, from: d, to: s, hops: 2, min_percent: 37 }",
+            ),
+            &[
+                "d 0 drop large",
+                "a 1 stop l1",
+                "b 2 stop m1",
+                "c 3 stop m2",
+            ],
+            &["large@3: d a b c"],
+        ),
+        (
+            "the counted entities are at the start of the links",
+            stops(
+                "{ gte: 1 }",
+                "{ linked: feeds, from: s, to: d, min_percent: 100 }",
+            ),
+            &["d 0 drop l1", "a 1 stop large"],
+            &[],
+        ),
+        (
+            "the counted entities at the start of the links are complete",
+            stops(
+                "{ gte: 1 }",
+                "{ linked: feeds, from: s, to: d, min_percent: 100 }",
+            ),
+            &["d 0 drop l1", "a 1 stop large", "b 2 stop m1"],
+            &["l1@2: d a b"],
+        ),
+        (
+            "members of the group",
+            group(50),
+            &["d 0 drop s1", "a 1 stop s2"],
+            &[],
+        ),
+        (
+            "members of the group with the entity of the other event",
+            group(50),
+            &["d 0 drop s1", "a 1 stop s2", "b 3 stop s1"],
+            &["s1@3: d a b"],
+        ),
+        (
+            "each group has its own total",
+            group(50),
+            &["d 0 drop l1", "a 1 stop l2", "b 2 stop s1"],
+            &["l1@1: d a"],
+        ),
+    ];
+    for (case, rules, events, expected) in cases {
+        let report = run_in(PLANT, &rules, events, 100);
+        assert_eq!(found(&report), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_minimum_percentage_applies_to_each_time_span_and_group() {
+    let rules = |more: &str| {
+        format!(
+            "
+{more}
+rules:
+  - id: hot-line
+    events: [{{ as: h, kind: hot, count: {{ gte: 2 }}, span: 5m }}]
+    relate: [{{ same: {{ group: line }}, of: [h], min_percent: 75 }}]
+    emit: {{ kind: line_hot, entity: h }}
+"
+        )
+    };
+    let late = ["a 0 hot s1", "b 2 hot s2", "c 6 hot s3", "d 9 hot l1"];
+    let all = ["a 0 hot s1", "b 2 hot s2", "c 4 hot s3", "d 9 hot l1"];
+    let other = ["a 0 hot l1", "b 2 hot l2"];
+    assert_eq!(run_in(PLANT, &rules(""), &late, 100).created().len(), 0);
+    assert_eq!(run_in(PLANT, &rules(""), &all, 100).created().len(), 1);
+    assert_eq!(run_in(PLANT, &rules(""), &other, 100).created().len(), 1);
+    let ignored = rules("ignore: [{ same: { group: line }, values: [b] }]");
+    assert_eq!(run_in(PLANT, &ignored, &other, 100).created().len(), 0);
+}
+
+/// Compares random events with a direct calculation of the percentage.
+#[test]
+fn random_percentages_are_equal_to_a_direct_calculation() {
+    let entities = [
+        "small", "large", "s1", "s2", "s3", "l1", "l2", "l3", "l4", "l5", "m1", "m2", "m3",
+    ];
+    let topology = Topology::from_yaml(PLANT).unwrap();
+    let mut seed: u64 = 7;
+    let mut random = |limit: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % limit
+    };
+    let (mut matched, mut not_matched) = (0, 0);
+    for _ in 0..1500 {
+        let (percent, hops) = (1 + random(100), 1 + random(2));
+        let is_from = random(2) == 0;
+        let (from, to) = if is_from { ("d", "s") } else { ("s", "d") };
+        let rules = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: d, kind: drop, silent: allowed }}, {{ as: s, kind: stop, count: {{ gte: 1 }} }}]
+    relate: [{{ linked: feeds, from: {from}, to: {to}, hops: {hops}, min_percent: {percent} }}]
+    time: [{{ from: d, to: s, max: 10m }}]
+    cause: d
+"
+        );
+        let mut events = vec![format!("d 0 drop {}", entities[random(13)])];
+        events.extend((0..random(9)).map(|i| {
+            let entity = entities[random(13)];
+            format!("s{i} {} stop {entity}", random(12))
+        }));
+        let lines: Vec<&str> = events.iter().map(String::as_str).collect();
+        let report = run_in(PLANT, &rules, &lines, 100);
+
+        let read: Vec<Event> = lines.iter().map(|line| event(line)).collect();
+        let cause = read[0].entity();
+        let related: BTreeSet<&str> = entities
+            .into_iter()
+            .filter(|&other| {
+                let (from, to) = if is_from {
+                    (cause, other)
+                } else {
+                    (other, cause)
+                };
+                topology.linked(from, "feeds", hops as u32).contains(&to)
+            })
+            .collect();
+        let explained: Vec<&Event> = read[1..]
+            .iter()
+            .filter(|event| event.at() <= minute(10) && related.contains(event.entity()))
+            .collect();
+        let stopped: BTreeSet<&str> = explained.iter().map(|event| event.entity()).collect();
+        let is_match = !stopped.is_empty() && stopped.len() * 100 >= percent * related.len();
+        let mut expected: Vec<&str> = explained.iter().map(|event| event.id()).collect();
+        expected.sort_unstable();
+        let links = report.incidents().iter().flat_map(Incident::links);
+        let mut effects: Vec<&str> = links
+            .filter(|link| link.cause() == "d")
+            .map(|link| link.effect())
+            .collect();
+        effects.sort_unstable();
+        effects.dedup();
+        assert_eq!(
+            effects,
+            if is_match { expected } else { Vec::new() },
+            "{rules}{lines:?}"
+        );
+        if is_match {
+            matched += 1;
+        } else {
+            not_matched += 1;
+        }
+    }
+    assert!(
+        matched > 150 && not_matched > 150,
+        "{matched} {not_matched}"
+    );
+}
+
+#[test]
+fn a_cause_without_an_event_requires_the_percentage() {
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: d, kind: drop, silent: allowed }, { as: s, kind: stop, count: { gte: 1 } }]
+    relate: [{ linked: feeds, from: d, to: s, min_percent: 60 }]
+    time: [{ from: d, to: s, max: 10m }]
+    cause: d
+";
+    let events = ["a 1 stop s1", "b 2 stop s2", "c 3 stop l2", "e 4 stop l3"];
+    let report = run_in(PLANT, rules, &events, 100);
+    let causes: Vec<&str> = report
+        .incidents()
+        .iter()
+        .flat_map(Incident::selected)
+        .map(Cause::entity)
+        .collect();
+    assert_eq!(causes, ["small"]);
+}

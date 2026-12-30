@@ -1709,3 +1709,126 @@ rules:
         assert_eq!(failed["found"], json!({ "values": values }));
     }
 }
+
+/// The events, the rule, the entity without an event, the given ids, the found entities and the
+/// result.
+type PercentCase<'a> = (
+    &'a [&'a str],
+    &'a str,
+    Option<&'a str>,
+    &'a [&'a str],
+    &'a str,
+    bool,
+);
+
+#[test]
+fn an_explanation_contains_the_reached_percentage() {
+    let topology = "
+links: [[p, feeds, a], [p, feeds, b], [p, feeds, c], [q, feeds, d], [q, feeds, e], [q, feeds, f], [q, feeds, g]]
+groups: { line: { one: [a, b, c], two: [c, d, e, f, g] } }
+";
+    let rules = "
+rules:
+  - id: stops
+    events:
+      - { as: d, kind: drop, silent: allowed }
+      - { as: s, kind: stop, count: { gte: 1 } }
+    relate: [{ linked: feeds, from: d, to: s, min_percent: 60 }]
+    time: [{ from: d, to: s, max: 10m }]
+    cause: d
+  - id: hot
+    events: [{ as: h, kind: hot, count: { gte: 1 }, span: 2m }]
+    relate: [{ same: { group: line }, of: [h], min_percent: 60 }]
+    emit: { kind: line_hot, entity: h }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::from_yaml(topology).unwrap()).unwrap();
+    let linked =
+        "`s` occurs at 60 percent or more of the entities that are linked to `d` by `feeds`";
+    let group = "`h` occurs at 60 percent or more of the members of the group `line`";
+    let (stops, hot) = ("stops", "hot");
+    let cases: [PercentCase<'_>; 8] = [
+        (
+            &["x 0 drop p", "1 1 stop a", "2 2 stop b"],
+            stops,
+            None,
+            &["x"],
+            "2 of 3 entities",
+            true,
+        ),
+        (
+            &["x 0 drop p", "1 1 stop a", "2 2 stop a"],
+            stops,
+            None,
+            &["x"],
+            "at most 1 of 3 entities",
+            false,
+        ),
+        (
+            &["x 0 drop q", "1 1 stop d", "2 2 stop e", "3 11 stop f"],
+            stops,
+            None,
+            &["x"],
+            "at most 2 of 4 entities",
+            false,
+        ),
+        (
+            &["1 1 stop d", "2 2 stop e"],
+            stops,
+            Some("q"),
+            &["1"],
+            "at most 2 of 4 entities",
+            false,
+        ),
+        (
+            &["1 1 stop d", "2 2 stop e", "3 2 stop g"],
+            stops,
+            Some("q"),
+            &["1"],
+            "3 of 4 entities",
+            true,
+        ),
+        (
+            &["1 0 hot d", "2 1 hot e", "3 4 hot f", "4 9 hot c"],
+            hot,
+            None,
+            &[],
+            "at most 2 of 5 entities",
+            false,
+        ),
+        (
+            &["1 0 hot a", "2 1 hot c"],
+            hot,
+            None,
+            &["2"],
+            "2 of 3 entities",
+            true,
+        ),
+        (
+            &["1 0 hot c"],
+            hot,
+            None,
+            &["1"],
+            "at most 1 of 3 entities",
+            false,
+        ),
+    ];
+    for (events, rule, silent, ids, expected, is_match) in cases {
+        let as_of = Timestamp::from_millis(3_600_000);
+        let read = events.iter().map(|line| event(line));
+        let explainer = correlator.explainer(read, as_of).unwrap();
+        let explanation = match silent {
+            Some(entity) => explainer.explain_silent(rule, entity, ids),
+            None => explainer.explain(rule, ids),
+        };
+        let explanation = explanation.unwrap();
+        let mut conditions = explanation.conditions().iter();
+        let of_type =
+            |one: &&chainette::Condition| one.condition_type() == ConditionType::MinPercent;
+        let condition = conditions.find(of_type).unwrap();
+        let requirement = if rule == "hot" { group } else { linked };
+        assert_eq!(condition.requirement(), requirement);
+        assert_eq!(condition.found(), Some(expected), "{events:?}");
+        assert_eq!(explanation.is_match(), is_match, "{events:?}");
+    }
+}

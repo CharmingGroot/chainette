@@ -11,6 +11,7 @@ pub(super) fn rule(rule: &Rule, functions: &Functions) -> Vec<RuleError> {
     empty_names(rule, &mut found);
     patterns(rule, &mut found);
     relations(rule, functions, &mut found);
+    shares(rule, &mut found);
     times(rule, &mut found);
     outcome(rule, &mut found);
     if rule.valid.is_empty() {
@@ -332,6 +333,30 @@ fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
                     event: pattern.name.clone(),
                 }));
             }
+        }
+    }
+}
+
+fn shares(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    for share in &rule.shares {
+        if !(1..=100).contains(&share.part) {
+            found.push(RuleProblem::InvalidMinPercent(share.part));
+        }
+        match &share.relation {
+            Relation::Linked { .. }
+            | Relation::Same {
+                field: Field::Group(_),
+                ..
+            } => {}
+            _ => {
+                found.push(RuleProblem::MinPercentRelation);
+                continue;
+            }
+        }
+        let patterns = share.names().into_iter().filter_map(|of| rule.pattern(of));
+        let counted = patterns.filter(|of| matches!(of.quantity, Quantity::Many(_)));
+        if counted.count() != 1 {
+            found.push(RuleProblem::MinPercentCount);
         }
     }
 }

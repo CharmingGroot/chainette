@@ -296,6 +296,7 @@ at 10:01. Without `once`, it also has a result with the start at 10:00.
 | `{ value: amount, of: a, gt: { value: amount, of: b } }` | the number `amount` of `a` is greater than the number `amount` of `b` |
 | `{ linked: uses, from: a, to: b }` | one `uses` link leads from the entity of `a` to the entity of `b` |
 | `{ linked: uses, from: a, to: b, hops: 3 }` | at most 3 `uses` links lead from the entity of `a` to the entity of `b` |
+| `{ linked: uses, from: a, to: b, min_percent: 50 }` | the events of `b` occurred at 50 percent or more of the entities to which `uses` links lead from the entity of `a` |
 | `{ cut_off: connected, from: a, to: b }` | no origin reaches the entity of `b` if the entity of `a` fails |
 
 - `same` requires one common value for all events in `of`. Events without a
@@ -390,6 +391,40 @@ rules:
   events at the same entity.
 - `shared` is also suitable for tags. For fields with a single value, such as `entity`, it
   is equivalent to `same` between events with a value.
+
+### min_percent
+
+`count` requires a fixed number of events or entities. `min_percent` requires a minimum percentage
+of the entities that the relation can reach. The following rule matches if at least half of the
+machines that a pump supplies stop after a loss of pressure, for a pump with 4 machines as well
+as for a pump with 40 machines:
+
+```yaml
+rules:
+  - id: pressure-loss-stops-machines
+    events:
+      - { as: loss, kind: pressure_loss }
+      - { as: stop, kind: machine_stopped, count: { gte: 2, distinct: entity } }
+    relate:
+      - { linked: supplies, from: loss, to: stop, min_percent: 50 }
+    time:
+      - { from: loss, to: stop, max: 5m }
+    cause: loss
+```
+
+- The key is available for `linked` and for `same` with a `group`. The relation refers to exactly
+  one entry with `count` or `sum`.
+- For `linked`, 100 percent are all entities that are linked to the entity of the other entry
+  within `hops`. For `same`, 100 percent are all members of the group, including the entity of
+  the other entry. Entities without an event are included.
+- Each entity is counted once, regardless of the number of its events. If the entry has a `span`,
+  the entities must reach the percentage within this time.
+- `count` is a separate condition. In the example, a single stopped machine does not match, even
+  if the pump supplies only two machines.
+- The value is a whole number from 1 to 100.
+- The percentage is lower than expected if the topology contains related entities that never
+  report the event, such as a tank that the pump also supplies. Use a separate kind of link or a
+  separate kind of group for the entities that report it.
 
 ### value of two events
 

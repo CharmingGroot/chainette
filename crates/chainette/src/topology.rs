@@ -92,26 +92,7 @@ impl Topology {
         let (Some(start), Some(links)) = (self.index(entity), self.links.get(kind)) else {
             return Vec::new();
         };
-        let mut seen = vec![false; self.names.len()];
-        seen[start] = true;
-        let mut frontier = vec![start];
-        for _ in 0..hops {
-            let mut next = Vec::new();
-            for &from in &frontier {
-                for &to in &links[from] {
-                    if !seen[to] {
-                        seen[to] = true;
-                        next.push(to);
-                    }
-                }
-            }
-            if next.is_empty() {
-                break;
-            }
-            frontier = next;
-        }
-        seen[start] = false;
-        self.marked(&seen)
+        self.marked(&within_hops(start, links, hops))
     }
 
     /// Returns the entities that become unreachable from all origins if `entity`
@@ -127,6 +108,37 @@ impl Topology {
             *lost &= !reached;
         }
         self.marked(&lost)
+    }
+
+    /// Returns the number of other entities that a path of at most `hops` links connects to each
+    /// of `entities`. The paths end at the entity if `is_to` is `true`, and otherwise start at it.
+    pub(crate) fn numbers_linked<'a>(
+        &self,
+        entities: impl IntoIterator<Item = &'a str>,
+        (kind, hops): (&str, u32),
+        is_to: bool,
+    ) -> BTreeMap<&'a str, usize> {
+        let links = self.links.get(kind).map_or(&[][..], Vec::as_slice);
+        let reversed = if is_to { reversed(links) } else { Vec::new() };
+        let links = if is_to { &reversed } else { links };
+        let mut numbers = BTreeMap::new();
+        for entity in entities {
+            numbers.entry(entity).or_insert_with(|| {
+                let start = self.index(entity).filter(|_| !links.is_empty());
+                let linked = start.map_or_else(Vec::new, |start| within_hops(start, links, hops));
+                linked.into_iter().filter(|&is_linked| is_linked).count()
+            });
+        }
+        numbers
+    }
+
+    /// Returns the number of members of each group of this kind.
+    pub(crate) fn group_sizes(&self, kind: &str) -> BTreeMap<&str, usize> {
+        let mut sizes = BTreeMap::new();
+        for (_, group) in self.groups.values().flatten().filter(|(of, _)| of == kind) {
+            *sizes.entry(group.as_str()).or_default() += 1;
+        }
+        sizes
     }
 
     /// Returns `true` if at least one origin has an outgoing link of this kind.
@@ -152,12 +164,7 @@ impl Topology {
         let Some(links) = self.links.get(kind) else {
             return BTreeSet::new();
         };
-        let mut reversed = vec![Vec::new(); links.len()];
-        for (from, of_entity) in links.iter().enumerate() {
-            for &to in of_entity {
-                reversed[to].push(from);
-            }
-        }
+        let reversed = reversed(links);
         let mut found = BTreeSet::new();
         let mut frontier: Vec<usize> = targets.iter().filter_map(|name| self.index(name)).collect();
         for _ in 0..hops {
@@ -238,6 +245,41 @@ impl Topology {
             .filter_map(|(name, &marked)| marked.then_some(name))
             .collect()
     }
+}
+
+/// Returns the links in the opposite direction.
+fn reversed(links: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut reversed = vec![Vec::new(); links.len()];
+    for (from, of_entity) in links.iter().enumerate() {
+        for &to in of_entity {
+            reversed[to].push(from);
+        }
+    }
+    reversed
+}
+
+/// Marks the entities that are reachable from `start` over at most `hops` links, without `start`.
+fn within_hops(start: usize, links: &[Vec<usize>], hops: u32) -> Vec<bool> {
+    let mut seen = vec![false; links.len()];
+    seen[start] = true;
+    let mut frontier = vec![start];
+    for _ in 0..hops {
+        let mut next = Vec::new();
+        for &from in &frontier {
+            for &to in &links[from] {
+                if !seen[to] {
+                    seen[to] = true;
+                    next.push(to);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    seen[start] = false;
+    seen
 }
 
 /// A builder for [`Topology`].

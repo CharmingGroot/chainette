@@ -5,7 +5,7 @@ use std::ops::{ControlFlow, Range};
 
 use crate::budget::Budget;
 use crate::delay::Delays;
-use crate::rules::Period;
+use crate::rules::{Period, Share};
 use crate::select::Selection;
 use crate::{
     Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
@@ -513,6 +513,9 @@ struct Search<'a> {
     /// The patterns with a single event, in the order of evaluation. A pattern for
     /// a cause without an event is excluded, because its event is given.
     singles: Vec<usize>,
+    /// The number of related entities for each minimum share, by the value of the relation or
+    /// by the entity of the other pattern.
+    totals: Vec<BTreeMap<usize, usize>>,
 }
 
 /// Related entities by entity.
@@ -636,7 +639,13 @@ impl<'a> Search<'a> {
             reached: Vec::new(),
             reaching: Vec::new(),
             singles: Vec::new(),
+            totals: Vec::new(),
         };
+        search.totals = rule
+            .shares
+            .iter()
+            .map(|share| search.totals_of(&share.relation, &shared, topology))
+            .collect();
         search.reached = rule
             .relations
             .iter()
@@ -653,6 +662,80 @@ impl<'a> Search<'a> {
                 .retain(|&pattern| !rule.patterns[pattern].silent);
         }
         search
+    }
+
+    /// Returns the position of the relation in the rule.
+    fn position_of(&self, relation: &Relation) -> Option<usize> {
+        self.rule.relations.iter().position(|of| of == relation)
+    }
+
+    fn totals_of(
+        &self,
+        relation: &Relation,
+        shared: &[Numbers<Value>],
+        topology: &Topology,
+    ) -> BTreeMap<usize, usize> {
+        if let Relation::Same {
+            field: Field::Group(kind),
+            ..
+        } = relation
+        {
+            let sizes = topology.group_sizes(kind);
+            let values = self.position_of(relation).map(|relation| &shared[relation]);
+            let values = values.into_iter().flat_map(|values| &values.0);
+            return values
+                .filter_map(|(value, &number)| match value {
+                    Value::Text(group) => Some((number, *sizes.get(group.as_str())?)),
+                    Value::Number(_) => None,
+                })
+                .collect();
+        }
+        let Relation::Linked { kind, hops, .. } = relation else {
+            return BTreeMap::new();
+        };
+        let patterns = (0..self.rule.patterns.len()).filter(|&pattern| self.is_single(pattern));
+        let ends =
+            patterns.filter_map(|pattern| Some((pattern, self.other_end(relation, pattern)?.1)));
+        let mut totals = BTreeMap::new();
+        for (pattern, is_to) in ends {
+            let entity = |candidate: &Candidate| self.events[candidate.index].entity();
+            let candidates = &self.candidates[pattern];
+            let numbers = candidates.iter().map(entity);
+            let numbers = topology.numbers_linked(numbers, (kind, *hops), is_to);
+            totals.extend(
+                candidates
+                    .iter()
+                    .map(|one| (one.entity, numbers[entity(one)])),
+            );
+        }
+        totals
+    }
+
+    /// Returns the number of different entities that the counted events require. `group`
+    /// contains the values of the relations in `alone`.
+    fn required_entities(
+        &self,
+        pattern: usize,
+        bound: &Bound<'_>,
+        chosen: &[Option<usize>],
+        (alone, group): (&[usize], &[usize]),
+    ) -> usize {
+        let name = &self.rule.patterns[pattern].name;
+        let shares = self.rule.shares.iter().zip(&self.totals);
+        let required = shares
+            .filter(|(share, _)| share.names().contains(&name))
+            .map(|(share, totals)| {
+                let key = match self.other_end(&share.relation, pattern) {
+                    Some((other, _)) => bound[other].map(|other| other.entity),
+                    None => self.position_of(&share.relation).and_then(|relation| {
+                        let position = alone.iter().position(|&of| of == relation);
+                        position.map_or(chosen[relation], |position| Some(group[position]))
+                    }),
+                };
+                let total = key.and_then(|key| totals.get(&key));
+                total.map_or(usize::MAX, |&total| share.of_total(total))
+            });
+        required.max().unwrap_or(0)
     }
 
     fn reach(&self, relation: &Relation, topology: &Topology) -> Entities {
@@ -930,8 +1013,9 @@ impl<'a> Search<'a> {
             }
         }
         let mut reached = Vec::new();
-        for group in groups.values() {
-            let runs = runs(count, group);
+        for (values, group) in &groups {
+            let entities = self.required_entities(pattern, bound, chosen, (&alone, values));
+            let runs = runs(Minimum { count, entities }, group);
             if !self.has_single() {
                 reached.extend(runs);
             } else if !runs.is_empty() {
@@ -1250,6 +1334,55 @@ impl<'a> Search<'a> {
     }
 }
 
+/// Returns the entities of the counted events and the number of all related entities. If the
+/// events have several groups in common, the smallest group is used.
+pub(crate) fn share_of<'a>(
+    share: &Share,
+    rule: &Rule,
+    of: impl Fn(&str) -> Vec<&'a Event>,
+    settings: Settings<'_>,
+) -> Option<(BTreeSet<&'a str>, usize)> {
+    let is_counted = |name: &&&String| {
+        let pattern = rule.pattern(name);
+        pattern.is_some_and(|pattern| matches!(pattern.quantity, Quantity::Many(_)))
+    };
+    let names = share.names();
+    let counted = *names.iter().find(is_counted)?;
+    let topology = settings.topology;
+    let total = match &share.relation {
+        Relation::Linked {
+            from,
+            to,
+            kind,
+            hops,
+        } => {
+            let other = if from == counted { to } else { from };
+            let entity = of(other).first()?.entity();
+            topology.numbers_linked([entity], (kind, *hops), other == to)[entity]
+        }
+        Relation::Same {
+            field: field @ Field::Group(kind),
+            ..
+        } => {
+            let sizes = topology.group_sizes(kind);
+            let ignored = settings.ignored.get(field);
+            let events: Vec<&Event> = names.iter().flat_map(|name| of(name)).collect();
+            let has = |event: &Event, group: &str| {
+                let mut groups = topology.groups_of(event.entity(), kind);
+                groups.any(|of| of == group)
+            };
+            let common = sizes.into_iter().filter(|(group, _)| {
+                ignored.is_none_or(|all| !all.contains(&Value::from(*group)))
+                    && events.iter().all(|event| has(event, group))
+            });
+            common.map(|(_, size)| size).min()?
+        }
+        _ => return None,
+    };
+    let entities = of(counted).into_iter().map(Event::entity).collect();
+    Some((entities, total))
+}
+
 /// Returns the related entities in the opposite direction.
 fn inverse(entities: &Entities) -> Entities {
     let mut inverse = Entities::new();
@@ -1372,16 +1505,27 @@ struct Run {
     events: Vec<usize>,
 }
 
+/// The conditions for the events within a time span.
+#[derive(Clone, Copy)]
+struct Minimum<'a> {
+    count: &'a Count,
+    /// The number of different entities.
+    entities: usize,
+}
+
 /// The events within a time span, counted by value and added up.
 struct Tally {
     counted: BTreeMap<usize, usize>,
+    /// The number of events for each entity. `None` if the entities are not limited.
+    entities: Option<BTreeMap<usize, usize>>,
     sums: Vec<(BTreeMap<usize, usize>, Total)>,
 }
 
 impl Tally {
-    fn new(count: &Count) -> Self {
+    fn new(Minimum { count, entities }: Minimum<'_>) -> Self {
         Self {
             counted: BTreeMap::new(),
+            entities: (entities > 0).then(BTreeMap::new),
             sums: count.sums.iter().map(|_| Default::default()).collect(),
         }
     }
@@ -1389,6 +1533,9 @@ impl Tally {
     fn add(&mut self, event: &Candidate) {
         for &value in &event.counted {
             *self.counted.entry(value).or_default() += 1;
+        }
+        if let Some(entities) = &mut self.entities {
+            *entities.entry(event.entity).or_default() += 1;
         }
         for (&(key, number), (keys, total)) in event.added.iter().zip(&mut self.sums) {
             let times = keys.entry(key).or_default();
@@ -1403,6 +1550,9 @@ impl Tally {
         for &value in &event.counted {
             is_last(&mut self.counted, value);
         }
+        if let Some(entities) = &mut self.entities {
+            is_last(entities, event.entity);
+        }
         for (&(key, number), (keys, total)) in event.added.iter().zip(&mut self.sums) {
             if is_last(keys, key) {
                 total.remove(number);
@@ -1410,10 +1560,12 @@ impl Tally {
         }
     }
 
-    fn reaches(&self, count: &Count) -> bool {
+    fn reaches(&self, Minimum { count, entities }: Minimum<'_>) -> bool {
         let at_least = usize::try_from(count.at_least).unwrap_or(usize::MAX);
         let mut sums = count.sums.iter().zip(&self.sums);
-        self.counted.len() >= at_least && sums.all(|(sum, (_, total))| total.reaches(sum.at_least))
+        self.counted.len() >= at_least
+            && self.entities.as_ref().map_or(0, BTreeMap::len) >= entities
+            && sums.all(|(sum, (_, total))| total.reaches(sum.at_least))
     }
 }
 
@@ -1465,8 +1617,9 @@ impl Total {
 
 /// Calls `visit` for each time span that starts at an event, with the positions
 /// of its events. Without a limit, there is a single span with all events.
-fn spans(count: &Count, group: &[&Candidate], mut visit: impl FnMut(usize, usize, &Tally)) {
-    let mut tally = Tally::new(count);
+fn spans(minimum: Minimum<'_>, group: &[&Candidate], mut visit: impl FnMut(usize, usize, &Tally)) {
+    let count = minimum.count;
+    let mut tally = Tally::new(minimum);
     let mut end = 0;
     for (start, first) in group.iter().enumerate() {
         while let Some(next) = group.get(end).filter(|next| {
@@ -1485,12 +1638,12 @@ fn spans(count: &Count, group: &[&Candidate], mut visit: impl FnMut(usize, usize
     }
 }
 
-/// Returns the events of all time spans that reach the count and the sums.
+/// Returns the events of all time spans that reach the minimum.
 /// Overlapping spans are combined.
-fn runs(count: &Count, group: &[&Candidate]) -> Vec<Run> {
+fn runs(minimum: Minimum<'_>, group: &[&Candidate]) -> Vec<Run> {
     let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-    spans(count, group, |start, end, tally| {
-        if tally.reaches(count) {
+    spans(minimum, group, |start, end, tally| {
+        if tally.reaches(minimum) {
             match runs.last_mut() {
                 Some(last) if start < last.2 => last.2 = end,
                 _ => runs.push((start, end, end)),
@@ -1501,9 +1654,9 @@ fn runs(count: &Count, group: &[&Candidate]) -> Vec<Run> {
         .map(|(start, end_of_first, end)| {
             let run = &group[start..end];
             let at = if run.is_sorted_by_key(|event| event.decided_at) {
-                reached_at(count, &group[start..end_of_first])
+                reached_at(minimum, &group[start..end_of_first])
             } else {
-                first_reached_at(count, run)
+                first_reached_at(minimum, run)
             };
             Run {
                 at,
@@ -1513,11 +1666,10 @@ fn runs(count: &Count, group: &[&Candidate]) -> Vec<Run> {
         .collect()
 }
 
-/// Returns the time since which the events of a time span reach the count and the
-/// sums. Later events of the span do not change this time, unless a negative number
-/// reduces a sum below its limit.
-fn reached_at(count: &Count, span: &[&Candidate]) -> Option<Timestamp> {
-    let mut tally = Tally::new(count);
+/// Returns the time since which the events of a time span reach the minimum. Later events of
+/// the span do not change this time, unless a negative number reduces a sum below its limit.
+fn reached_at(minimum: Minimum<'_>, span: &[&Candidate]) -> Option<Timestamp> {
+    let mut tally = Tally::new(minimum);
     for event in span {
         tally.add(event);
     }
@@ -1530,16 +1682,16 @@ fn reached_at(count: &Count, span: &[&Candidate]) -> Option<Timestamp> {
         for event in events {
             tally.remove(event);
         }
-        if !tally.reaches(count) {
+        if !tally.reaches(minimum) {
             break;
         }
     }
     reached
 }
 
-/// Returns the first time at which the events decided until then reach the count and the
-/// sums within a time span. The decisions can have a different order than the events.
-fn first_reached_at(count: &Count, run: &[&Candidate]) -> Option<Timestamp> {
+/// Returns the first time at which the events decided until then reach the minimum within a
+/// time span. The decisions can have a different order than the events.
+fn first_reached_at(minimum: Minimum<'_>, run: &[&Candidate]) -> Option<Timestamp> {
     let decided: BTreeSet<Timestamp> = run.iter().map(|event| event.decided_at).collect();
     let decided: Vec<Timestamp> = decided.into_iter().collect();
     let first = decided.partition_point(|&at| {
@@ -1549,8 +1701,8 @@ fn first_reached_at(count: &Count, run: &[&Candidate]) -> Option<Timestamp> {
             .filter(|event| event.decided_at <= at)
             .collect();
         let mut is_reached = false;
-        spans(count, &known, |_, _, tally| {
-            is_reached |= tally.reaches(count)
+        spans(minimum, &known, |_, _, tally| {
+            is_reached |= tally.reaches(minimum)
         });
         !is_reached
     });
@@ -1585,6 +1737,10 @@ pub(crate) fn sums(
         within,
         ..Count::at_least(0).sum(value, at_least)
     };
+    let minimum = Minimum {
+        count: &count,
+        entities: 0,
+    };
     let mut records = Numbers::new();
     let mut keys = [Numbers::new()];
     let mut group: Vec<Candidate> = Vec::new();
@@ -1604,8 +1760,8 @@ pub(crate) fn sums(
         }
     }
     let mut sums = Vec::new();
-    spans(&count, &group.iter().collect::<Vec<_>>(), |_, _, tally| {
-        if tally.reaches(&count) {
+    spans(minimum, &group.iter().collect::<Vec<_>>(), |_, _, tally| {
+        if tally.reaches(minimum) {
             sums.extend(tally.sums.iter().map(|(_, total)| total.get()));
         }
     });

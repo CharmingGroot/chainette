@@ -27,6 +27,10 @@ fn a() -> Pattern {
     Pattern::one("a").kind("first")
 }
 
+fn many() -> Pattern {
+    Pattern::many("b", Count::at_least(1)).kind("second")
+}
+
 fn b() -> Pattern {
     Pattern::one("b").kind("second")
 }
@@ -413,6 +417,45 @@ fn each_invalid_rule_has_a_specific_problem() {
             "cause of an absence",
             pair(a(), Pattern::none("b").kind("second")),
             vec![NoEffect(name("a"))],
+        ),
+        (
+            "minimum percentage of zero",
+            pair(a(), many()).relate_min_percent(Relation::linked("uses", "a", "b"), 0),
+            vec![InvalidMinPercent(0)],
+        ),
+        (
+            "minimum percentage above 100",
+            pair(a(), many()).relate_min_percent(Relation::linked("uses", "a", "b"), 101),
+            vec![InvalidMinPercent(101)],
+        ),
+        (
+            "minimum percentage of a group",
+            pair(a(), many())
+                .relate_min_percent(Relation::same(Field::group("line"), ["a", "b"]), 100),
+            vec![],
+        ),
+        (
+            "minimum percentage of a relation without a total",
+            pair(a(), many()).relate_min_percent(Relation::same(Field::Entity, ["a", "b"]), 50),
+            vec![MinPercentRelation],
+        ),
+        (
+            "minimum percentage of a failure",
+            pair(a(), many()).relate_min_percent(Relation::cut_off("uses", "a", "b"), 50),
+            vec![MinPercentRelation],
+        ),
+        (
+            "minimum percentage without a count",
+            pair(a(), b()).relate_min_percent(Relation::linked("uses", "a", "b"), 50),
+            vec![MinPercentCount],
+        ),
+        (
+            "minimum percentage for an absent event",
+            pair(a(), many())
+                .event(Pattern::none("c").kind("third"))
+                .time(TimeLimit::new("a", "c", TimeSpan::from_mins(5)))
+                .relate_min_percent(Relation::linked("uses", "a", "c"), 50),
+            vec![MinPercentCount],
         ),
         (
             "preferred value without a cause",

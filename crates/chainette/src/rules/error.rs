@@ -101,6 +101,16 @@ pub enum RuleProblem {
     SharedCounts(Field),
     /// The maximum number of links in a relation is zero.
     ZeroHops(String),
+    /// The percentage in [`Rule::relate_min_percent`](crate::Rule::relate_min_percent) is not
+    /// between 1 and 100.
+    InvalidMinPercent(u32),
+    /// [`Rule::relate_min_percent`](crate::Rule::relate_min_percent) refers to a relation other
+    /// than [`Relation::Linked`](crate::Relation::Linked) and
+    /// [`Relation::Same`](crate::Relation::Same) with a group.
+    MinPercentRelation,
+    /// The relation in [`Rule::relate_min_percent`](crate::Rule::relate_min_percent) does not
+    /// refer to exactly one pattern with a count.
+    MinPercentCount,
     /// A pattern is not connected to the other patterns by time limits.
     NoTimeLimit(String),
     /// The minimum of a time limit exceeds the maximum.
@@ -257,6 +267,18 @@ impl fmt::Display for RuleProblem {
                 "`shared` for the {field} refers to more than one event with `count` or `sum`"
             ),
             Self::ZeroHops(kind) => write!(f, "the maximum number of `{kind}` links is zero"),
+            Self::InvalidMinPercent(percent) => {
+                write!(
+                    f,
+                    "`min_percent` is {percent}, but must be between 1 and 100"
+                )
+            }
+            Self::MinPercentRelation => {
+                f.write_str("`min_percent` requires `linked`, or `same` with a group")
+            }
+            Self::MinPercentCount => f.write_str(
+                "`min_percent` requires a relation to exactly one event with `count` or `sum`",
+            ),
             Self::NoTimeLimit(name) => {
                 write!(f, "no time limit connects event `{name}` to the others")
             }
