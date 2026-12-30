@@ -77,6 +77,7 @@ pub fn page(input: &Input<'_>) -> String {
     unexplained(&mut body, report, &items);
     ignored(&mut body, report);
     warnings(&mut body, report);
+    settings(&mut body, report);
     body += "</main>\n";
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -520,6 +521,17 @@ fn warnings(body: &mut String, report: &Report) {
     let rows = report.warnings().iter();
     let rows = rows.map(|warning| [escaped(&warning.to_string())]);
     table(body, ["Warning"], rows);
+    body.push_str("</section>\n");
+}
+
+fn settings(body: &mut String, report: &Report) {
+    if report.settings().is_empty() {
+        return;
+    }
+    body.push_str("<section><h2>Settings</h2>\n");
+    let rows = report.settings().iter();
+    let rows = rows.map(|(name, value)| [escaped(name), escaped(&value.to_string())]);
+    table(body, ["Setting", "Value"], rows);
     body.push_str("</section>\n");
 }
 

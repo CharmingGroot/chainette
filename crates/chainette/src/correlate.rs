@@ -178,6 +178,7 @@ impl Correlator {
         let groups = graph.groups();
         Ok(Report {
             as_of,
+            settings: self.rules.settings.clone(),
             unexplained: self.unexplained(&events, &graph, &groups, in_excluded),
             incidents: self.incidents(&events, &silent, groups, &links),
             created,

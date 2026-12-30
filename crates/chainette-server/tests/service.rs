@@ -721,6 +721,10 @@ fn a_service_with_an_error_does_not_start() {
             "`--topology b`: `--rules b` is missing",
         ),
         (
+            &["--rules=a=b", "--settings=b=c"],
+            "`--settings b`: `--rules b` is missing",
+        ),
+        (
             &["--rules=a=b", "--timeout=0"],
             "`--timeout 0`: expected a whole number greater than 0",
         ),
@@ -756,4 +760,46 @@ fn a_client_that_closes_the_connection_does_not_block_the_service() {
         assert!(start.elapsed() < Duration::from_secs(20));
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn one_rule_file_can_have_different_settings() {
+    let text = format!("settings: {{ limit: 5m }}\n{RULES}").replacen("10m", "$limit", 1);
+    assert!(text.contains("$limit"), "{text}");
+    let (path, north) = rules("settings", &text);
+    let south = north.replacen("web=", "south=", 1);
+    let settings = path.with_file_name("settings-south.txt");
+    fs::write(&settings, "limit: 7m\n").unwrap();
+    let option = format!("--settings=south={}", settings.display());
+    let service = Service::start(&[&north, &south, &option, "--reload=1"]);
+    let events = [event("1", 0, "x"), event("2", 6, "y")].join("\n");
+    let run = |name: &str| {
+        let response = service.post(&format!("/v1/run/{name}"), &events);
+        let digest = response
+            .header("chainette-rules-digest")
+            .unwrap()
+            .to_owned();
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        let results = body["created"].as_array().unwrap().len();
+        (results, body["settings"]["limit"].clone(), digest)
+    };
+    let digest = |texts: &[&str]| -> String {
+        let bytes = Sha256::digest(texts.concat());
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let first = (0, json!("5m"), digest(&[&text]));
+    assert_eq!(run("web"), first);
+    assert_eq!(
+        run("south"),
+        (1, json!("7m"), digest(&[&text, "limit: 7m\n"]))
+    );
+
+    fs::write(&settings, "limit: 4m\n").unwrap();
+    let expected = digest(&[&text, "limit: 4m\n"]);
+    assert_eq!(
+        service.line(),
+        format!("rules `south` replaced: {expected}")
+    );
+    assert_eq!(run("south"), (0, json!("4m"), expected));
+    assert_eq!(run("web"), first);
 }

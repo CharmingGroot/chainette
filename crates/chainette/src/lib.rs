@@ -55,7 +55,7 @@ pub use explain::{
     Condition, ConditionState, ConditionType, ConditionValue, ExplainError, Explainer, Explanation,
 };
 #[cfg(feature = "yaml")]
-pub use file::{FileError, FileProblem, RuleFile};
+pub use file::{FileError, FileProblem, RuleFile, Settings};
 pub use impact::Impact;
 pub use report::{
     Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Provisional, Report,
@@ -63,6 +63,6 @@ pub use report::{
 };
 pub use rules::{
     Count, Exception, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule,
-    RuleError, RuleProblem, RuleSet, RuleSetBuilder, TimeLimit,
+    RuleError, RuleProblem, RuleSet, RuleSetBuilder, Setting, TimeLimit,
 };
 pub use topology::{LinkEnd, Topology, TopologyBuilder, TopologyError};

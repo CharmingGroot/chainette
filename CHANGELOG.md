@@ -52,6 +52,13 @@ chainette is at version 0.x.
   report (#76)
 - `chainette-cli`: the command `diff` (#76)
 - `chainette-server`: the path `/v1/diff` (#76)
+- `chainette`: `settings` in rule files define named values for the limits of rules, such as
+  `max: $job_limit`. `Settings` and `RuleSet::from_yaml_files_with` replace the default values.
+  `RuleSet::settings`, `Report::settings` and the key `settings` of the JSON output contain the
+  applied values (#78)
+- `chainette-cli`: the option `--settings`. `check`, `run` and the HTML report list the settings
+  (#78)
+- `chainette-server`: the option `--settings` (#78)
 
 ### Changed
 

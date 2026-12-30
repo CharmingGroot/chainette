@@ -79,6 +79,9 @@ of the slow responses.
 An event can match any number of rules. If only one of several rules must have a result
 for an event, the rules are listed in [`first_match`](#first_match).
 
+A limit that several rules have in common, or that differs between applications, can be
+defined in [`settings`](#settings).
+
 | Key | Required | Description |
 |---|---|---|
 | `id` | yes | unique identifier, included in each result |
@@ -730,6 +733,69 @@ effects:
 Texts are case-sensitive, and a number such as `7` is not equal to the text `"7"`. `explain`
 names the exception that excludes a result.
 
+## settings
+
+`settings` defines named values for the limits of the rules. A rule refers to a setting with
+`$` and its name:
+
+```yaml
+settings:
+  job_limit: 5m
+  retries: 3
+rules:
+  - id: long-job
+    events:
+      - { as: start, kind: job_started }
+      - { as: end, kind: job_finished, count: 0 }
+    relate: [{ same: job, of: [start, end] }]
+    time: [{ from: start, to: end, max: $job_limit }]
+    emit: { kind: long_job, entity: start }
+  - id: repeated-job
+    events:
+      - { as: retry, kind: job_retried, count: { gte: $retries }, span: $job_limit }
+    relate: [{ same: job, of: [retry] }]
+    emit: { kind: repeated_job, entity: retry }
+```
+
+The value of a setting is a time, such as `5m`, or a number. The name can contain letters,
+digits, `_` and `-`. The following keys accept a setting:
+
+| Type | Keys |
+|---|---|
+| time | `min` and `max` in `time`, `span`, `within` |
+| number | `gt`, `gte`, `lt`, `lte` |
+| whole number | `gte` in `count`, `hops`, `above` |
+
+In all other places, `$` has no special meaning. A calculation is not supported. For
+example, the limits `-5m` and `5m` require two settings.
+
+The value in the rule file is the default. A separate file can replace it, so that the same
+rules can be applied with other limits:
+
+```yaml
+job_limit: 7m
+```
+
+```sh
+chainette run --rules rules.yaml --settings north.yaml events.jsonl
+```
+
+A setting that the file does not contain has its default value. The report lists the applied
+values of all settings, including the default values.
+
+The following cases are errors:
+
+- A rule refers to a setting that is not defined, or whose type or value the key does not
+  accept.
+- No rule and no entry of `ignore` refers to a setting.
+- The separate file contains a setting that the rule files do not define, or a time in place
+  of a number, or a number in place of a time.
+- A rule is not valid with the applied value.
+
+In the library, `Settings` contains the values that replace the defaults, and
+`RuleSet::from_yaml_files_with` applies them. `RuleSet::settings` and `Report::settings`
+return the applied values.
+
 ## meta
 
 `meta` describes a rule file. All keys are optional.
@@ -771,12 +837,13 @@ names and the order of the files have no effect.
 - `context` and `ignore` apply to the rules of all files. If several files define
   `above` for the same field, the lowest limit applies.
 - `exceptions` can refer to the rules of all files.
+- `settings` apply to the rules of all files. Each setting is defined in exactly one file.
 - The id of a rule must be unique in all files. A rule cannot replace a rule of another
   file.
-- A file can contain only `context`, `ignore`, `exceptions` and `meta`. At least one file must contain
-  a rule.
-- Every YAML file in the directory must be a rule file. The topology, the events and the
-  expected result are stored outside the directory.
+- A file can contain only `context`, `ignore`, `exceptions`, `settings` and `meta`. At least one
+  file must contain a rule.
+- Every YAML file in the directory must be a rule file. The topology, the events, the expected
+  result and the file with the values of the settings are stored outside the directory.
 
 [CLI.md](CLI.md#rule-files) describes which files are read. In the library,
 `RuleSet::from_yaml_files` reads several texts.
@@ -796,6 +863,7 @@ The result of a run contains:
 | ignored values | values excluded by `above` |
 | skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
 | warnings | conditions that events cannot satisfy because of their data or their entity |
+| settings | applied values of the [settings](#settings) |
 
 An incident contains the explained events, the possible causes and the links
 between them. Each link includes the id and the version of the rule.

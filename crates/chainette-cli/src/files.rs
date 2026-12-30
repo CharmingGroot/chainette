@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use chainette::{Correlator, Errors, Functions, RuleFile, RuleSet, Topology};
+use chainette::{Correlator, Errors, Functions, RuleFile, RuleSet, Settings, Topology};
 
 /// Reads a file, or the standard input if the path is `-`.
 pub fn bytes(path: &str) -> Result<Vec<u8>, String> {
@@ -28,6 +28,17 @@ pub fn text(path: &str) -> Result<String, String> {
     })
 }
 
+/// The paths of the files that define a correlator.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Paths {
+    /// The rule file, or the directory with rule files.
+    pub rules: String,
+    /// The topology file.
+    pub topology: Option<String>,
+    /// The file with the values of the settings.
+    pub settings: Option<String>,
+}
+
 /// The content of a rule file, or of all rule files of a directory.
 #[derive(Debug)]
 pub struct Rules {
@@ -37,11 +48,35 @@ pub struct Rules {
     pub files: Vec<RuleFile>,
     /// The texts of the files in the same order.
     pub texts: Vec<String>,
+    /// The text of the settings file.
+    pub settings: Option<String>,
 }
 
-/// Reads a rule file, or all rule files of a directory. The error contains one line for each
-/// problem.
-pub fn rules(path: &str) -> Result<Rules, String> {
+/// Reads a rule file, or all rule files of a directory, and applies the settings. The error
+/// contains one line for each problem.
+pub fn rules(paths: &Paths) -> Result<Rules, String> {
+    let settings = paths.settings.as_deref().map(settings).transpose();
+    let (settings, error) = match settings {
+        Ok(settings) => (settings, None),
+        Err(error) => (None, Some(error)),
+    };
+    let (settings, settings_text) = settings.unzip();
+    match (
+        read_rules(&paths.rules, &settings.unwrap_or_default()),
+        error,
+    ) {
+        (Ok(rules), None) => Ok(Rules {
+            settings: settings_text,
+            ..rules
+        }),
+        (rules, error) => {
+            let errors: Vec<String> = rules.err().into_iter().chain(error).collect();
+            Err(errors.join("\n"))
+        }
+    }
+}
+
+fn read_rules(path: &str, settings: &Settings) -> Result<Rules, String> {
     let mut paths = Vec::new();
     if path != "-" && Path::new(path).is_dir() {
         add_rule_files(Path::new(path), &mut Vec::new(), &mut paths)?;
@@ -64,7 +99,8 @@ pub fn rules(path: &str) -> Result<Rules, String> {
         return Err(errors.join("\n"));
     }
     let named = texts.iter().map(|(path, text)| (path.as_str(), text));
-    let (rules, files) = RuleSet::from_yaml_files(named, Functions::new()).map_err(|errors| {
+    let rules = RuleSet::from_yaml_files_with(named, Functions::new(), settings);
+    let (rules, files) = rules.map_err(|errors| {
         let lines = errors.as_slice().iter().map(|error| match error.path() {
             Some(_) => error.to_string(),
             None => format!("{path}: {error}"),
@@ -75,6 +111,7 @@ pub fn rules(path: &str) -> Result<Rules, String> {
         rules,
         files,
         texts: texts.into_iter().map(|(_, text)| text).collect(),
+        settings: None,
     })
 }
 
@@ -117,6 +154,12 @@ fn add_rule_files(
     Ok(())
 }
 
+fn settings(path: &str) -> Result<(Settings, String), String> {
+    let text = text(path)?;
+    let settings = Settings::from_yaml(&text).map_err(|errors| located(path, &errors))?;
+    Ok((settings.with_path(path), text))
+}
+
 fn topology(path: &str) -> Result<(Topology, String), String> {
     let text = text(path)?;
     let topology = Topology::from_yaml(&text).map_err(|errors| located(path, &errors))?;
@@ -130,14 +173,14 @@ pub struct Loaded {
     pub correlator: Correlator,
     /// The metadata of the rule files.
     pub files: Vec<RuleFile>,
-    /// The texts of the rule files and of the topology file.
+    /// The texts of the rule files, of the topology file and of the settings file.
     pub texts: Vec<String>,
 }
 
-/// Reads the rules and the topology. The error contains one line for each problem.
-pub fn load(rules_path: &str, topology_path: Option<&str>) -> Result<Loaded, String> {
-    let topology = topology_path.map(topology).transpose();
-    let (rules, topology) = match (rules(rules_path), topology) {
+/// Reads the rules, the topology and the settings. The error contains one line for each problem.
+pub fn load(paths: &Paths) -> Result<Loaded, String> {
+    let topology = paths.topology.as_deref().map(topology).transpose();
+    let (rules, topology) = match (rules(paths), topology) {
         (Ok(rules), Ok(topology)) => (rules, topology),
         (rules, topology) => {
             let errors: Vec<String> = [rules.err(), topology.err()]
@@ -151,16 +194,20 @@ pub fn load(rules_path: &str, topology_path: Option<&str>) -> Result<Loaded, Str
         rules,
         files,
         mut texts,
+        settings,
     } = rules;
     let (topology, text) = topology.unzip();
-    texts.extend(text);
+    texts.extend(text.into_iter().chain(settings));
     let topology = topology.unwrap_or_default();
     let correlator = Correlator::new(rules, topology).map_err(|errors| {
         let lines = errors.as_slice().iter().map(|error| {
             let rule = error.rule();
             let mut files = files.iter();
             let file = files.find(|file| file.rules().iter().any(|id| Some(id.as_str()) == rule));
-            format!("{}: {error}", file.map_or(rules_path, RuleFile::path))
+            format!(
+                "{}: {error}",
+                file.map_or(paths.rules.as_str(), RuleFile::path)
+            )
         });
         lines.collect::<Vec<_>>().join("\n")
     })?;

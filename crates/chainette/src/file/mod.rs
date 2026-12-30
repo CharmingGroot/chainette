@@ -1,16 +1,20 @@
 mod format;
+mod settings;
 
-use std::collections::BTreeMap;
+pub use settings::Settings;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::mem::discriminant;
 
 use serde::Deserialize;
 
 use crate::{
     Errors, Exception, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder,
-    Topology, TopologyError,
+    Setting, Topology, TopologyError,
 };
-use format::{RuleItem, RulesFile, TopologyFile};
+use format::{Applied, RuleItem, RulesFile, TopologyFile};
 
 impl RuleSet {
     /// Reads and validates rules in YAML format. The [reference] describes the
@@ -63,7 +67,7 @@ impl RuleSet {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_yaml_with(text: &str, functions: Functions) -> Result<Self, Errors<FileError>> {
-        read_rules(&[(None, text)], functions).map(|(rules, _)| rules)
+        read_rules(&[(None, text)], functions, &Settings::new()).map(|(rules, _)| rules)
     }
 
     /// Reads and validates rules from several texts in YAML format, such as the
@@ -98,6 +102,36 @@ impl RuleSet {
         texts: impl IntoIterator<Item = (P, T)>,
         functions: Functions,
     ) -> Result<(Self, Vec<RuleFile>), Errors<FileError>> {
+        Self::from_yaml_files_with(texts, functions, &Settings::new())
+    }
+
+    /// Reads and validates rules as [`RuleSet::from_yaml_files`] and replaces the default
+    /// values of the settings. [`RuleSet::settings`] returns the applied values.
+    ///
+    /// ```
+    /// use chainette::{Functions, RuleSet, Settings, TimeSpan};
+    ///
+    /// let jobs = "
+    /// settings: { job_limit: 5m }
+    /// rules:
+    ///   - id: long-job
+    ///     events: [{ as: start, kind: job_started }, { as: end, kind: job_finished, count: 0 }]
+    ///     relate: [{ same: job, of: [start, end] }]
+    ///     time: [{ from: start, to: end, max: $job_limit }]
+    ///     emit: { kind: long_job, entity: start }
+    /// ";
+    /// let settings = Settings::new().with("job_limit", TimeSpan::from_mins(7));
+    /// let texts = [("jobs.yaml", jobs)];
+    /// let (rules, files) = RuleSet::from_yaml_files_with(texts, Functions::new(), &settings)?;
+    /// assert_eq!(rules.settings()["job_limit"].to_string(), "7m");
+    /// assert_eq!(files[0].settings()["job_limit"].to_string(), "5m");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_yaml_files_with<P: Into<String>, T: AsRef<str>>(
+        texts: impl IntoIterator<Item = (P, T)>,
+        functions: Functions,
+        settings: &Settings,
+    ) -> Result<(Self, Vec<RuleFile>), Errors<FileError>> {
         let texts: Vec<(String, T)> = texts
             .into_iter()
             .map(|(path, text)| (path.into(), text))
@@ -106,11 +140,11 @@ impl RuleSet {
             .iter()
             .map(|(path, text)| (Some(path.as_str()), text.as_ref()))
             .collect();
-        read_rules(&texts, functions)
+        read_rules(&texts, functions, settings)
     }
 }
 
-/// The metadata and the rules of a rule file.
+/// The metadata, the settings and the rules of a rule file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleFile {
     path: String,
@@ -119,6 +153,7 @@ pub struct RuleFile {
     owner: Option<String>,
     rules: Vec<String>,
     exceptions: usize,
+    settings: BTreeMap<String, Setting>,
 }
 
 impl RuleFile {
@@ -142,6 +177,11 @@ impl RuleFile {
         self.owner.as_deref()
     }
 
+    /// Returns the settings that the file defines, with their default values.
+    pub fn settings(&self) -> &BTreeMap<String, Setting> {
+        &self.settings
+    }
+
     /// Returns the ids of the rules in the order of the file.
     pub fn rules(&self) -> &[String] {
         &self.rules
@@ -163,12 +203,27 @@ struct Position {
 /// The errors of several texts with their positions.
 struct Found<'a> {
     texts: &'a [(Option<&'a str>, &'a str)],
+    settings: &'a Settings,
     errors: Vec<(Option<Position>, FileError)>,
 }
 
 impl<'a> Found<'a> {
     fn path(&self, file: usize) -> Option<&'a str> {
         self.texts.get(file).and_then(|(path, _)| *path)
+    }
+
+    /// Adds an error in the values that replace the default values.
+    fn add_to_settings(&mut self, line: Option<u64>, problem: FileProblem) {
+        let at = Position {
+            file: self.texts.len(),
+            line: line.unwrap_or_default(),
+        };
+        let error = FileError {
+            path: self.settings.path.clone(),
+            line,
+            problem,
+        };
+        self.errors.push((Some(at), error));
     }
 
     fn add(&mut self, at: Option<Position>, problem: FileProblem) {
@@ -197,6 +252,7 @@ impl<'a> Found<'a> {
 fn read_rules(
     texts: &[(Option<&str>, &str)],
     functions: Functions,
+    settings: &Settings,
 ) -> Result<(RuleSet, Vec<RuleFile>), Errors<FileError>> {
     let mut read_files: Vec<RulesFile> = Vec::new();
     let mut invalid = Vec::new();
@@ -213,7 +269,16 @@ fn read_rules(
 
     let mut found = Found {
         texts,
+        settings,
         errors: Vec::new(),
+    };
+    let defined = apply_settings(&read_files, &mut found);
+    let mut applied = Applied {
+        values: defined
+            .iter()
+            .map(|(name, (value, _))| (name.clone(), *value))
+            .collect(),
+        used: BTreeSet::new(),
     };
     let mut rules = RuleSet::builder().functions(functions.clone());
     let mut files = Vec::new();
@@ -224,7 +289,7 @@ fn read_rules(
         for kind in file.context {
             rules = rules.context(kind);
         }
-        for entry in file.ignore {
+        for mut entry in file.ignore {
             let at = Position {
                 file: index,
                 line: entry.referenced.line(),
@@ -234,7 +299,11 @@ fn read_rules(
                 found.add(Some(at), FileProblem::EmptyIgnore(field.clone()));
             }
             ignored.push((field, entry.value.has_number(), at));
-            rules = entry.value.add_to(rules);
+            let above = entry.value.above(&mut applied);
+            for problem in above.as_ref().err().into_iter().flatten() {
+                found.add(Some(at), problem.clone());
+            }
+            rules = entry.value.add_to(rules, above.unwrap_or_default());
         }
         let of_file = file.exceptions.len();
         for entry in file.exceptions {
@@ -270,7 +339,7 @@ fn read_rules(
         for (line, entry, group) in entries {
             let at = Position { file: index, line };
             let id = entry.id.clone();
-            match entry.into_rule() {
+            match entry.into_rule(&mut applied) {
                 Ok(rule) => {
                     let alone = RuleSet::builder().functions(functions.clone());
                     let alone = match group {
@@ -317,7 +386,17 @@ fn read_rules(
             owner: file.meta.owner,
             rules: ids,
             exceptions: of_file,
+            settings: file
+                .settings
+                .into_iter()
+                .map(|(name, setting)| (name, setting.value))
+                .collect(),
         });
+    }
+    for (name, (_, at)) in &defined {
+        if !applied.used.contains(name) {
+            found.add(Some(*at), FileProblem::UnusedSetting(name.clone()));
+        }
     }
     if positions.is_empty() {
         found.add(None, FileProblem::NoRules);
@@ -377,7 +456,58 @@ fn read_rules(
         }
     }
     found.check()?;
-    Ok((built.unwrap_or_default(), files))
+    let mut rules = built.unwrap_or_default();
+    rules.settings = applied.values;
+    Ok((rules, files))
+}
+
+/// Returns the applied value of each setting, with the position of its definition.
+fn apply_settings(
+    files: &[RulesFile],
+    found: &mut Found<'_>,
+) -> BTreeMap<String, (Setting, Position)> {
+    let mut defined: BTreeMap<String, (Setting, Position)> = BTreeMap::new();
+    for (file, content) in files.iter().enumerate() {
+        for (name, setting) in &content.settings {
+            let at = Position {
+                file,
+                line: setting.referenced.line(),
+            };
+            if !settings::is_name(name) {
+                found.add(Some(at), FileProblem::SettingName(name.clone()));
+            }
+            if let Some((_, first)) = defined.get(name) {
+                let problem = FileProblem::DuplicateSetting {
+                    setting: name.clone(),
+                    path: found.path(first.file).unwrap_or_default().to_owned(),
+                    line: first.line,
+                };
+                found.add(Some(at), problem);
+                continue;
+            }
+            defined.insert(name.clone(), (setting.value, at));
+        }
+    }
+    let settings = found.settings;
+    for (name, &(value, line)) in &settings.values {
+        let setting = name.clone();
+        let problem = match defined.get_mut(name) {
+            None => FileProblem::UnknownSetting(setting),
+            Some((default, _)) if discriminant(default) != discriminant(&value) => {
+                FileProblem::SettingType {
+                    setting,
+                    value,
+                    default: *default,
+                }
+            }
+            Some((applied, _)) => {
+                *applied = value;
+                continue;
+            }
+        };
+        found.add_to_settings(line, problem);
+    }
+    defined
 }
 
 impl Topology {
@@ -425,19 +555,10 @@ fn message(error: &serde_saphyr::Error, scalar: &str) -> String {
             "string scalar" => return "expected a text".to_owned(),
             _ => None,
         },
-        Error::InvalidScalar { ty, .. } => match *ty {
-            "u32" => Some("a whole number from 0 to 4294967295"),
-            "floating point" => Some("a number without quotes"),
-            _ => None,
-        },
+        Error::InvalidScalar { ty: "u32", .. } => Some(format::WHOLE_NUMBER),
+        Error::NonFiniteFloat { .. } => Some(format::NUMBER),
         _ => None,
     };
-    if let Some(expected) = expected {
-        return match scalar {
-            "" => format!("expected {expected}, found no value"),
-            _ => format!("expected {expected}, found `{scalar}`"),
-        };
-    }
     let message = error.to_string();
     let position = error
         .location()
@@ -445,6 +566,14 @@ fn message(error: &serde_saphyr::Error, scalar: &str) -> String {
     let message = position
         .and_then(|position| message.strip_suffix(&position))
         .unwrap_or(&message);
+    let mut scalars = format::EXPECTED.into_iter();
+    let expected = expected.or_else(|| scalars.find(|expected| *expected == message));
+    if let Some(expected) = expected {
+        return match scalar {
+            "" => format!("expected {expected}, found no value"),
+            _ => format!("expected {expected}, found `{scalar}`"),
+        };
+    }
     let terms = [
         ("unknown field ", "unknown key "),
         ("missing field ", "missing key "),
@@ -543,6 +672,48 @@ pub enum FileProblem {
     EmptyIgnore(Field),
     /// An entry of `exceptions` contains this key with an empty list or without a limit.
     EmptyException(&'static str),
+    /// The name of a setting contains a character other than letters, digits, `_` and `-`.
+    SettingName(String),
+    /// Another file defines the setting.
+    DuplicateSetting {
+        /// The name of the setting.
+        setting: String,
+        /// The path of the other file.
+        path: String,
+        /// The line of the setting in the other file.
+        line: u64,
+    },
+    /// No entry refers to the setting.
+    UnusedSetting(String),
+    /// An entry refers to a setting that is not defined.
+    UndefinedSetting {
+        /// The rule. The field is `None` for an entry of `ignore`.
+        rule: Option<String>,
+        /// The name of the setting.
+        setting: String,
+    },
+    /// An entry requires a different type than the setting has.
+    SettingValue {
+        /// The rule. The field is `None` for an entry of `ignore`.
+        rule: Option<String>,
+        /// The name of the setting.
+        setting: String,
+        /// The applied value.
+        value: Setting,
+        /// The values that the entry accepts.
+        expected: &'static str,
+    },
+    /// The given [`Settings`] contain a name that the rule files do not define.
+    UnknownSetting(String),
+    /// The given value has a different type than the default value.
+    SettingType {
+        /// The name of the setting.
+        setting: String,
+        /// The given value.
+        value: Setting,
+        /// The default value.
+        default: Setting,
+    },
     /// The files contain no rule.
     NoRules,
     /// Another file contains a rule with the same id.
@@ -597,6 +768,50 @@ impl fmt::Display for FileProblem {
             Self::EmptyException(key) => {
                 write!(f, "`{key}` of an exception contains no value")
             }
+            Self::SettingName(setting) => write!(
+                f,
+                "the name of the setting `{setting}` can only contain letters, digits, `_` and `-`"
+            ),
+            Self::DuplicateSetting {
+                setting,
+                path,
+                line,
+            } => write!(
+                f,
+                "the setting `{setting}` is already defined at {path}:{line}"
+            ),
+            Self::UnusedSetting(setting) => write!(f, "the setting `{setting}` is not used"),
+            Self::UndefinedSetting { rule, setting } => {
+                write_rule(f, rule.as_deref())?;
+                write!(f, "the setting `{setting}` is not defined")
+            }
+            Self::SettingValue {
+                rule,
+                setting,
+                value,
+                expected,
+            } => {
+                write_rule(f, rule.as_deref())?;
+                write!(f, "the setting `{setting}` is {value}, expected {expected}")
+            }
+            Self::UnknownSetting(setting) => {
+                write!(f, "the rule files do not define the setting `{setting}`")
+            }
+            Self::SettingType {
+                setting,
+                value,
+                default,
+            } => {
+                let expected = match default {
+                    Setting::Time(_) => "time",
+                    Setting::Number(_) => "number",
+                };
+                write!(
+                    f,
+                    "the setting `{setting}` is {value}, expected a {expected} such as the \
+                     default value {default}"
+                )
+            }
             Self::NoRules => f.write_str("no rule is defined"),
             Self::DuplicateRule { rule, path, line } => write!(
                 f,
@@ -616,4 +831,8 @@ impl fmt::Display for FileProblem {
             Self::Topology(error) => write!(f, "{error}"),
         }
     }
+}
+
+fn write_rule(f: &mut fmt::Formatter<'_>, rule: Option<&str>) -> fmt::Result {
+    rule.map_or(Ok(()), |rule| write!(f, "rule `{rule}`: "))
 }

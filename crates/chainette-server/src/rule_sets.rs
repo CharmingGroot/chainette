@@ -4,11 +4,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use chainette::Correlator;
-use chainette_cli::files;
+use chainette_cli::files::{self, Paths};
 use sha2::{Digest, Sha256};
 use tokio::time::{MissedTickBehavior, interval_at};
-
-use crate::arguments::Paths;
 
 /// A valid rule set with its topology.
 pub struct RuleSet {
@@ -19,7 +17,7 @@ pub struct RuleSet {
 
 impl RuleSet {
     fn load(paths: &Paths, max_comparisons: u64) -> Result<Self, String> {
-        let loaded = files::load(&paths.rules, paths.topology.as_deref())?;
+        let loaded = files::load(paths)?;
         let mut hasher = Sha256::new();
         for text in &loaded.texts {
             hasher.update(text);

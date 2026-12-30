@@ -63,12 +63,16 @@ fn main() -> ExitCode {
 }
 
 fn check(arguments: &Arguments) -> Result {
-    let path = &arguments.rules;
-    let files = match arguments.topology.as_deref() {
-        None => files::rules(path)?.files,
-        topology => files::load(path, topology)?.files,
+    let paths = &arguments.paths;
+    let (rules, files) = if paths.topology.is_some() {
+        let loaded = files::load(paths)?;
+        (loaded.correlator.rules().clone(), loaded.files)
+    } else {
+        let read = files::rules(paths)?;
+        (read.rules, read.files)
     };
-    Ok((output::files_text(path, &files), ExitCode::SUCCESS))
+    let text = output::files_text(&paths.rules, &files, rules.settings());
+    Ok((text, ExitCode::SUCCESS))
 }
 
 fn run(arguments: &Arguments) -> Result {
@@ -76,9 +80,11 @@ fn run(arguments: &Arguments) -> Result {
     let (correlator, rule_files) = correlator(arguments)?;
     if let Some(html) = &arguments.html {
         let rule_files = rule_files.iter().map(RuleFile::path);
+        let paths = &arguments.paths;
         let others = [
-            Some(arguments.rules.as_str()),
-            arguments.topology.as_deref(),
+            Some(paths.rules.as_str()),
+            paths.topology.as_deref(),
+            paths.settings.as_deref(),
         ];
         let inputs = rule_files.chain(others.into_iter().flatten()).chain([path]);
         input::check_output(html, inputs)?;
@@ -215,7 +221,7 @@ fn print_excluded(input: &Events, errors: &[EventError]) {
 }
 
 fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<RuleFile>), String> {
-    let loaded = files::load(&arguments.rules, arguments.topology.as_deref())?;
+    let loaded = files::load(&arguments.paths)?;
     let (correlator, files) = (loaded.correlator, loaded.files);
     let correlator = match arguments.max_comparisons {
         Some(comparisons) => correlator.with_max_comparisons(comparisons),

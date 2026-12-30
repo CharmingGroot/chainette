@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use chainette::{Cause, ChangedPart, Diff, Event, Explanation, Impact, Report, RuleFile};
+use chainette::{Cause, ChangedPart, Diff, Event, Explanation, Impact, Report, RuleFile, Setting};
 use chainette_cli::files::printable;
 
 /// The number of entities that the text output prints for each part of an impact.
@@ -89,6 +89,9 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     if lines.is_empty() {
         lines.push("no results".to_owned());
     }
+    for (name, value) in report.settings() {
+        lines.push(format!("setting: {name} = {value}"));
+    }
     let lines: Vec<String> = lines.iter().map(|line| printable(line)).collect();
     lines.join("\n") + "\n"
 }
@@ -169,7 +172,7 @@ fn cause_text(cause: &Cause) -> String {
 
 /// Returns the text form of the rule files. `path` is the path of the option
 /// `--rules`.
-pub fn files_text(path: &str, files: &[RuleFile]) -> String {
+pub fn files_text(path: &str, files: &[RuleFile], settings: &BTreeMap<String, Setting>) -> String {
     let mut text = String::new();
     for file in files {
         let _ = writeln!(
@@ -189,6 +192,15 @@ pub fn files_text(path: &str, files: &[RuleFile]) -> String {
                 let words: Vec<&str> = value.split_whitespace().collect();
                 let _ = writeln!(text, "  {key}: {}", printable(&words.join(" ")));
             }
+        }
+        for (name, default) in file.settings() {
+            let value = settings.get(name).unwrap_or(default);
+            let default = if value == default {
+                String::new()
+            } else {
+                format!(", {default} by default")
+            };
+            let _ = writeln!(text, "  setting: {name} = {value}{default}");
         }
     }
     if files.iter().any(|file| file.path() != path) {

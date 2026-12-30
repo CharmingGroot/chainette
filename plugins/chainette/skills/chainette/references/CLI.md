@@ -4,7 +4,7 @@
 the results of the library.
 
 ```text
-chainette check --rules <path> [--topology <file>]
+chainette check --rules <path> [--topology <file>] [--settings <file>]
 chainette run --rules <path> [options] [events]
 chainette test --rules <path> [options] <events> <expected>
 chainette explain --rules <path> [options] <events> [id]...
@@ -16,6 +16,7 @@ chainette diff [--json] <previous> <current>
 |---|---|---|
 | `--rules <path>` | all except `diff` | rule file, or directory with [rule files](#rule-files), required |
 | `--topology <file>` | all except `diff` | topology file, required if the rules use links or groups |
+| `--settings <file>` | all except `diff` | file with values that replace the default values of the [settings](RULES.md#settings) |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
@@ -106,11 +107,11 @@ error and evaluates the other events. The exit status is 0.
 
 ## check
 
-`check` validates the rules and the topology. Errors include the file and the line.
+`check` validates the rules, the topology and the settings. Errors include the file and the line.
 Without `--topology`, link kinds and group kinds are not verified.
 
-The output lists each rule file with its number of rules and its
-[metadata](RULES.md#meta):
+The output lists each rule file with its number of rules, its [metadata](RULES.md#meta) and its
+[settings](RULES.md#settings):
 
 ```text
 rules/context.yaml: 0 rules
@@ -121,6 +122,7 @@ rules/vibration.yaml: 1 rule
   name: Vibration
   description: Machines that vibrate more than the other machines of their line
   owner: maintenance
+  setting: vibration_ratio = 2, 1.5 by default
 rules: 1 rule in 2 files
 ```
 
@@ -128,11 +130,13 @@ rules: 1 rule in 2 files
 
 `run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings,
 the [provisional results](RULES.md#provisional), the pending rules, the [excluded results](RULES.md#exceptions), the unexplained events, the
-ignored values, the skipped rules and the [warnings](RULES.md#warnings). `--json` prints an object with the following keys:
+ignored values, the skipped rules, the [warnings](RULES.md#warnings) and the applied values of the
+[settings](RULES.md#settings). `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
 | `as_of` | time up to which the events are complete |
+| `settings` | applied values of the settings by name. A time is a text such as `5m` |
 | `incidents` | list of incidents, sorted by time |
 | `incidents[].causes` | possible causes by rank, with `id`, `kind`, `entity`, `at` and the explained `events`. `at` is `null` for a cause without an event |
 | `incidents[].tied` | number of causes with the highest rank |
@@ -479,6 +483,9 @@ chainette run --rules rules --as-of 2026-01-05T12:00:00Z --json events.jsonl > p
 chainette run --rules changed --as-of 2026-01-05T12:00:00Z --json events.jsonl > current.json
 chainette diff previous.json current.json
 ```
+
+The effect of another value of a [setting](RULES.md#settings) can be determined with `--settings`
+in the second command. The settings of the two reports are not compared.
 
 ## Exit status
 
