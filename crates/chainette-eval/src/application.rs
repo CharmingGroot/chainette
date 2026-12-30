@@ -206,7 +206,7 @@ fn averages(values: impl Iterator<Item = (i64, f64)>) -> Vec<Option<f64>> {
     }
     let averages = sums.into_iter();
     averages
-        .map(|(sum, count)| (count > 0.0).then(|| sum / count))
+        .map(|(sum, count)| (count > 0.0).then_some(sum / count))
         .collect()
 }
 
