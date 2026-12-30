@@ -32,4 +32,8 @@ impl Budget {
     pub(crate) fn is_exceeded(&self) -> bool {
         self.used.get() > self.limit
     }
+
+    pub(crate) fn used(&self) -> u64 {
+        self.used.get()
+    }
 }

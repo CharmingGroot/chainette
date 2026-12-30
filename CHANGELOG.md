@@ -59,6 +59,10 @@ chainette is at version 0.x.
 - `chainette-cli`: the option `--settings`. `check`, `run` and the HTML report list the settings
   (#78)
 - `chainette-server`: the option `--settings` (#78)
+- `chainette`: `Skipped::required_comparisons` and the key `required_comparisons` of the JSON
+  output contain a minimum for the number of comparisons that a skipped rule requires (#55)
+- `chainette-cli`: the option `--fail-on-skipped-rules` of `run` and `explain` returns the exit
+  status 4 if a rule is skipped (#55)
 
 ### Changed
 
@@ -66,6 +70,8 @@ chainette is at version 0.x.
   the rule contains `same`, `linked` or `cut_off`. The number of comparisons decreases with
   the number of different values, and a rule that was skipped can now have results. The
   results of all other rules are unchanged (#52)
+- `chainette-cli`: the text output of `run` and `explain` starts with the skipped rules. In the
+  output of `run`, the warnings follow (#55)
 
 ### Fixed
 

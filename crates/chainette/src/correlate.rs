@@ -231,22 +231,26 @@ impl Correlator {
                 as_of,
                 budget: &budget,
             };
-            let mut skip = |reason| {
+            let mut skip = |reason, required_comparisons| {
                 skipped.push(Skipped {
                     rule: rule.id.clone(),
                     version: rule.version,
                     reason,
+                    required_comparisons,
                 });
             };
             if !sources_skipped.is_empty() {
-                skip(SkipReason::SkippedRules(sources_skipped));
+                skip(SkipReason::SkippedRules(sources_skipped), None);
                 continue;
             }
             let found = matching::matches(rule, &events, settings);
             let undecided = matching::undecided_matches(rule, &events, &found, settings);
             let without_event = matching::silent_matches(rule, &events, &found, settings);
             if budget.is_exceeded() {
-                skip(SkipReason::MaxComparisons(self.max_comparisons));
+                let limit = self.max_comparisons;
+                let required = matching::required_comparisons(rule, &events, settings, limit);
+                let required = required.max(budget.used());
+                skip(SkipReason::MaxComparisons(limit), Some(required));
                 continue;
             }
             if matches!(rule.outcome, Outcome::Cause(_)) {

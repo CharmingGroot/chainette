@@ -20,6 +20,7 @@ chainette diff [--json] <previous> <current>
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
+| `--fail-on-skipped-rules` | `run`, `explain` | returns the [exit status](#exit-status) 4 if a rule is skipped. The output is unchanged |
 | `--json` | `run`, `explain`, `diff` | prints the result as JSON |
 | `--html` | `run` | writes the result to an HTML file |
 | `--rule <id>` | `explain` | explains only this rule |
@@ -128,10 +129,11 @@ rules: 1 rule in 2 files
 
 ## run
 
-`run` prints the incidents with the [impact](RULES.md#impact) of their causes, the findings,
-the [provisional results](RULES.md#provisional), the pending rules, the [excluded results](RULES.md#exceptions), the unexplained events, the
-ignored values, the skipped rules, the [warnings](RULES.md#warnings) and the applied values of the
-[settings](RULES.md#settings). `--json` prints an object with the following keys:
+`run` prints the [skipped rules](RULES.md#skipped-rules), the [warnings](RULES.md#warnings), the
+incidents with the [impact](RULES.md#impact) of their causes, the findings, the
+[provisional results](RULES.md#provisional), the pending rules, the
+[excluded results](RULES.md#exceptions), the unexplained events, the ignored values and the
+applied values of the [settings](RULES.md#settings). `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
@@ -154,8 +156,9 @@ ignored values, the skipped rules, the [warnings](RULES.md#warnings) and the app
 | `excluded[].at` | time of the event that provides the entity, or `null` for a cause without an event |
 | `unexplained` | ids of the unexplained events |
 | `ignored` | values excluded by `above`, with `field`, `value` and `events` |
-| `skipped` | rules without a result, with `rule`, `version`, `max_comparisons` and `skipped_rules` |
+| `skipped` | rules without a result, with `rule`, `version`, `max_comparisons`, `required_comparisons` and `skipped_rules` |
 | `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
+| `skipped[].required_comparisons` | minimum for the number of comparisons that the rule requires, or `null` if the rule depends on a skipped rule |
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
 | `invalid_events` | events excluded by `--skip-invalid`, with `id` and `error`. `id` is `null` if it is empty. Lines that cannot be read are only printed to the standard error |
 | `warnings` | possible errors, with `rule`, `version`, `entry`, `kind`, `events`, `first_event` and `warning` |
@@ -167,10 +170,10 @@ ignored values, the skipped rules, the [warnings](RULES.md#warnings) and the app
 In the library, the feature `serde` provides the same output. `Report::with_impacts` adds
 the list `impacts`.
 
-[Result](RULES.md#result) describes the meaning of these parts. Skipped rules and
-warnings do not change the exit status. The text output omits created events that another rule uses
-and the values of created events, and prints at most 10 entities for each part of an
-impact.
+[Result](RULES.md#result) describes the meaning of these parts. Skipped rules change the exit
+status only with `--fail-on-skipped-rules`, and warnings do not change it. The text output
+starts with the skipped rules and the warnings. It omits created events that another rule uses
+and the values of created events, and prints at most 10 entities for each part of an impact.
 
 ### HTML report
 
@@ -495,3 +498,7 @@ in the second command. The settings of the two reports are not compared.
 | 1 | error in a file or in the input |
 | 2 | invalid command line |
 | 3 | `test` found a difference |
+| 4 | `run` or `explain` skipped a rule, with `--fail-on-skipped-rules` |
+
+`test` compares the [skipped rules](RULES.md#skipped-rules) with the expected result. If the
+expected result contains no skipped rules, a skipped rule is a difference.

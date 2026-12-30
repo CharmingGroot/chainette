@@ -109,6 +109,7 @@ object!(Skipped, |skipped| {
         SkipReason::MaxComparisons(limit) => Some(limit),
         SkipReason::SkippedRules(_) => None,
     },
+    required_comparisons: skipped.required_comparisons,
     skipped_rules: match &skipped.reason {
         SkipReason::MaxComparisons(_) => &[],
         SkipReason::SkippedRules(rules) => rules.as_slice(),

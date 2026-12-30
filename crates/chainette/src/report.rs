@@ -519,6 +519,7 @@ impl IgnoredValue {
 /// assert_eq!(report.created(), []);
 /// assert_eq!(report.skipped()[0].rule(), "paid-twice");
 /// assert_eq!(report.skipped()[0].reason(), &SkipReason::MaxComparisons(2));
+/// assert_eq!(report.skipped()[0].required_comparisons(), Some(3));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,6 +527,7 @@ pub struct Skipped {
     pub(crate) rule: String,
     pub(crate) version: u32,
     pub(crate) reason: SkipReason,
+    pub(crate) required_comparisons: Option<u64>,
 }
 
 /// The reason why a rule was skipped.
@@ -554,6 +556,15 @@ impl Skipped {
     pub fn reason(&self) -> &SkipReason {
         &self.reason
     }
+
+    /// Returns a minimum for the number of comparisons that the rule requires, or `None` if the
+    /// rule depends on a skipped rule.
+    ///
+    /// The number is greater than the limit. The rule can require more comparisons, for example
+    /// if it has more than two patterns.
+    pub fn required_comparisons(&self) -> Option<u64> {
+        self.required_comparisons
+    }
 }
 
 impl fmt::Display for Skipped {
@@ -561,7 +572,11 @@ impl fmt::Display for Skipped {
         write!(f, "rule `{}` ", self.rule)?;
         match &self.reason {
             SkipReason::MaxComparisons(limit) => {
-                write!(f, "requires more than {limit} comparisons")
+                let required = self.required_comparisons.unwrap_or(*limit);
+                write!(
+                    f,
+                    "requires at least {required} comparisons, but the limit is {limit}"
+                )
             }
             SkipReason::SkippedRules(rules) => {
                 write!(f, "depends on skipped rules: `{}`", rules.join("`, `"))
