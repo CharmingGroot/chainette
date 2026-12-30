@@ -35,6 +35,7 @@ change the public API and the file formats. Each change is listed in the
 - [docs/RULES.md](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md): reference for rule and topology files
 - [docs/CLI.md](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md): reference for the command line and the event files
 - [docs/SERVER.md](https://github.com/CharmingGroot/chainette/blob/main/docs/SERVER.md): reference for the HTTP service, which applications in other languages can use
+- [docs/EVALUATION.md](https://github.com/CharmingGroot/chainette/blob/main/docs/EVALUATION.md): share of correct causes for datasets with known causes
 - [docs/PLAN.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PLAN.md): scope and next steps
 
 ## Library
