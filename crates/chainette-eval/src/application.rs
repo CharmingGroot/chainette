@@ -9,7 +9,8 @@ use chainette::{Event, LinkEnd, Number, Timestamp, Topology};
 use crate::calls::{calls, percentile};
 use crate::case::{Case, Fault, UNUSED};
 
-const METRICS: &str = "simple_metrics.csv";
+/// The names of the file with the metrics. The first existing file is used.
+const METRICS: [&str; 3] = ["simple_metrics.csv", "simple_data.csv", "data.csv"];
 const INJECTION: &str = "inject_time.txt";
 /// The calls between the services. The file is optional.
 const TRACES: &str = "traces.csv";
@@ -30,8 +31,6 @@ const PEER: &str = "peer";
 
 /// Values are averaged over periods of this number of seconds.
 const PERIOD: i64 = 15;
-/// The number of periods at the start of the recording that define the usual values.
-const USUAL_PERIODS: usize = 40;
 /// The smallest number of usual values that is required for a metric.
 const MIN_USUAL_VALUES: usize = 10;
 /// The factor between the 95th percentile of the usual values and the limit.
@@ -53,9 +52,10 @@ struct Metric {
     difference: f64,
 }
 
-const METRICS_USED: [Metric; 7] = [
+const METRICS_USED: [Metric; 8] = [
     metric("latency-50", "slow", 2.0, 0.005),
     metric("latency-90", "slow", 2.0, 0.01),
+    metric("latency", "slow", 2.0, 0.01),
     metric("error", "errors", 2.0, 0.3),
     metric("cpu", "cpu_high", 1.3, 4.0),
     metric("mem", "memory_high", 1.3, 3e7),
@@ -75,8 +75,30 @@ const fn metric(name: &'static str, kind: &'static str, ratio: f64, difference: 
     }
 }
 
+pub struct Options {
+    /// The path of the topology.
+    pub topology: PathBuf,
+    /// The minutes at the start of the recording that define the usual values.
+    pub usual_time: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            topology: PathBuf::new(),
+            usual_time: 10,
+        }
+    }
+}
+
+fn metrics_file(directory: &Path) -> PathBuf {
+    let files = METRICS.map(|name| directory.join(name));
+    let existing = files.iter().find(|path| path.exists());
+    existing.unwrap_or(&files[0]).clone()
+}
+
 pub fn files(directory: &Path) -> Vec<PathBuf> {
-    let mut files = vec![directory.join(METRICS), directory.join(INJECTION)];
+    let mut files = vec![metrics_file(directory), directory.join(INJECTION)];
     let optional = [TRACES, MACHINES].map(|name| directory.join(name));
     files.extend(optional.into_iter().filter(|path| path.exists()));
     files
@@ -90,7 +112,8 @@ pub fn name(directory: &Path) -> String {
     parts[parts.len().saturating_sub(3)..].join("/")
 }
 
-pub fn read(directory: &Path, topology: &Path) -> Result<Case, String> {
+pub fn read(directory: &Path, options: &Options) -> Result<Case, String> {
+    let topology = &options.topology;
     let text = |path: &Path| {
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
@@ -104,12 +127,14 @@ pub fn read(directory: &Path, topology: &Path) -> Result<Case, String> {
     let links = links.map_err(|error| format!("{}: {error}", topology.display()))?;
     let traces = optional(TRACES)?;
     let files = Files {
-        metrics: &text(&directory.join(METRICS))?,
+        metrics: &text(&metrics_file(directory))?,
         traces: traces.as_deref(),
         injection: &text(&directory.join(INJECTION))?,
     };
-    let case =
-        known_fault(directory).and_then(|(service, kind)| case(links, &files, service, kind));
+    let usual_periods = i64::from(options.usual_time) * 60 / PERIOD;
+    let usual_periods = usize::try_from(usual_periods).unwrap_or(usize::MAX);
+    let case = known_fault(directory)
+        .and_then(|(service, kind)| case(links, &files, usual_periods, service, kind));
     case.map_err(|error| format!("{}: {error}", directory.display()))
 }
 
@@ -119,8 +144,16 @@ struct Files<'a> {
     injection: &'a str,
 }
 
-fn case(topology: Topology, files: &Files, service: String, fault: String) -> Result<Case, String> {
+fn case(
+    topology: Topology,
+    files: &Files,
+    usual_periods: usize,
+    service: String,
+    fault: String,
+) -> Result<Case, String> {
     let (start, mut series) = metrics(files.metrics)?;
+    let services: BTreeSet<&str> = topology.entities().collect();
+    series.retain(|series| services.contains(series.entity.as_str()));
     if let Some(traces) = files.traces {
         series.extend(connections(traces, start, &topology)?);
     }
@@ -128,7 +161,7 @@ fn case(topology: Topology, files: &Files, service: String, fault: String) -> Re
     let injected = injected.map_err(|_| format!("`{INJECTION}` does not contain a time"))?;
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    for (index, change) in changes(&series).into_iter().enumerate() {
+    for (index, change) in changes(&series, usual_periods).into_iter().enumerate() {
         let id = format!("e{index:03}");
         let at = start + change.at;
         if at + PERIOD > injected && at <= injected + EFFECTS {
@@ -313,10 +346,10 @@ fn connections(traces: &str, start: i64, topology: &Topology) -> Result<Vec<Seri
 }
 
 /// Returns the changes to high values in the order of their times.
-fn changes(series: &[Series]) -> Vec<Change> {
+fn changes(series: &[Series], usual_periods: usize) -> Vec<Change> {
     let mut found = BTreeMap::new();
     for series in series {
-        for (at, excess) in high_periods(&series.averages, series.metric) {
+        for (at, excess) in high_periods(&series.averages, usual_periods, series.metric) {
             let key = (at, series.metric.kind, &series.entity, &series.peer);
             let largest: &mut f64 = found.entry(key).or_default();
             *largest = largest.max(excess);
@@ -355,8 +388,12 @@ fn averages(values: impl Iterator<Item = (i64, f64)>) -> Vec<Option<f64>> {
 }
 
 /// Returns the seconds at which the metric changes to high values, and the size of the change.
-fn high_periods(averages: &[Option<f64>], metric: &Metric) -> Vec<(i64, f64)> {
-    let (usual, others) = averages.split_at(USUAL_PERIODS.min(averages.len()));
+fn high_periods(
+    averages: &[Option<f64>],
+    usual_periods: usize,
+    metric: &Metric,
+) -> Vec<(i64, f64)> {
+    let (usual, others) = averages.split_at(usual_periods.min(averages.len()));
     let mut usual: Vec<f64> = usual.iter().copied().flatten().collect();
     if usual.len() < MIN_USUAL_VALUES {
         return Vec::new();
@@ -371,7 +408,7 @@ fn high_periods(averages: &[Option<f64>], metric: &Metric) -> Vec<(i64, f64)> {
     let mut found = Vec::new();
     let mut high = 0;
     let mut largest = 0.0_f64;
-    let mut starts = (USUAL_PERIODS as i64..).map(|period| period * PERIOD);
+    let mut starts = (usual_periods as i64..).map(|period| period * PERIOD);
     for average in others {
         let end = starts.next().unwrap_or_default();
         match average.filter(|value| *value > limit) {
@@ -397,15 +434,17 @@ mod tests {
     use crate::score::{Score, first_events, incidents};
 
     const RULES: &str = include_str!("../rules/application.yaml");
-    const TOPOLOGIES: [&str; 2] = [
+    const TOPOLOGIES: [&str; 3] = [
         include_str!("../topologies/online-boutique.yaml"),
         include_str!("../topologies/train-ticket.yaml"),
+        include_str!("../topologies/sock-shop.yaml"),
     ];
     const LINKS: &str = "links: [[web, calls, shop], [web, calls, search], [shop, calls, mail], \
                          [shop, calls, bank], [shop, calls, stock], [search, calls, stock]]";
     const START: i64 = 1_767_600_000;
     const INJECTED: i64 = 720;
     const END: i64 = 1500;
+    const USUAL: usize = 40;
 
     /// Returns metrics with one row for each second. Each column has a usual value and a value
     /// for a period of time.
@@ -424,7 +463,7 @@ mod tests {
     }
 
     fn found(text: &str) -> Vec<(i64, &'static str, String)> {
-        let changes = changes(&super::metrics(text).unwrap().1);
+        let changes = changes(&super::metrics(text).unwrap().1, USUAL);
         let changes = changes.into_iter();
         changes
             .map(|change| (change.at, change.kind, change.entity))
@@ -451,7 +490,7 @@ mod tests {
             traces,
             injection: &(START + INJECTED).to_string(),
         };
-        let case = case(links, &files, service.into(), "delay".into()).unwrap();
+        let case = case(links, &files, USUAL, service.into(), "delay".into()).unwrap();
         let rules = RuleSet::from_yaml(RULES).unwrap();
         let correlator = Correlator::new(rules, case.topology.clone()).unwrap();
         let as_of = Timestamp::from_millis((START + 10 * END) * 1000);
@@ -500,6 +539,19 @@ mod tests {
             text = text.replace(&row, &row.replace("0.02", "0.045"));
         }
         assert_eq!(found(&text), []);
+    }
+
+    #[test]
+    fn the_first_periods_define_the_usual_values() {
+        let text = metrics(&[("shop_latency", 0.02, 0.5, 330..END)]);
+        let series = super::metrics(&text).unwrap().1;
+        let times = |usual| -> Vec<i64> {
+            let changes = changes(&series, usual);
+            changes.iter().map(|change| change.at).collect()
+        };
+        assert_eq!(times(20), [330]);
+        assert!(times(40).is_empty());
+        assert!(times(9).is_empty());
     }
 
     #[test]
@@ -655,7 +707,7 @@ mod tests {
             ("a_cpu", 10.0, 22.0, 750..END),
             ("a_mem", 1e8, 4e8, 750..765),
         ]);
-        let changes = changes(&super::metrics(&text).unwrap().1);
+        let changes = changes(&super::metrics(&text).unwrap().1, USUAL);
         let changes: Vec<_> = changes.iter().map(|c| (c.kind, c.excess)).collect();
         assert_eq!(changes, [("cpu_high", 3.0)]);
     }
@@ -669,6 +721,9 @@ mod tests {
             .zip(times)
             .map(|(name, at)| (name.as_str(), 0.02, 0.5, at..END))
             .collect();
+        let services = times.map(|at| format!("[s{at}, calls, db]"));
+        let topology = format!("links: [{}]", services.join(", "));
+        let topology = Topology::from_yaml(&topology).unwrap();
         let injection = format!("{}\n", START + INJECTED);
         let case = |injection| {
             let files = Files {
@@ -676,12 +731,20 @@ mod tests {
                 traces: None,
                 injection,
             };
-            case(links(), &files, "shop".into(), "cpu".into())
+            case(topology.clone(), &files, USUAL, "shop".into(), "cpu".into())
         };
         let known = case(&injection).unwrap();
         assert_eq!(known.events.len(), 5);
         assert_eq!(known.faults[0].events, ["e002", "e003"]);
         assert!(case("soon").is_err());
+        let other = Topology::from_yaml("links: [[s720, calls, db]]").unwrap();
+        let files = Files {
+            metrics: &metrics(&columns),
+            traces: None,
+            injection: &injection,
+        };
+        let other = super::case(other, &files, USUAL, "shop".into(), "cpu".into());
+        assert_eq!(other.unwrap().events.len(), 1);
     }
 
     #[test]

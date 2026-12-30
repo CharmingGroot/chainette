@@ -36,10 +36,13 @@ Options:
   --unknown-cables <percent>  Percentage of the cables that the topology does not contain
   --single-path               Use a topology with only one path to each device
   --topology <file>           Topology of the application, required for `application`
+  --usual-time <minutes>      Time at the start of a recording that defines the usual values,
+                              at least 3. The default is 10
   --max-comparisons <number>  Largest number of comparisons for each rule. The default is the
                               limit of the library
 
-The options `--interval`, `--unknown-cables` and `--single-path` apply only to `network`.
+The options `--interval`, `--unknown-cables` and `--single-path` apply only to `network`, and
+`--topology` and `--usual-time` apply only to `application`.
 ";
 
 /// The time without an event after which the baseline `time` starts a new group.
@@ -50,8 +53,7 @@ const AFTER_LAST_EVENT: i64 = 24 * 3_600_000;
 enum Format {
     Network(network::Options),
     Cluster,
-    /// The path of the topology.
-    Application(PathBuf),
+    Application(application::Options),
 }
 
 impl Format {
@@ -72,7 +74,7 @@ impl Format {
         match self {
             Self::Network(options) => network::read(directory, options),
             Self::Cluster => cluster::read(directory),
-            Self::Application(topology) => application::read(directory, topology),
+            Self::Application(options) => application::read(directory, options),
         }
     }
 
@@ -113,7 +115,7 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
     let mut format = match texts.next().as_deref() {
         Some("network") => Format::Network(network::Options::default()),
         Some("cluster") => Format::Cluster,
-        Some("application") => Format::Application(PathBuf::new()),
+        Some("application") => Format::Application(application::Options::default()),
         _ => return Err("the first argument must be the name of a format".to_owned()),
     };
     let mut rules = None;
@@ -140,7 +142,13 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
                 options.unknown_cables = number(value()?)?.min(100) as usize;
             }
             ("--single-path", Format::Network(options)) => options.single_path = true,
-            ("--topology", Format::Application(topology)) => *topology = value()?.into(),
+            ("--topology", Format::Application(options)) => options.topology = value()?.into(),
+            ("--usual-time", Format::Application(options)) => {
+                options.usual_time = number(value()?)?;
+                if options.usual_time < 3 {
+                    return Err("`--usual-time` must be at least 3".to_owned());
+                }
+            }
             _ if text.starts_with('-') => return Err(format!("unknown option `{text}`")),
             _ => datasets.push(text.into()),
         }
@@ -148,7 +156,7 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
     if datasets.is_empty() {
         return Err("a dataset is missing".to_owned());
     }
-    if matches!(&format, Format::Application(topology) if topology.as_os_str().is_empty()) {
+    if matches!(&format, Format::Application(options) if options.topology.as_os_str().is_empty()) {
         return Err("`--topology` is missing".to_owned());
     }
     Ok(Arguments {
@@ -163,11 +171,11 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
     let path = arguments.rules.display();
     let text = fs::read_to_string(&arguments.rules).map_err(|error| format!("{path}: {error}"))?;
     let mut lines = format!("rules {}\n", hash([text.as_bytes()]));
-    if let Format::Application(topology) = &arguments.format {
+    if let Format::Application(options) = &arguments.format {
         let _ = writeln!(
             lines,
             "topology {}",
-            hash_of_files(std::slice::from_ref(topology))?
+            hash_of_files(std::slice::from_ref(&options.topology))?
         );
     }
     let has_known_events = arguments.format.has_known_events();
