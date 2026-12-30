@@ -1,0 +1,54 @@
+meta:
+  name: Kubernetes cluster
+  description: Causes of alerts in the recorded clusters of the evaluation
+
+rules:
+  - id: change-affects-itself
+    events:
+      - { as: cause, kinds: [changed, injected] }
+      - { as: effect, kinds: [failed, errors, slow, no_requests, symptom], count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -30s, max: 30m }]
+    cause: cause
+
+  - id: change-affects-others
+    events:
+      - { as: cause, kinds: [changed, injected] }
+      - { as: effect, kinds: [failed, errors, slow, no_requests, symptom], count: { gte: 1 } }
+    relate: [{ linked: affects, from: cause, to: effect, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -30s, max: 30m }]
+    cause: cause
+
+  - id: failure-affects-itself
+    events:
+      - { as: cause, kind: failed }
+      - { as: effect, kinds: [errors, slow, no_requests], count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -3m, max: 30m }]
+    cause: cause
+
+  - id: failure-affects-others
+    events:
+      - { as: cause, kind: failed }
+      - { as: effect, kinds: [errors, slow], count: { gte: 1 } }
+    relate: [{ linked: affects, from: cause, to: effect, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -3m, max: 30m }]
+    cause: cause
+
+  # Requests fail as soon as a service that they use fails, so that the errors occur together.
+  - id: errors-spread-to-callers
+    events:
+      - { as: cause, kinds: [errors, slow] }
+      - { as: effect, kinds: [errors, slow], count: { gte: 1 } }
+    relate: [{ linked: affects, from: cause, to: effect, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -3m, max: 3m }]
+    cause: cause
+
+  # A service that fails or receives no requests sends no requests to the services that it uses.
+  - id: requests-end
+    events:
+      - { as: cause, kinds: [failed, errors, no_requests] }
+      - { as: effect, kind: no_requests, count: { gte: 1 } }
+    relate: [{ linked: calls, from: cause, to: effect, hops: 2 }]
+    time: [{ from: cause, to: effect, min: -3m, max: 30m }]
+    cause: cause

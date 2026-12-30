@@ -2,16 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chainette::{Event, Timestamp, Topology};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::case::{Case, Fault};
+use crate::case::{Case, Fault, UNUSED};
 
-pub const FILES: [&str; 4] = [
+const FILES: [&str; 4] = [
     "nodes.jsonl",
     "edges.jsonl",
     "ground_truth.jsonl",
@@ -20,7 +20,6 @@ pub const FILES: [&str; 4] = [
 
 /// The management system, which is connected to the core devices of the main site.
 const ORIGIN: &str = "management";
-const UNUSED: [&str; 2] = ["unused/a", "unused/b"];
 /// The kinds of links that the rules can use.
 const LINK_KINDS: [&str; 11] = [
     "path",
@@ -38,6 +37,7 @@ const LINK_KINDS: [&str; 11] = [
 const HOUR: i64 = 3_600_000;
 const MINUTE: i64 = 60_000;
 
+#[derive(Default)]
 pub struct Options {
     /// The time between the starts of two faults, or `None` for the time in the dataset.
     pub interval: Option<i64>,
@@ -100,10 +100,14 @@ struct Config {
     slot_hours: i64,
 }
 
+/// Returns the files of a dataset.
+pub fn files(directory: &Path) -> Vec<PathBuf> {
+    FILES.map(|name| directory.join(name)).to_vec()
+}
+
 pub fn read(directory: &Path, options: &Options) -> Result<Case, String> {
     let mut texts = Vec::new();
-    for name in FILES {
-        let path = directory.join(name);
+    for path in files(directory) {
         let text = fs::read_to_string(&path);
         texts.push(text.map_err(|error| format!("{}: {error}", path.display()))?);
     }
@@ -383,8 +387,6 @@ impl<'a> Network<'a> {
                 }
             }
         }
-        // A rule with a kind of link that the topology does not contain is an error. The two
-        // entities of these links are not connected to the network.
         links.extend(LINK_KINDS.map(|kind| (UNUSED[0], kind, UNUSED[1])));
         let mut topology = Topology::builder().undirected("path");
         for (from, kind, to) in links {

@@ -77,6 +77,7 @@ version = "0.6.0"
 dependencies = [
  "chainette",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
 ]
