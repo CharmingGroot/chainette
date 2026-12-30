@@ -64,7 +64,7 @@ previous report. The application stores it and sends it with the next request.
 
 | Header | Description |
 |---|---|
-| `chainette-rules-digest` | SHA-256 of the contents of the rule files in the order of their paths, followed by the topology file and the settings file |
+| `chainette-rules-digest` | SHA-256 of the contents of the rule files in the order of their paths, followed by the topology files and the settings file |
 | `chainette-skipped-rules` | number of [skipped rules](RULES.md#skipped-rules). The result is incomplete if the number is not 0 |
 | `chainette-excluded-lines` | number of lines that `skip_invalid` excluded |
 
@@ -117,7 +117,7 @@ The service does not start if a rule set is invalid.
 | Option | Default | Description |
 |---|---|---|
 | `--rules <name>=<path>` | | rule file, or directory with rule files. The option can be repeated with other names |
-| `--topology <name>=<file>` | | topology file for the rules with this name |
+| `--topology <name>=<path>` | | topology file, or directory with topology files, for the rules with this name |
 | `--settings <name>=<file>` | | file with values that replace the default values of the [settings](RULES.md#settings) in the rules with this name |
 | `--reload <seconds>` | | interval at which the files are read again |
 | `--listen <address>` | `127.0.0.1:8096` | address and port |

@@ -1005,6 +1005,43 @@ fn errors_in_a_directory_contain_the_path_of_the_file() {
     assert!(error.starts_with(expected), "{error}");
 }
 
+#[test]
+fn the_topology_can_be_a_directory() {
+    let root = directory("topologies");
+    let path = root.to_str().unwrap();
+    let rules = file("topologies.yaml", RULE);
+    let check = || {
+        let (code, _, error) = result(&run(&["check", "--rules", &rules, "--topology", path]));
+        (code, error.replace(path, "ROOT").replace('\\', "/"))
+    };
+    let empty = "ROOT: the directory contains no YAML file\n";
+    assert_eq!(check(), (1, empty.to_owned()));
+    fs::create_dir_all(root.join("north")).unwrap();
+    fs::write(root.join("groups.yml"), "groups: { site: { a: [web] } }").unwrap();
+    assert_eq!(check().0, 1);
+    fs::write(root.join("north/links.yaml"), "links: [[web, uses, db]]").unwrap();
+    assert_eq!(check(), (0, String::new()));
+
+    let html = root.join("report.html");
+    let events = file("topologies.jsonl", "");
+    let html = html.to_str().unwrap();
+    let options = ["--topology", path, "--html", html, &events];
+    let mut arguments = vec!["run", "--rules", &rules];
+    arguments.extend(options);
+    let (code, _, error) = result(&run(&arguments));
+    assert!(
+        code == 1 && error.contains("is inside the directory"),
+        "{error}"
+    );
+
+    fs::write(root.join("rules.yaml"), RULE).unwrap();
+    let (code, error) = check();
+    assert!(
+        code == 1 && error.starts_with("ROOT/rules.yaml:"),
+        "{error}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn links_in_a_rule_directory_are_followed_without_a_loop() {

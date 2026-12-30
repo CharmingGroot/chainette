@@ -11,10 +11,10 @@ use std::mem::discriminant;
 use serde::Deserialize;
 
 use crate::{
-    Errors, Exception, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, Setting, Topology,
-    TopologyError,
+    Errors, Exception, Field, Functions, LinkEnd, Rule, RuleError, RuleProblem, RuleSet, Setting,
+    Topology, TopologyError,
 };
-use format::{Applied, GroupType, RuleItem, RulesFile, TopologyFile};
+use format::{Applied, GroupType, RuleItem, RulesFile, TopologyFile, TopologyPositions};
 
 impl RuleSet {
     /// Reads and validates rules in YAML format. The [reference] describes the
@@ -261,18 +261,7 @@ fn read_rules(
     functions: Functions,
     settings: &Settings,
 ) -> Result<(RuleSet, Vec<RuleFile>), Errors<FileError>> {
-    let mut read_files: Vec<RulesFile> = Vec::new();
-    let mut invalid = Vec::new();
-    for &(path, text) in texts {
-        match read(text) {
-            Ok(file) => read_files.push(file),
-            Err(errors) => invalid.extend(errors.into_iter().map(|error| FileError {
-                path: path.map(str::to_owned),
-                ..error
-            })),
-        }
-    }
-    Errors::check(invalid)?;
+    let read_files: Vec<RulesFile> = read_all(texts)?;
 
     let mut found = Found {
         texts,
@@ -530,28 +519,157 @@ impl Topology {
     ///
     /// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md
     pub fn from_yaml(text: &str) -> Result<Self, Errors<FileError>> {
-        let file: TopologyFile = read(text)?;
-        file.builder().build().map_err(|found| {
-            found.map(|error| FileError {
-                path: None,
-                line: file.line_of(&error),
-                problem: FileProblem::Topology(error),
-            })
-        })
+        read_topology(&[(None, text)])
+    }
+
+    /// Reads and validates a topology from several texts in YAML format, such as the files of
+    /// a directory. Each text has a path, which is used in errors.
+    ///
+    /// The topology contains the links, the groups and the other entries of all texts. The
+    /// order of the texts has no effect.
+    ///
+    /// ```
+    /// use chainette::Topology;
+    ///
+    /// let services = "links: [[web, uses, db]]";
+    /// let sites = "groups: { site: { north: [web, db] } }";
+    /// let topology = Topology::from_yaml_files([("services.yaml", services), ("sites.yaml", sites)])?;
+    /// assert_eq!(topology.linked("web", "uses", 1), ["db"]);
+    /// assert!(topology.groups_of("db", "site").eq(["north"]));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_yaml_files<P: AsRef<str>, T: AsRef<str>>(
+        texts: impl IntoIterator<Item = (P, T)>,
+    ) -> Result<Self, Errors<FileError>> {
+        let texts: Vec<(P, T)> = texts.into_iter().collect();
+        let texts: Vec<(Option<&str>, &str)> = texts
+            .iter()
+            .map(|(path, text)| (Some(path.as_ref()), text.as_ref()))
+            .collect();
+        read_topology(&texts)
     }
 }
 
+/// Reads one topology from texts with their paths.
+fn read_topology(texts: &[(Option<&str>, &str)]) -> Result<Topology, Errors<FileError>> {
+    let files: Vec<TopologyFile> = read_all(texts)?;
+    let path = |file: usize| texts[file].0.map(str::to_owned);
+    let mut conflicts = Vec::new();
+    let mut dependent: BTreeMap<&str, (LinkEnd, Position)> = BTreeMap::new();
+    let mut topology = Topology::builder();
+    for (file, content) in files.iter().enumerate() {
+        for (kind, end, line) in content.dependent() {
+            let &mut (first, at) = dependent
+                .entry(kind)
+                .or_insert((end, Position { file, line }));
+            if first != end {
+                conflicts.push(FileError {
+                    path: path(file),
+                    line: Some(line),
+                    problem: FileProblem::ConflictingDependent {
+                        kind: kind.to_owned(),
+                        path: path(at.file).unwrap_or_default(),
+                        line: at.line,
+                    },
+                });
+            }
+        }
+        topology = content.add_to(topology);
+    }
+    Errors::check(conflicts)?;
+    topology.build().map_err(|errors| {
+        let positions = TopologyPositions::new(&files);
+        errors.map(|error| {
+            let (file, line) = positions.of(&error);
+            FileError {
+                path: file.and_then(path),
+                line,
+                problem: FileProblem::Topology(error),
+            }
+        })
+    })
+}
+
+/// Reads each text. The errors of all texts are returned together.
+fn read_all<'de, T: Deserialize<'de>>(
+    texts: &[(Option<&str>, &'de str)],
+) -> Result<Vec<T>, Errors<FileError>> {
+    let mut files = Vec::new();
+    let mut invalid = Vec::new();
+    for &(path, text) in texts {
+        match read(text) {
+            Ok(file) => files.push(file),
+            Err(errors) => invalid.extend(errors.into_iter().map(|error| FileError {
+                path: path.map(str::to_owned),
+                ..error
+            })),
+        }
+    }
+    Errors::check(invalid)?;
+    Ok(files)
+}
+
+/// The limits for the size of one text.
+#[derive(Clone, Copy)]
+struct SizeLimit {
+    /// The largest number of keys, values, lists and mappings.
+    values: usize,
+    /// The largest size of all keys and values.
+    mebibytes: usize,
+}
+
+const SIZE_LIMIT: SizeLimit = SizeLimit {
+    values: 2_000_000,
+    mebibytes: 64,
+};
+
 fn read<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Errors<FileError>> {
-    serde_saphyr::from_str(text).map_err(|error| {
+    read_up_to(SIZE_LIMIT, text)
+}
+
+fn read_up_to<'de, T: Deserialize<'de>>(
+    limit: SizeLimit,
+    text: &'de str,
+) -> Result<T, Errors<FileError>> {
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! {
+            max_nodes: limit.values,
+            max_events: limit.values.saturating_mul(3).saturating_add(10),
+            max_total_scalar_bytes: limit.mebibytes << 20,
+        },
+    };
+    serde_saphyr::from_str_with_options(text, options).map_err(|error| {
         let error = error.without_snippet();
         let location = error.location();
         let scalar = location.map(|at| scalar_at(text, at.line(), at.column()));
+        let message =
+            too_large(error, limit).unwrap_or_else(|| message(error, scalar.unwrap_or_default()));
         Errors::one(FileError {
             path: None,
             line: location.map(|at| at.line()),
-            problem: FileProblem::Yaml(message(error, scalar.unwrap_or_default())),
+            problem: FileProblem::Yaml(message),
         })
     })
+}
+
+/// Returns the description of the error if the text exceeds the limit.
+fn too_large(error: &serde_saphyr::Error, limit: SizeLimit) -> Option<String> {
+    use serde_saphyr::{Error, budget::BudgetBreach};
+
+    let Error::Budget { breach, .. } = error else {
+        return None;
+    };
+    let content = match breach {
+        BudgetBreach::Nodes { .. } | BudgetBreach::Events { .. } => {
+            format!("{} keys and values", limit.values)
+        }
+        BudgetBreach::ScalarBytes { .. } => format!("{} MiB of text", limit.mebibytes),
+        _ => return None,
+    };
+    Some(format!(
+        "the file is too large, because it contains more than {content}. The content can be \
+         divided into several files"
+    ))
 }
 
 /// Returns the description of a YAML error. `scalar` is the text at its position.
@@ -746,6 +864,15 @@ pub enum FileProblem {
     Cycle(Vec<(String, String)>),
     /// A rule is invalid.
     Rule(RuleError),
+    /// Another file defines a different dependent entity for the link kind.
+    ConflictingDependent {
+        /// The kind of the links.
+        kind: String,
+        /// The path of the other file.
+        path: String,
+        /// The line of the link kind in the other file.
+        line: u64,
+    },
     /// The topology is invalid.
     Topology(TopologyError),
 }
@@ -847,6 +974,10 @@ impl fmt::Display for FileProblem {
                 }
             }
             Self::Rule(error) => write!(f, "{error}"),
+            Self::ConflictingDependent { kind, path, line } => write!(
+                f,
+                "the kind `{kind}` has a different dependent entity at {path}:{line}"
+            ),
             Self::Topology(error) => write!(f, "{error}"),
         }
     }
@@ -854,4 +985,33 @@ impl fmt::Display for FileProblem {
 
 fn write_rule(f: &mut fmt::Formatter<'_>, rule: Option<&str>) -> fmt::Result {
     rule.map_or(Ok(()), |rule| write!(f, "rule `{rule}`: "))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::de::IgnoredAny;
+
+    use super::*;
+
+    #[test]
+    fn the_size_of_a_file_is_limited() {
+        let limit = SizeLimit {
+            values: 1000,
+            mebibytes: 1,
+        };
+        let read = |text: String| read_up_to::<Vec<IgnoredAny>>(limit, &text).map(|_| ());
+        let list = |values: usize| "- a\n".repeat(values);
+        assert_eq!(read(list(999)), Ok(()));
+        let expected = "line 1000: the file is too large, because it contains more than 1000 keys \
+                        and values. The content can be divided into several files";
+        assert_eq!(read(list(1000)).unwrap_err().to_string(), expected);
+        let empty = "- []\n".repeat(999);
+        assert_eq!(read(empty), Ok(()));
+
+        let text = |bytes: usize| format!("- a\n- {}\n", "b".repeat(bytes - 1));
+        assert_eq!(read(text(1 << 20)), Ok(()));
+        let expected = "line 2: the file is too large, because it contains more than 1 MiB of \
+                        text. The content can be divided into several files";
+        assert_eq!(read(text((1 << 20) + 1)).unwrap_err().to_string(), expected);
+    }
 }

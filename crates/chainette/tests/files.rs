@@ -466,6 +466,102 @@ fn messages_use_the_keys_of_the_file() {
 }
 
 #[test]
+fn several_texts_form_one_topology() {
+    let services = "undirected: [wire]
+dependent: { uses: from }
+links: [[web, uses, db], [db, wire, switch]]
+groups: { site: { north: [web] } }
+";
+    let network = "dependent: { uses: from }
+origins: [core]
+links: [[switch, wire, core], [web, uses, db]]
+groups: { site: { north: [db], south: [core] }, line: { a: [db] } }
+";
+    let one = "undirected: [wire]
+dependent: { uses: from }
+origins: [core]
+links: [[web, uses, db], [db, wire, switch], [switch, wire, core]]
+groups: { site: { north: [web, db], south: [core] }, line: { a: [db] } }
+";
+    let one = format!("{:?}", Topology::from_yaml(one).unwrap());
+    let texts = [("services", services), ("network", network)];
+    assert_eq!(
+        format!("{:?}", Topology::from_yaml_files(texts).unwrap()),
+        one
+    );
+    let reversed = Topology::from_yaml_files(texts.into_iter().rev()).unwrap();
+    assert_eq!(format!("{reversed:?}"), one);
+}
+
+#[test]
+fn errors_in_several_topology_texts_contain_the_path() {
+    let error = |texts: [&str; 2]| {
+        let [a, b] = texts;
+        let read = Topology::from_yaml_files([("a", a), ("b", b)]);
+        read.unwrap_err().to_string()
+    };
+    let links = "links:\n  - [web, uses, db]\n";
+    for (second, expected) in [
+        (
+            "links:\n  - [a, uses, b]\n  - [a, uses, a]\n",
+            "b:3: `a` has a `uses` link to itself",
+        ),
+        (
+            "links:\n  - [a, uses, \"\"]\n",
+            "b:2: a name in the link from `a` to `` of kind `uses` is empty",
+        ),
+        (
+            "groups:\n  site: { north: [\"\"] }\n",
+            "b: a name in the group `north` of kind `site` with the entity `` is empty",
+        ),
+        (
+            "undirected: [use]\n",
+            "b:1: the kind `use` is not used by any link",
+        ),
+        (
+            "\ndependent: { use: to }\n",
+            "b:2: the kind `use` is not used by any link",
+        ),
+        ("\n\norigins: [app]\n", "b:3: the origin `app` has no link"),
+        ("links: [[web, uses, db]\n", "b:"),
+    ] {
+        let found = error([links, second]);
+        let is_expected = match expected {
+            "b:" => found.starts_with(expected),
+            _ => found == expected,
+        };
+        assert!(is_expected, "{found}");
+    }
+
+    let from = format!("{links}dependent: {{ uses: from }}\n");
+    assert_eq!(
+        error([&from, "\ndependent:\n  uses: to\n"]),
+        "b:3: the kind `uses` has a different dependent entity at a:3"
+    );
+    assert_eq!(
+        error([&from, "undirected: [uses]\n"]),
+        "a:3: the kind `uses` is both undirected and dependent"
+    );
+    assert_eq!(
+        error(["link: []\n", "origin: []\n"])
+            .lines()
+            .map(|line| &line[..4])
+            .collect::<Vec<_>>(),
+        ["a:1:", "b:1:"]
+    );
+}
+
+#[test]
+fn a_topology_with_100000_links_is_accepted() {
+    let links: Vec<String> = (0..100_000)
+        .map(|i| format!("  - [n{i}, uses, n{}]\n", i + 1))
+        .collect();
+    let topology = Topology::from_yaml(&format!("links:\n{}", links.concat())).unwrap();
+    assert_eq!(topology.links().count(), 100_000);
+    assert_eq!(topology.linked("n99998", "uses", 5), ["n100000", "n99999"]);
+}
+
+#[test]
 fn the_dependent_entity_is_one_end_of_a_link() {
     let topology = Topology::from_yaml(
         "links: [[web, uses, db], [pump, supplies, press]]

@@ -9,11 +9,10 @@ use serde::de::{
 };
 use serde_saphyr::Spanned;
 
-use super::FileProblem;
+use super::{FileProblem, Position};
 use crate::{
     Count, Exception, Field, Limit, LinkEnd, Number, Outcome, Pattern, Peers, Relation, Rule,
-    RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, Topology, TopologyBuilder,
-    TopologyError, Value,
+    RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, TopologyBuilder, TopologyError, Value,
 };
 
 #[derive(Deserialize)]
@@ -1134,9 +1133,17 @@ enum LinkEndEntry {
     To,
 }
 
+impl From<LinkEndEntry> for LinkEnd {
+    fn from(end: LinkEndEntry) -> Self {
+        match end {
+            LinkEndEntry::From => Self::From,
+            LinkEndEntry::To => Self::To,
+        }
+    }
+}
+
 impl TopologyFile {
-    pub(super) fn builder(&self) -> TopologyBuilder {
-        let mut topology = Topology::builder();
+    pub(super) fn add_to(&self, mut topology: TopologyBuilder) -> TopologyBuilder {
         for link in &self.links {
             let Link(from, kind, to) = &link.value;
             topology = topology.link(from, kind, to);
@@ -1145,11 +1152,7 @@ impl TopologyFile {
             topology = topology.undirected(&kind.value);
         }
         for (kind, end) in &self.dependent {
-            let end = match end.value {
-                LinkEndEntry::From => LinkEnd::From,
-                LinkEndEntry::To => LinkEnd::To,
-            };
-            topology = topology.dependent(kind, end);
+            topology = topology.dependent(kind, end.value.into());
         }
         for origin in &self.origins {
             topology = topology.origin(&origin.value);
@@ -1164,35 +1167,83 @@ impl TopologyFile {
         topology
     }
 
-    pub(super) fn line_of(&self, error: &TopologyError) -> Option<u64> {
-        let named = |entries: &[Spanned<String>], name: &str| {
-            entries
-                .iter()
-                .find(|entry| entry.value == name)
-                .map(|entry| entry.referenced.line())
-        };
-        let dependent = |kind: &str| {
-            let end = self.dependent.get(kind);
-            end.map(|end| end.referenced.line())
-        };
-        let link = |from: &str, kind: &str, to: &str| {
-            let mut links = self.links.iter();
-            let link = links.find(|link| {
-                let Link(of_from, of_kind, of_to) = &link.value;
-                (of_from.as_str(), of_kind.as_str(), of_to.as_str()) == (from, kind, to)
-            });
-            link.map(|link| link.referenced.line())
-        };
-        match error {
-            TopologyError::EmptyNameInLink { from, kind, to } => link(from, kind, to),
-            TopologyError::EmptyNameInGroup { .. } => None,
-            TopologyError::SelfLink { entity, kind } => link(entity, kind, entity),
-            TopologyError::UnknownLinkKind(kind) => {
-                named(&self.undirected, kind).or_else(|| dependent(kind))
+    /// Returns the dependent end of each link kind with its line.
+    pub(super) fn dependent(&self) -> impl Iterator<Item = (&str, LinkEnd, u64)> {
+        let ends = self.dependent.iter();
+        ends.map(|(kind, end)| (kind.as_str(), end.value.into(), end.referenced.line()))
+    }
+}
+
+/// The positions of the entries of topology files. An entry with several positions has the
+/// first one.
+#[derive(Default)]
+pub(super) struct TopologyPositions<'a> {
+    links: BTreeMap<[&'a str; 3], Position>,
+    undirected: BTreeMap<&'a str, Position>,
+    dependent: BTreeMap<&'a str, Position>,
+    origins: BTreeMap<&'a str, Position>,
+    members: BTreeMap<[&'a str; 3], usize>,
+}
+
+impl<'a> TopologyPositions<'a> {
+    pub(super) fn new(files: &'a [TopologyFile]) -> Self {
+        let mut positions = Self::default();
+        for (file, content) in files.iter().enumerate() {
+            let at = |line| Position { file, line };
+            for link in &content.links {
+                let Link(from, kind, to) = &link.value;
+                let of_link = positions.links.entry([from, kind, to]);
+                of_link.or_insert(at(link.referenced.line()));
             }
-            TopologyError::UndirectedDependence(kind) => dependent(kind),
-            TopologyError::UnlinkedOrigin(origin) => named(&self.origins, origin),
+            for kind in &content.undirected {
+                let of_kind = positions.undirected.entry(&kind.value);
+                of_kind.or_insert(at(kind.referenced.line()));
+            }
+            for (kind, end) in &content.dependent {
+                let of_kind = positions.dependent.entry(kind);
+                of_kind.or_insert(at(end.referenced.line()));
+            }
+            for origin in &content.origins {
+                let of_origin = positions.origins.entry(&origin.value);
+                of_origin.or_insert(at(origin.referenced.line()));
+            }
+            for (kind, groups) in &content.groups {
+                for (group, entities) in groups {
+                    for entity in entities {
+                        let of_member = positions.members.entry([kind, group, entity]);
+                        of_member.or_insert(file);
+                    }
+                }
+            }
         }
+        positions
+    }
+
+    /// Returns the index of the file and the line of the entry with the error.
+    pub(super) fn of(&self, error: &TopologyError) -> (Option<usize>, Option<u64>) {
+        let at = match error {
+            TopologyError::EmptyNameInLink { from, kind, to } => {
+                self.links.get(&[from.as_str(), kind, to])
+            }
+            TopologyError::EmptyNameInGroup {
+                kind,
+                group,
+                entity,
+            } => {
+                let member = [kind.as_str(), group, entity];
+                return (self.members.get(&member).copied(), None);
+            }
+            TopologyError::SelfLink { entity, kind } => {
+                self.links.get(&[entity.as_str(), kind, entity])
+            }
+            TopologyError::UnknownLinkKind(kind) => {
+                let undirected = self.undirected.get(kind.as_str());
+                undirected.or_else(|| self.dependent.get(kind.as_str()))
+            }
+            TopologyError::UndirectedDependence(kind) => self.dependent.get(kind.as_str()),
+            TopologyError::UnlinkedOrigin(origin) => self.origins.get(origin.as_str()),
+        };
+        at.map(|at| (at.file, at.line)).unzip()
     }
 }
 

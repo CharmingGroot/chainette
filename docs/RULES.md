@@ -56,6 +56,8 @@ a separate link kind.
 Entities do not have to be defined in the topology. An entity without links or
 groups does not match `linked`, `cut_off` or a group relation.
 
+The topology can also be [divided into several files](#several-files).
+
 ## Rules
 
 ```yaml
@@ -1019,8 +1021,23 @@ names and the order of the files have no effect.
 - Every YAML file in the directory must be a rule file. The topology, the events, the expected
   result and the file with the values of the settings are stored outside the directory.
 
+The topology can be divided into several files of another directory:
+
+- The topology contains the links, the groups and the other entries of all files. A group can
+  have members in several files.
+- An entry can refer to a link kind or an entity of another file.
+- The same entry can be in several files. If `dependent` contains different values for the same
+  link kind, the files are invalid.
+
 [CLI.md](CLI.md#rule-files) describes which files are read. In the library,
-`RuleSet::from_yaml_files` reads several texts.
+`RuleSet::from_yaml_files` and `Topology::from_yaml_files` read several texts.
+
+## Size of a file
+
+A rule file or a topology file can contain up to 2,000,000 keys, values, lists and mappings, and
+up to 64 MiB of keys and values. A link has four of them, so that a topology file can contain
+approximately 500,000 links. The limit applies to each file. Larger rule sets and topologies can
+be [divided into several files](#several-files).
 
 ## Result
 
