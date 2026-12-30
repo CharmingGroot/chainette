@@ -33,15 +33,16 @@ Abilene is a network of the [Internet Topology Zoo](https://github.com/sk2/topol
    is not included here.
 2. The rules were merged before the evaluation (commit `b0bac2a`, hash of the rules
    `b0a641ee6fbb76b4`). The thresholds below were also defined before the evaluation.
-3. The first run stopped without a result. In the dataset Synth24 with seed 12, the rule `site-degrades-service` exceeded
-   the default limit of 1,000,000 comparisons, and the tool stops if a rule is skipped. The
+3. The first run stopped without a result. In the dataset Synth24 with seed 12, the rule
+   `site-degrades-service` exceeded the default limit of 1,000,000 comparisons, and the tool
+   stops if a rule is skipped. The
    option `--max-comparisons` was added to the tool, and the second run used a limit of
    100,000,000 for all datasets. The rules, the conversion and the metrics were not changed. The
    limit does not change the result of a rule that is not skipped.
 
 ### Result
 
-An incident is assigned to a fault if it contains most of the events of the fault. A cause is
+Each fault is compared with the incident that contains the largest number of its events. A cause is
 correct if it is the device or the site that failed. A fault without an incident is counted as
 incorrect.
 
