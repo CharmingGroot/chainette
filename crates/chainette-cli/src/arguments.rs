@@ -1,9 +1,10 @@
 use std::ffi::OsString;
 
 use chainette::Timestamp;
+use chainette_cli::files::Paths;
 
 pub const USAGE: &str = "\
-Usage: chainette check --rules <path> [--topology <file>]
+Usage: chainette check --rules <path> [--topology <file>] [--settings <file>]
        chainette run --rules <path> [options] [events]
        chainette test --rules <path> [options] <events> <expected>
        chainette explain --rules <path> [options] <events> [id]...
@@ -11,7 +12,7 @@ Usage: chainette check --rules <path> [--topology <file>]
        chainette diff [--json] <previous> <current>
 
 Commands:
-  check    Validate the rules and the topology
+  check    Validate the rules, the topology and the settings
   run      Apply the rules to the events and print the result
   test     Compare the result with an expected result
   explain  Print the conditions of the rules for the events with the given ids,
@@ -29,6 +30,8 @@ Files:
 Options:
   --rules <path>      Rule file, or directory with rule files in YAML
   --topology <file>   Topology file with links and groups
+  --settings <file>   File with values that replace the default values of the
+                      settings in the rule files
   --as-of <time>      Time up to which the events are complete, such as
                       2026-01-05T10:00:00Z. The default is `as_of` of the
                       expected result, or the time of the latest event
@@ -67,8 +70,7 @@ pub enum Command {
 #[derive(Debug)]
 pub struct Arguments {
     pub command: Command,
-    pub rules: String,
-    pub topology: Option<String>,
+    pub paths: Paths,
     pub as_of: Option<Timestamp>,
     pub max_comparisons: Option<u64>,
     pub skip_invalid: bool,
@@ -89,8 +91,7 @@ impl Arguments {
         }
         let mut read = Self {
             command: Command::Help,
-            rules: String::new(),
-            topology: None,
+            paths: Paths::default(),
             as_of: None,
             max_comparisons: None,
             skip_invalid: false,
@@ -152,7 +153,8 @@ impl Arguments {
             let value = value.ok_or_else(|| format!("`{name}` requires a value"))?;
             let is_repeated = match name {
                 "--rules" => rules.replace(value).is_some(),
-                "--topology" => read.topology.replace(value).is_some(),
+                "--topology" => read.paths.topology.replace(value).is_some(),
+                "--settings" => read.paths.settings.replace(value).is_some(),
                 "--html" => read.html.replace(value).is_some(),
                 "--rule" => read.rule.replace(value).is_some(),
                 "--silent" => read.silent.replace(value).is_some(),
@@ -174,7 +176,7 @@ impl Arguments {
             }
         }
         if read.command != Command::Diff {
-            read.rules = rules.ok_or("`--rules` is missing")?;
+            read.paths.rules = rules.ok_or("`--rules` is missing")?;
         }
         read.check_files(&first)?;
         read.check_result()?;
@@ -192,7 +194,12 @@ impl Arguments {
         if !(least..=most).contains(&self.files.len()) {
             return Err(format!("`{command}` accepts {files}"));
         }
-        let named = [Some(&self.rules), self.topology.as_ref()];
+        let Paths {
+            rules,
+            topology,
+            settings,
+        } = &self.paths;
+        let named = [Some(rules), topology.as_ref(), settings.as_ref()];
         let events = self.files.iter().take(2);
         let events = events.filter(|_| self.command != Command::Explain);
         let first = self
@@ -227,7 +234,7 @@ impl Arguments {
 impl Command {
     fn accepts(self, option: &str) -> bool {
         match option {
-            "--rules" | "--topology" => self != Self::Diff,
+            "--rules" | "--topology" | "--settings" => self != Self::Diff,
             "--as-of" | "--max-comparisons" => !matches!(self, Self::Check | Self::Diff),
             "--html" => self == Self::Run,
             "--json" => matches!(self, Self::Run | Self::Explain | Self::Diff),

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::{Event, EventError, Field, Impact, Timestamp, Topology, Value};
+use crate::{Event, EventError, Field, Impact, Setting, Timestamp, Topology, Value};
 
 /// The result of a run.
 ///
@@ -12,6 +12,7 @@ use crate::{Event, EventError, Field, Impact, Timestamp, Topology, Value};
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Report {
     pub(crate) as_of: Timestamp,
+    pub(crate) settings: BTreeMap<String, Setting>,
     pub(crate) incidents: Vec<Incident>,
     pub(crate) unexplained: Vec<String>,
     pub(crate) created: Vec<Finding>,
@@ -46,6 +47,12 @@ impl Report {
     /// Returns the time up to which the events were complete.
     pub fn as_of(&self) -> Timestamp {
         self.as_of
+    }
+
+    /// Returns the settings of the rule files with their applied values, as in
+    /// [`RuleSet::settings`](crate::RuleSet::settings).
+    pub fn settings(&self) -> &BTreeMap<String, Setting> {
+        &self.settings
     }
 
     /// Returns the impacts by entity. The result is empty without a call of

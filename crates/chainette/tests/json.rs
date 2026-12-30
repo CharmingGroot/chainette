@@ -7,10 +7,11 @@ use serde_json::json;
 fn a_report_and_its_parts_have_the_same_form() {
     let rules = RuleSet::from_yaml(
         "
-ignore: [{ same: account, above: 1 }]
+settings: { ratio: 2.5, accounts: 1, window: 300s, large: 1e300 }
+ignore: [{ same: account, above: $accounts }]
 rules:
   - id: shared
-    events: [{ as: a, kind: slow, count: { gte: 2 }, span: 5m }]
+    events: [{ as: a, kind: slow, count: { gte: 2 }, span: $window }]
     relate: [{ same: account, of: [a] }]
     emit: { kind: shared, entity: a }
   - id: overload
@@ -18,7 +19,7 @@ rules:
     time: [{ from: o, to: s, max: 10m }]
     cause: o
   - id: noted
-    events: [{ as: o, kind: peak }]
+    events: [{ as: o, kind: peak, value: { load: { gte: $ratio, lt: $large } } }]
     emit: { kind: noted, entity: o, keep: [load, unit] }
   - id: no-end
     provisional: true
@@ -94,6 +95,7 @@ rules:
         "excluded": [],
         "unexplained": [],
         "ignored": [{ "field": "value `account`", "value": "7", "events": 2 }],
+        "settings": { "accounts": 1, "large": 1e300, "ratio": 2.5, "window": "5m" },
         "skipped": [],
         "invalid_events": [],
         "warnings": [],

@@ -164,6 +164,7 @@ rules:
         "excluded": [],
         "unexplained": ["3", "4"],
         "ignored": [],
+        "settings": {},
         "skipped": [],
         "invalid_events": [],
         "warnings": [],
@@ -470,6 +471,14 @@ fn an_invalid_command_line_is_rejected() {
         (
             &["run", "--rules=-"],
             "only one file can be read from the standard input",
+        ),
+        (
+            &["check", "--rules=-", "--settings=-"],
+            "only one file can be read from the standard input",
+        ),
+        (
+            &["check", "--rules=a", "--settings=b", "--settings=c"],
+            "`--settings` is given twice",
         ),
         (
             &["test", "--rules=a", "-", "-"],
@@ -1512,4 +1521,167 @@ incidents: 0 added, 0 changed, 0 unchanged, 0 removed
     let (code, _, error) = result(&run(&["diff", &previous, &earlier]));
     assert_eq!(code, 1);
     assert!(error.starts_with("`as_of` of the previous report is 2026-01-05T11:00:00Z"));
+}
+
+const JOBS: &str = "settings:
+  job_limit: 5m
+  retries: 2
+rules:
+  - id: long-job
+    events: [{ as: start, kind: started }, { as: end, kind: finished, count: 0 }]
+    relate: [{ same: job, of: [start, end] }]
+    time: [{ from: start, to: end, max: $job_limit }]
+    emit: { kind: long_job, entity: start }
+  - id: short-job
+    events: [{ as: start, kind: started }, { as: end, kind: finished }]
+    relate: [{ same: job, of: [start, end] }]
+    time: [{ from: start, to: end, max: $job_limit }]
+    emit: { kind: short_job, entity: start }
+  - id: retried
+    events: [{ as: r, kind: retry, count: { gte: $retries }, span: 1h }]
+    emit: { kind: retried, entity: r }
+";
+
+#[test]
+fn settings_change_the_limits_of_the_rules() {
+    let rules = file("settings-jobs.yaml", JOBS);
+    let settings = file("settings-north.yaml", "job_limit: 420s\n");
+    let events = file(
+        "settings-events.jsonl",
+        r#"{"id":"a","at":"2026-01-05T10:00:00Z","kind":"started","entity":"m","values":{"job":"1"}}
+{"id":"b","at":"2026-01-05T10:06:00Z","kind":"finished","entity":"m","values":{"job":"1"}}
+"#,
+    );
+    let (rules, settings, events) = (rules.as_str(), settings.as_str(), events.as_str());
+    let default = ["run", "--rules", rules, "--as-of", "2026-01-05T11:00:00Z"];
+    let north = [&default[..], &["--settings", settings]].concat();
+    for (arguments, expected, limit) in [
+        (&default[..], "long-job#a", "5m"),
+        (&north, "short-job#a+b", "7m"),
+    ] {
+        let (code, text, _) = result(&run(&[arguments, &[events]].concat()));
+        assert_eq!(code, 0);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].starts_with(&format!("finding: {expected} ")),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!(
+                "setting: job_limit = {limit}\nsetting: retries = 2\n"
+            )),
+            "{text}"
+        );
+
+        let page = file("settings.html", "");
+        let (_, json, _) = result(&run(
+            &[arguments, &["--json", "--html", &page, events]].concat()
+        ));
+        assert!(
+            json.contains(&format!(
+                "\"job_limit\": \"{limit}\",\n    \"retries\": 2\n"
+            )),
+            "{json}"
+        );
+        let page = fs::read_to_string(page).unwrap();
+        assert!(
+            page.contains(&format!("<td>job_limit</td><td>{limit}</td>")),
+            "{page}"
+        );
+
+        let expected = file(
+            "settings-expected.yaml",
+            &format!("settings: {{ job_limit: {limit} }}\n"),
+        );
+        let mut test = arguments.to_vec();
+        test[0] = "test";
+        assert_eq!(
+            run(&[&test[..], &[events, &expected]].concat())
+                .status
+                .code(),
+            Some(0)
+        );
+        let mut explain = arguments.to_vec();
+        explain[0] = "explain";
+        let (_, text, _) = result(&run(
+            &[&explain[..], &["--rule", "short-job", events, "a"]].concat()
+        ));
+        assert!(
+            text.contains(&format!("within {limit}")) || text.contains(limit),
+            "{text}"
+        );
+    }
+    let (_, text, _) = result(&run(&[
+        "run",
+        "--rules",
+        rules,
+        file("settings-none.jsonl", "").as_str(),
+    ]));
+    assert_eq!(
+        text,
+        "no results\nsetting: job_limit = 5m\nsetting: retries = 2\n"
+    );
+
+    let checked =
+        |arguments: &[&str]| result(&run(&[&["check", "--rules", rules], arguments].concat()));
+    let topology = file("settings-topology.yaml", "links: []\n");
+    for topology in [&[][..], &["--topology", &topology]] {
+        let (_, text, _) = checked(topology);
+        assert_eq!(
+            text,
+            format!("{rules}: 3 rules\n  setting: job_limit = 5m\n  setting: retries = 2\n")
+        );
+        let (_, text, _) = checked(&[topology, &["--settings", settings]].concat());
+        assert_eq!(
+            text,
+            format!(
+                "{rules}: 3 rules\n  setting: job_limit = 7m, 5m by default\n  setting: retries = 2\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn errors_in_settings_have_a_position() {
+    let rules = file("settings-errors.yaml", JOBS);
+    let broken = file(
+        "settings-broken.yaml",
+        &JOBS.replace("max: $job_limit", "max: $x"),
+    );
+    let unknown = file("settings-unknown.yaml", "job_limit: 7m\nlimit: 7m\n");
+    let invalid = file("settings-invalid.yaml", "job_limit: soon\n");
+    let checked = |rules: &str, settings: &str| {
+        let (code, _, text) = result(&run(&["check", "--rules", rules, "--settings", settings]));
+        assert_eq!(code, 1);
+        text
+    };
+    assert_eq!(
+        checked(&rules, &unknown),
+        format!("{unknown}:2: the rule files do not define the setting `limit`\n")
+    );
+    let text = checked(&broken, &invalid);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert!(lines[0].starts_with(&format!("{broken}:2: the setting `job_limit` is not used")));
+    assert!(lines[3].starts_with(&format!("{invalid}:1: expected a number, or an integer")));
+    assert!(checked(&rules, "missing.yaml").starts_with("missing.yaml: "));
+
+    let events = file("settings-output.jsonl", "");
+    fs::write(&unknown, "job_limit: 7m\n").unwrap();
+    let output = run(&[
+        "run",
+        "--rules",
+        &rules,
+        "--settings",
+        &unknown,
+        "--html",
+        &unknown,
+        &events,
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        fs::read_to_string(&unknown)
+            .unwrap()
+            .starts_with("job_limit")
+    );
 }

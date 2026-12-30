@@ -5,6 +5,8 @@ use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
 
+use chainette_cli::files::Paths;
+
 pub const USAGE: &str = "\
 Usage: chainette-server --rules <name>=<path> [--topology <name>=<file>] [options]
 
@@ -16,6 +18,7 @@ Endpoints:
                            request body
   POST /v1/explain/<name>  Explain the results for the events in the request body
   POST /v1/check           Validate the rule file in the request body
+  POST /v1/diff            Compare the two reports in the request body
   GET /healthz             200 while the process is running
   GET /readyz              200 after all rules have been read
 
@@ -24,6 +27,9 @@ Options:
                            option can be repeated with other names
   --topology <name>=<file>
                            Topology file for the rules with this name
+  --settings <name>=<file>
+                           File with values that replace the default values of
+                           the settings in the rules with this name
   --reload <seconds>       Read the files again at this interval. The previous
                            rules remain in use while the files contain an error.
                            By default, the files are read once
@@ -54,13 +60,6 @@ pub enum Action {
     Serve(Arguments),
 }
 
-/// The files of a rule set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Paths {
-    pub rules: String,
-    pub topology: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_body_bytes: usize,
@@ -85,6 +84,7 @@ impl Arguments {
         }
         let mut rules = BTreeMap::new();
         let mut topologies = BTreeMap::new();
+        let mut settings = BTreeMap::new();
         let mut single = BTreeMap::new();
         let mut texts = texts.into_iter();
         while let Some(text) = texts.next() {
@@ -95,20 +95,20 @@ impl Arguments {
             match option {
                 "--help" | "-h" => return Ok(Action::Help),
                 "--version" | "-V" => return Ok(Action::Version),
-                "--rules" | "--topology" | "--reload" | "--listen" | "--max-body-bytes"
-                | "--max-requests" | "--max-comparisons" | "--timeout" => {}
+                "--rules" | "--topology" | "--settings" | "--reload" | "--listen"
+                | "--max-body-bytes" | "--max-requests" | "--max-comparisons" | "--timeout" => {}
                 _ if option.starts_with('-') => return Err(format!("unknown option `{option}`")),
                 _ => return Err(format!("unexpected argument `{text}`")),
             }
             let value = joined.or_else(|| texts.next());
             let value = value.ok_or_else(|| format!("`{option}` requires a value"))?;
             let is_repeated = match option {
-                "--rules" | "--topology" => {
+                "--rules" | "--topology" | "--settings" => {
                     let (name, path) = named(option, &value)?;
-                    let paths = if option == "--rules" {
-                        &mut rules
-                    } else {
-                        &mut topologies
+                    let paths = match option {
+                        "--rules" => &mut rules,
+                        "--topology" => &mut topologies,
+                        _ => &mut settings,
                     };
                     if paths.insert(name.to_owned(), path.to_owned()).is_some() {
                         return Err(format!("`{option} {name}` is given twice"));
@@ -126,11 +126,17 @@ impl Arguments {
         }
         let mut rule_sets = BTreeMap::new();
         for (name, rules) in rules {
-            let topology = topologies.remove(&name);
-            rule_sets.insert(name, Paths { rules, topology });
+            let paths = Paths {
+                rules,
+                topology: topologies.remove(&name),
+                settings: settings.remove(&name),
+            };
+            rule_sets.insert(name, paths);
         }
-        if let Some(name) = topologies.keys().next() {
-            return Err(format!("`--topology {name}`: `--rules {name}` is missing"));
+        for (option, others) in [("--topology", topologies), ("--settings", settings)] {
+            if let Some(name) = others.keys().next() {
+                return Err(format!("`{option} {name}`: `--rules {name}` is missing"));
+            }
         }
         let processors = thread::available_parallelism().map_or(1, usize::from);
         let limits = Limits {

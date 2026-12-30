@@ -5,8 +5,8 @@ use serde::ser::{Serialize, SerializeStruct, Serializer};
 use crate::{
     Cause, Changed, ChangedPart, Condition, ConditionState, ConditionValue, Diff, Differences,
     Event, EventError, Excluded, Explanation, Finding, IgnoredValue, Impact, Incident, Link,
-    Pending, Provisional, RemovalReason, Removed, Report, SkipReason, Skipped, Value, Warning,
-    WarningKind,
+    Pending, Provisional, RemovalReason, Removed, Report, Setting, SkipReason, Skipped, Value,
+    Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -27,6 +27,7 @@ macro_rules! object {
 
 object!(Report, |report| {
     as_of: Text(report.as_of),
+    settings: report.settings,
     incidents: report.incidents,
     impacts: report.impacts.iter().map(ImpactOf).collect::<Vec<_>>(),
     created: report.created,
@@ -211,6 +212,21 @@ impl Serialize for ConditionValue {
             Self::List(list) => list.serialize(serializer),
             Self::Map(map) => map.serialize(serializer),
         }
+    }
+}
+
+/// A time is a text such as `5m`, and a number without decimal places is an integer.
+impl Serialize for Setting {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        const LARGEST_INTEGER: f64 = 9_007_199_254_740_991.0;
+        let number = match self {
+            Self::Time(_) => return serializer.collect_str(self),
+            Self::Number(number) => number.get(),
+        };
+        if number.fract() == 0.0 && number.abs() <= LARGEST_INTEGER {
+            return serializer.serialize_i64(number as i64);
+        }
+        serializer.serialize_f64(number)
     }
 }
 

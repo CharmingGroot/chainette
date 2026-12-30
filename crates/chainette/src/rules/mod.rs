@@ -3,6 +3,7 @@ mod error;
 mod exception;
 mod functions;
 mod order;
+mod setting;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -11,6 +12,7 @@ pub use error::{RuleError, RuleProblem};
 pub(crate) use exception::Base;
 pub use exception::Exception;
 pub use functions::Functions;
+pub use setting::Setting;
 
 use crate::{Errors, TimeSpan, Topology, Value};
 
@@ -693,6 +695,7 @@ pub struct RuleSet {
     pub(crate) ignored_above: BTreeMap<Field, u32>,
     exceptions: BTreeSet<Exception>,
     pub(crate) functions: Functions,
+    pub(crate) settings: BTreeMap<String, Setting>,
 }
 
 impl RuleSet {
@@ -706,6 +709,12 @@ impl RuleSet {
     /// are sorted by id.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    /// Returns the settings of the rule files with their applied values. The result is empty
+    /// for rules that were not read from files.
+    pub fn settings(&self) -> &BTreeMap<String, Setting> {
+        &self.settings
     }
 
     /// Returns the previous rules of the group that contains the rule.
@@ -884,6 +893,7 @@ impl RuleSetBuilder {
             ignored_above: self.ignored_above,
             exceptions: self.exceptions,
             functions: self.functions,
+            settings: BTreeMap::new(),
         })
     }
 }

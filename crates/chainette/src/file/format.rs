@@ -1,16 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{DeserializeSeed, Deserializer, Error, IntoDeserializer, MapAccess, Visitor};
+use serde::de::{
+    DeserializeSeed, Deserializer, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+};
 use serde_saphyr::Spanned;
 
 use super::FileProblem;
 use crate::{
     Count, Exception, Field, Limit, LinkEnd, Number, Outcome, Pattern, Peers, Relation, Rule,
-    RuleSetBuilder, TimeLimit, TimeSpan, Timestamp, Topology, TopologyBuilder, TopologyError,
-    Value,
+    RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, Topology, TopologyBuilder,
+    TopologyError, Value,
 };
 
 #[derive(Deserialize)]
@@ -18,6 +21,8 @@ use crate::{
 pub(super) struct RulesFile {
     #[serde(default)]
     pub(super) meta: MetaEntry,
+    #[serde(default)]
+    pub(super) settings: BTreeMap<String, Spanned<Setting>>,
     #[serde(default)]
     pub(super) context: Vec<String>,
     #[serde(default)]
@@ -53,7 +58,7 @@ pub(super) struct IgnoreEntry {
     same: FieldEntry,
     #[serde(default)]
     values: Vec<ValueEntry>,
-    above: Option<u32>,
+    above: Option<Given<u32>>,
 }
 
 impl IgnoreEntry {
@@ -70,12 +75,23 @@ impl IgnoreEntry {
         values.any(|ValueEntry(value)| matches!(value, Value::Number(_)))
     }
 
-    pub(super) fn add_to(self, mut rules: RuleSetBuilder) -> RuleSetBuilder {
+    /// Returns the value of `above`.
+    pub(super) fn above(&mut self, applied: &mut Applied) -> Result<Option<u32>, Vec<FileProblem>> {
+        let mut context = Context::new(None, applied);
+        let above = self.above.take().map(|above| context.value(above));
+        if context.found.is_empty() {
+            Ok(above)
+        } else {
+            Err(context.found)
+        }
+    }
+
+    pub(super) fn add_to(self, mut rules: RuleSetBuilder, above: Option<u32>) -> RuleSetBuilder {
         let FieldEntry(field) = self.same;
         for ValueEntry(value) in self.values {
             rules = rules.ignore(field.clone(), value);
         }
-        match self.above {
+        match above {
             Some(events) => rules.ignore_above(field, events),
             None => rules,
         }
@@ -188,17 +204,17 @@ struct EventEntry {
     count: Option<CountEntry>,
     #[serde(default)]
     sum: BTreeMap<String, Minimum>,
-    span: Option<Span>,
+    span: Option<Given<TimeSpan>>,
     silent: Option<Silent>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LimitEntry {
-    gt: Option<f64>,
-    gte: Option<f64>,
-    lt: Option<f64>,
-    lte: Option<f64>,
+    gt: Option<Given<f64>>,
+    gte: Option<Given<f64>>,
+    lt: Option<Given<f64>>,
+    lte: Option<Given<f64>>,
     peers: Option<PeersEntry>,
 }
 
@@ -209,28 +225,28 @@ struct PeersEntry {
     group: String,
     ratio: Bounds,
     count: Members,
-    within: Span,
+    within: Given<TimeSpan>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Members {
-    gte: u32,
+    gte: Given<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bounds {
-    gt: Option<f64>,
-    gte: Option<f64>,
-    lt: Option<f64>,
-    lte: Option<f64>,
+    gt: Option<Given<f64>>,
+    gte: Option<Given<f64>>,
+    lt: Option<Given<f64>>,
+    lte: Option<Given<f64>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Minimum {
-    gte: f64,
+    gte: Given<f64>,
 }
 
 #[derive(Deserialize)]
@@ -248,7 +264,7 @@ struct RelationEntry {
     function: Option<String>,
     of: Option<Vec<String>>,
     linked: Option<String>,
-    hops: Option<u32>,
+    hops: Option<Given<u32>>,
     cut_off: Option<String>,
     from: Option<String>,
     to: Option<String>,
@@ -259,8 +275,8 @@ struct RelationEntry {
 struct TimeEntry {
     from: String,
     to: String,
-    min: Option<Span>,
-    max: Span,
+    min: Option<Given<TimeSpan>>,
+    max: Given<TimeSpan>,
 }
 
 #[derive(Deserialize)]
@@ -335,9 +351,8 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Resumed<A> {
 }
 
 impl RuleEntry {
-    pub(super) fn into_rule(self) -> Result<Rule, Vec<FileProblem>> {
-        let id = &self.id;
-        let mut found = Vec::new();
+    pub(super) fn into_rule(self, applied: &mut Applied) -> Result<Rule, Vec<FileProblem>> {
+        let mut context = Context::new(Some(&self.id), applied);
         let outcome = match (self.cause, self.emit) {
             (Some(cause), None) => Some(Outcome::cause(cause)),
             (None, Some(emit)) => {
@@ -346,30 +361,44 @@ impl RuleEntry {
                 Some(emit.keep.into_iter().fold(outcome, Outcome::keep))
             }
             (Some(_), Some(_)) => {
-                found.push(both(id, "cause", "emit"));
+                context.both("cause", "emit");
                 None
             }
             (None, None) => {
-                found.push(FileProblem::NoOutcome(id.clone()));
+                context.found.push(FileProblem::NoOutcome(self.id.clone()));
                 None
             }
         };
         let patterns: Vec<Pattern> = self
             .events
             .into_iter()
-            .map(|event| event.into_pattern(id, &mut found))
+            .map(|event| event.into_pattern(&mut context))
             .collect();
         let relations: Vec<Relation> = self
             .relate
             .into_iter()
             .filter_map(|relation| {
-                let relation = relation.into_relation();
+                let relation = relation.into_relation(&mut context);
                 if relation.is_none() {
-                    found.push(FileProblem::RelationForm(id.clone()));
+                    let problem = FileProblem::RelationForm(self.id.clone());
+                    context.found.push(problem);
                 }
                 relation
             })
             .collect();
+        let limits: Vec<TimeLimit> = self
+            .time
+            .into_iter()
+            .map(|time| {
+                let (min, max) = (
+                    time.min.map(|min| context.value(min)),
+                    context.value(time.max),
+                );
+                let limit = TimeLimit::new(time.from, time.to, max);
+                min.into_iter().fold(limit, TimeLimit::min)
+            })
+            .collect();
+        let found = context.found;
         let Some(outcome) = outcome.filter(|_| found.is_empty()) else {
             return Err(found);
         };
@@ -382,24 +411,19 @@ impl RuleEntry {
         }
         rule = patterns.into_iter().fold(rule, Rule::event);
         rule = relations.into_iter().fold(rule, Rule::relate);
-        for time in self.time {
-            let mut limit = TimeLimit::new(time.from, time.to, time.max.0);
-            if let Some(Span(min)) = time.min {
-                limit = limit.min(min);
-            }
-            rule = rule.time(limit);
-        }
+        rule = limits.into_iter().fold(rule, Rule::time);
         Ok(rule)
     }
 }
 
 impl EventEntry {
-    fn into_pattern(self, rule: &str, found: &mut Vec<FileProblem>) -> Pattern {
+    fn into_pattern(self, context: &mut Context<'_>) -> Pattern {
+        let span = self.span.map(|span| context.value(span));
         if self.kind.is_some() && self.kinds.is_some() {
-            found.push(both(rule, "kind", "kinds"));
+            context.both("kind", "kinds");
         }
         if self.tag.is_some() && self.tags.is_some() {
-            found.push(both(rule, "tag", "tags"));
+            context.both("tag", "tags");
         }
         let is_absent = matches!(self.count, Some(CountEntry::Absent));
         let count = match self.count {
@@ -407,32 +431,31 @@ impl EventEntry {
             None => Some(Count::at_least(1)),
             Some(CountEntry::Absent) => {
                 if !self.sum.is_empty() {
-                    found.push(both(rule, "count: 0", "sum"));
+                    context.both("count: 0", "sum");
                 }
                 None
             }
             Some(CountEntry::AtLeast(entry)) => {
-                let count = Count::at_least(entry.gte);
+                let count = Count::at_least(context.value(entry.gte));
                 Some(match entry.distinct {
                     Some(FieldEntry(field)) => count.distinct(field),
                     None => count,
                 })
             }
         };
-        if self.span.is_some() && count.is_none() {
-            found.push(FileProblem::SpanWithoutCount {
-                rule: rule.to_owned(),
-                event: self.name.clone(),
-            });
+        if span.is_some() && count.is_none() {
+            let (rule, event) = (context.rule(), self.name.clone());
+            let problem = FileProblem::SpanWithoutCount { rule, event };
+            context.found.push(problem);
         }
         let mut pattern = match count {
             None if is_absent => Pattern::none(self.name),
             None => Pattern::one(self.name),
             Some(mut count) => {
                 for (value, minimum) in self.sum {
-                    count = count.sum(value, minimum.gte);
+                    count = count.sum(value, context.value(minimum.gte));
                 }
-                if let Some(Span(span)) = self.span {
+                if let Some(span) = span {
                     count = count.within(span);
                 }
                 Pattern::many(self.name, count)
@@ -445,7 +468,7 @@ impl EventEntry {
             pattern = pattern.tag(tag);
         }
         for (value, limit) in self.value {
-            pattern = pattern.limit(limit.into_limit(value, rule, found));
+            pattern = pattern.limit(limit.into_limit(value, context));
         }
         match self.silent {
             Some(Silent::Allowed) => pattern.or_silent(),
@@ -455,7 +478,7 @@ impl EventEntry {
 }
 
 impl LimitEntry {
-    fn into_limit(self, value: String, rule: &str, found: &mut Vec<FileProblem>) -> Limit {
+    fn into_limit(self, value: String, context: &mut Context<'_>) -> Limit {
         let Self {
             gt,
             gte,
@@ -465,12 +488,13 @@ impl LimitEntry {
         } = self;
         let bounds = Bounds { gt, gte, lt, lte };
         let to = [Limit::gt, Limit::gte, Limit::lt, Limit::lte];
-        let limit = bounds.add_to(Limit::on(value), to, rule, found);
+        let limit = bounds.add_to(Limit::on(value), to, context);
         let Some(peers) = peers else { return limit };
-        let Span(within) = peers.within;
+        let within = context.value(peers.within);
+        let members = context.value(peers.count.gte);
         let to = [Peers::gt, Peers::gte, Peers::lt, Peers::lte];
-        let of = Peers::new(peers.group, peers.count.gte, within);
-        limit.peers(peers.ratio.add_to(of, to, rule, found))
+        let of = Peers::new(peers.group, members, within);
+        limit.peers(peers.ratio.add_to(of, to, context))
     }
 }
 
@@ -480,17 +504,21 @@ impl Bounds {
         self,
         mut limit: T,
         [gt, gte, lt, lte]: [fn(T, f64) -> T; 4],
-        rule: &str,
-        found: &mut Vec<FileProblem>,
+        context: &mut Context<'_>,
     ) -> T {
-        match (self.gt, self.gte) {
-            (Some(_), Some(_)) => found.push(both(rule, "gt", "gte")),
+        let mut value = |bound: Option<Given<f64>>| bound.map(|bound| context.value(bound));
+        let (lower, upper) = (
+            (value(self.gt), value(self.gte)),
+            (value(self.lt), value(self.lte)),
+        );
+        match lower {
+            (Some(_), Some(_)) => context.both("gt", "gte"),
             (Some(bound), None) => limit = gt(limit, bound),
             (None, Some(bound)) => limit = gte(limit, bound),
             (None, None) => {}
         }
-        match (self.lt, self.lte) {
-            (Some(_), Some(_)) => found.push(both(rule, "lt", "lte")),
+        match upper {
+            (Some(_), Some(_)) => context.both("lt", "lte"),
             (Some(bound), None) => limit = lt(limit, bound),
             (None, Some(bound)) => limit = lte(limit, bound),
             (None, None) => {}
@@ -500,7 +528,11 @@ impl Bounds {
 }
 
 impl RelationEntry {
-    fn into_relation(self) -> Option<Relation> {
+    fn into_relation(mut self, context: &mut Context<'_>) -> Option<Relation> {
+        let given = self.hops.take().map(|hops| context.value(hops));
+        if given.is_some() && self.linked.is_none() {
+            return None;
+        }
         match self {
             Self {
                 same: Some(FieldEntry(field)),
@@ -557,11 +589,11 @@ impl RelationEntry {
                 function: None,
                 of: None,
                 linked: Some(kind),
-                hops,
+                hops: None,
                 cut_off: None,
                 from: Some(from),
                 to: Some(to),
-            } => Some(Relation::linked_within(kind, from, to, hops.unwrap_or(1))),
+            } => Some(Relation::linked_within(kind, from, to, given.unwrap_or(1))),
             Self {
                 same: None,
                 different: None,
@@ -579,10 +611,267 @@ impl RelationEntry {
     }
 }
 
-fn both(rule: &str, first: &'static str, second: &'static str) -> FileProblem {
-    FileProblem::BothKeys {
-        rule: rule.to_owned(),
-        keys: [first, second],
+/// The settings with their applied values.
+pub(super) struct Applied {
+    pub(super) values: BTreeMap<String, Setting>,
+    /// The names to which the entries refer.
+    pub(super) used: BTreeSet<String>,
+}
+
+/// Applies the settings to an entry and collects its problems.
+struct Context<'a> {
+    rule: Option<String>,
+    applied: &'a mut Applied,
+    found: Vec<FileProblem>,
+}
+
+impl<'a> Context<'a> {
+    fn new(rule: Option<&String>, applied: &'a mut Applied) -> Self {
+        Self {
+            rule: rule.cloned(),
+            applied,
+            found: Vec::new(),
+        }
+    }
+
+    fn rule(&self) -> String {
+        self.rule.clone().unwrap_or_default()
+    }
+
+    fn both(&mut self, first: &'static str, second: &'static str) {
+        self.found.push(FileProblem::BothKeys {
+            rule: self.rule(),
+            keys: [first, second],
+        });
+    }
+
+    /// Returns the value of an entry. After a problem, the result is the default of the type.
+    fn value<T: FromSetting>(&mut self, given: Given<T>) -> T {
+        let setting = match given {
+            Given::Value(value) => return value,
+            Given::Setting(name) => name,
+        };
+        self.applied.used.insert(setting.clone());
+        let rule = self.rule.clone();
+        let problem = match self.applied.values.get(&setting) {
+            None => FileProblem::UndefinedSetting { rule, setting },
+            Some(&value) => match T::from_setting(value) {
+                Some(value) => return value,
+                None => FileProblem::SettingValue {
+                    rule,
+                    setting,
+                    value,
+                    expected: T::EXPECTED_SETTING,
+                },
+            },
+        };
+        if !self.found.contains(&problem) {
+            self.found.push(problem);
+        }
+        T::default()
+    }
+}
+
+/// A value, or the name of a setting, such as `$job_limit`.
+enum Given<T> {
+    Value(T),
+    Setting(String),
+}
+
+/// A type that is read from a text or a number.
+trait Scalar: Sized {
+    /// The description for errors.
+    const EXPECTED: &'static str;
+
+    fn from_text(_text: &str) -> Option<Self> {
+        None
+    }
+
+    fn from_integer(_integer: i128) -> Option<Self> {
+        None
+    }
+
+    fn from_float(_number: f64) -> Option<Self> {
+        None
+    }
+}
+
+/// A type for which a rule can refer to a setting.
+trait FromSetting: Scalar + Default {
+    /// The description for a setting with a different type.
+    const EXPECTED_SETTING: &'static str;
+
+    fn from_setting(setting: Setting) -> Option<Self>;
+}
+
+pub(super) const NUMBER: &str = "a number without quotes";
+pub(super) const WHOLE_NUMBER: &str = "a whole number from 0 to 4294967295";
+const TIME: &str = "an integer with the unit ms, s, m, h or d, such as 15m";
+const SETTING: &str = "a number, or an integer with the unit ms, s, m, h or d, such as 15m";
+/// The descriptions to which the text of the scalar is added.
+pub(super) const EXPECTED: [&str; 4] = [NUMBER, WHOLE_NUMBER, TIME, SETTING];
+
+impl Scalar for f64 {
+    const EXPECTED: &'static str = NUMBER;
+
+    fn from_integer(integer: i128) -> Option<Self> {
+        Some(integer as f64)
+    }
+
+    fn from_float(number: f64) -> Option<Self> {
+        Some(number)
+    }
+}
+
+impl FromSetting for f64 {
+    const EXPECTED_SETTING: &'static str = "a number";
+
+    fn from_setting(setting: Setting) -> Option<Self> {
+        match setting {
+            Setting::Number(number) => Some(number.get()),
+            Setting::Time(_) => None,
+        }
+    }
+}
+
+impl Scalar for u32 {
+    const EXPECTED: &'static str = WHOLE_NUMBER;
+
+    fn from_integer(integer: i128) -> Option<Self> {
+        integer.try_into().ok()
+    }
+}
+
+impl FromSetting for u32 {
+    const EXPECTED_SETTING: &'static str = WHOLE_NUMBER;
+
+    fn from_setting(setting: Setting) -> Option<Self> {
+        let number = f64::from_setting(setting)?;
+        let is_valid = number.fract() == 0.0 && (0.0..=f64::from(Self::MAX)).contains(&number);
+        is_valid.then_some(number as Self)
+    }
+}
+
+impl Scalar for TimeSpan {
+    const EXPECTED: &'static str = TIME;
+
+    fn from_text(text: &str) -> Option<Self> {
+        parse_span(text)
+    }
+}
+
+impl FromSetting for TimeSpan {
+    const EXPECTED_SETTING: &'static str = "a time such as 15m";
+
+    fn from_setting(setting: Setting) -> Option<Self> {
+        match setting {
+            Setting::Time(time) => Some(time),
+            Setting::Number(_) => None,
+        }
+    }
+}
+
+impl Scalar for Setting {
+    const EXPECTED: &'static str = SETTING;
+
+    fn from_text(text: &str) -> Option<Self> {
+        parse_span(text).map(Self::Time)
+    }
+
+    fn from_integer(integer: i128) -> Option<Self> {
+        Self::from_float(integer as f64)
+    }
+
+    fn from_float(number: f64) -> Option<Self> {
+        Number::new(number).map(Self::Number)
+    }
+}
+
+impl<T: Scalar> Scalar for Given<T> {
+    const EXPECTED: &'static str = T::EXPECTED;
+
+    fn from_text(text: &str) -> Option<Self> {
+        match text.strip_prefix('$') {
+            Some(name) => Some(Self::Setting(name.to_owned())),
+            None => T::from_text(text).map(Self::Value),
+        }
+    }
+
+    fn from_integer(integer: i128) -> Option<Self> {
+        T::from_integer(integer).map(Self::Value)
+    }
+
+    fn from_float(number: f64) -> Option<Self> {
+        T::from_float(number).map(Self::Value)
+    }
+}
+
+impl<'de, T: Scalar> Deserialize<'de> for Given<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ScalarVisitor(PhantomData))
+    }
+}
+
+impl<'de> Deserialize<'de> for Setting {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ScalarVisitor(PhantomData))
+    }
+}
+
+/// Reads a scalar. An error consists of the description of the type, to which the caller adds
+/// the text of the scalar.
+struct ScalarVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Scalar> Visitor<'de> for ScalarVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(T::EXPECTED)
+    }
+
+    fn visit_str<E: Error>(self, text: &str) -> Result<T, E> {
+        T::from_text(text).ok_or_else(|| E::custom(T::EXPECTED))
+    }
+
+    fn visit_i64<E: Error>(self, integer: i64) -> Result<T, E> {
+        self.visit_i128(integer.into())
+    }
+
+    fn visit_u64<E: Error>(self, integer: u64) -> Result<T, E> {
+        self.visit_i128(integer.into())
+    }
+
+    fn visit_i128<E: Error>(self, integer: i128) -> Result<T, E> {
+        T::from_integer(integer).ok_or_else(|| E::custom(T::EXPECTED))
+    }
+
+    fn visit_u128<E: Error>(self, integer: u128) -> Result<T, E> {
+        match integer.try_into() {
+            Ok(integer) => self.visit_i128(integer),
+            Err(_) => self.visit_f64(integer as f64),
+        }
+    }
+
+    fn visit_f64<E: Error>(self, number: f64) -> Result<T, E> {
+        T::from_float(number).ok_or_else(|| E::custom(T::EXPECTED))
+    }
+
+    fn visit_bool<E: Error>(self, _: bool) -> Result<T, E> {
+        Err(E::custom(T::EXPECTED))
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<T, E> {
+        Err(E::custom(T::EXPECTED))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+        let expected = format_args!("expected {}, found a list", T::EXPECTED);
+        Err(A::Error::custom(expected))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+        let expected = format_args!("expected {}, found keys with values", T::EXPECTED);
+        Err(A::Error::custom(expected))
     }
 }
 
@@ -595,7 +884,7 @@ enum CountEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AtLeast {
-    gte: u32,
+    gte: Given<u32>,
     distinct: Option<FieldEntry>,
 }
 
@@ -745,31 +1034,7 @@ impl<'de> Deserialize<'de> for Time {
     }
 }
 
-/// An integer with a unit, such as `90s` or `-1m`.
-struct Span(TimeSpan);
-
-impl<'de> Deserialize<'de> for Span {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct SpanVisitor;
-
-        impl Visitor<'_> for SpanVisitor {
-            type Value = Span;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an integer with the unit ms, s, m, h or d, such as 15m")
-            }
-
-            fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
-                parse_span(text)
-                    .map(Span)
-                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(text), &self))
-            }
-        }
-
-        deserializer.deserialize_any(SpanVisitor)
-    }
-}
-
+/// Reads an integer with a unit, such as `90s` or `-1m`.
 fn parse_span(text: &str) -> Option<TimeSpan> {
     let unit = text.trim_start_matches(|c: char| c == '-' || c.is_ascii_digit());
     let number: i64 = text.strip_suffix(unit)?.parse().ok()?;

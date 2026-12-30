@@ -4,8 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use chainette::{
-    Count, Errors, Field, FileError, FileProblem, Functions, Limit, Outcome, Pattern, Peers,
-    Relation, Rule, RuleFile, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, TopologyError,
+    Correlator, Count, Errors, Field, FileError, FileProblem, Functions, Limit, Outcome, Pattern,
+    Peers, Relation, Rule, RuleFile, RuleProblem, RuleSet, Setting, Settings, TimeLimit, TimeSpan,
+    Timestamp, Topology, TopologyError,
 };
 
 fn text(path: &str) -> String {
@@ -195,7 +196,15 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 24);
+    assert_eq!(rules, 26);
+    let examples = |start: &str| {
+        let mut examples = reference.split("```yaml\n").skip(1);
+        let example = examples.find(|example| example.starts_with(start)).unwrap();
+        example.split("```").next().unwrap()
+    };
+    let settings = Settings::from_yaml(examples("job_limit:")).unwrap();
+    let rules = with_settings(examples("settings:"), &settings).unwrap();
+    assert_eq!(rules.settings()["job_limit"].to_string(), "7m");
 }
 
 #[test]
@@ -838,5 +847,412 @@ fn errors_in_provisional_have_a_line_and_a_reason() {
         rule("provisional: true", emit),
     ] {
         assert!(RuleSet::from_yaml(&text).is_ok(), "{text}");
+    }
+}
+
+/// Rules with a setting for each limit.
+const LIMITS: &str = "
+ignore: [{ same: account, above: 7 }]
+rules:
+  - id: r
+    events:
+      - { as: a, kind: k, value: { ms: { gt: 1.5, lt: 90 } } }
+      - as: b
+        kind: k
+        value:
+          ms: { gte: 2.5, lte: 80, peers: { group: g, ratio: { gt: 1.25, lte: 12 }, count: { gte: 4 }, within: 2m } }
+      - { as: c, kind: k, count: { gte: 3 }, sum: { n: { gte: 1000.5 } }, span: 15m }
+    relate:
+      - { linked: uses, from: a, to: b, hops: 5 }
+      - { same: account, of: [a, b, c] }
+    time:
+      - { from: a, to: b, min: -30s, max: 10m }
+      - { from: b, to: c, max: 11m }
+    emit: { kind: z, entity: a }
+  - id: s
+    events:
+      - { as: a, kind: k, value: { ms: { peers: { group: g, ratio: { gte: 1.75, lt: 11 }, count: { gte: 6 }, within: 3m } } } }
+    emit: { kind: y, entity: a }
+";
+
+fn with_settings(text: &str, settings: &Settings) -> Result<RuleSet, Errors<FileError>> {
+    let texts = [("rules.yaml", text)];
+    RuleSet::from_yaml_files_with(texts, Functions::new(), settings).map(|(rules, _)| rules)
+}
+
+/// The content of a rule set without its settings.
+fn content(rules: &RuleSet) -> String {
+    let settings = format!("settings: {:?}", rules.settings());
+    let text = format!("{rules:?}");
+    assert!(text.contains(&settings));
+    text.replace(&settings, "")
+}
+
+#[test]
+fn a_setting_is_identical_to_its_value() {
+    let expected = content(&RuleSet::from_yaml(LIMITS).unwrap());
+    let limits = [
+        "7", "1.5", "90", "2.5", "80", "1.25", "12", "4", "2m", "3", "1000.5", "15m", "5", "-30s",
+        "10m", "11m", "1.75", "11", "6", "3m",
+    ];
+    let mut all = LIMITS.to_owned();
+    let mut defaults = String::new();
+    let mut others = String::new();
+    for (i, value) in limits.into_iter().enumerate() {
+        let is_limit = |end: char| {
+            let limit = format!(": {value}{end}");
+            LIMITS.contains(&limit).then_some(limit)
+        };
+        let limit = [' ', ','].into_iter().find_map(is_limit).unwrap();
+        let reference = |text: &str| {
+            let name = limit.replacen(value, &format!("$limit-{i}"), 1);
+            text.replacen(&limit, &name, 1)
+        };
+        let one = format!("settings: {{ limit-{i}: {value} }}{}", reference(LIMITS));
+        let read = RuleSet::from_yaml(&one).unwrap_or_else(|errors| panic!("{value}: {errors}"));
+        assert_eq!(content(&read), expected, "{value}");
+        all = reference(&all);
+        let other = if value.ends_with(char::is_alphabetic) {
+            "77d"
+        } else {
+            "77"
+        };
+        defaults += &format!("  limit-{i}: {other}\n");
+        others += &format!("limit-{i}: {value}\n");
+    }
+    assert_eq!(all.matches('$').count(), limits.len());
+    let settings = Settings::from_yaml(&others).unwrap();
+    let read = with_settings(&format!("settings:\n{defaults}{all}"), &settings).unwrap();
+    assert_eq!(content(&read), expected);
+}
+
+const JOBS: &str = "
+settings:
+  limit: 5m
+  retries: 3
+rules:
+  - id: long-job
+    events:
+      - { as: start, kind: started }
+      - { as: end, kind: finished, count: 0 }
+    relate: [{ same: job, of: [start, end] }]
+    time: [{ from: start, to: end, max: $limit }]
+    emit: { kind: long_job, entity: start }
+  - id: retried
+    events: [{ as: r, kind: retry, count: { gte: $retries }, span: $limit }]
+    relate: [{ same: job, of: [r] }]
+    emit: { kind: retried, entity: r }
+";
+
+#[test]
+fn settings_have_a_default_value() {
+    let texts = [("jobs.yaml", JOBS), ("other.yaml", "context: [x]")];
+    let settings = Settings::from_yaml("retries: 4").unwrap();
+    let (rules, files) = RuleSet::from_yaml_files_with(texts, Functions::new(), &settings).unwrap();
+    let values = |settings: &std::collections::BTreeMap<String, Setting>| {
+        let values = settings.iter();
+        values
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(rules.settings()), ["limit: 5m", "retries: 4"]);
+    let correlator = Correlator::new(rules.clone(), Topology::default()).unwrap();
+    let report = correlator.run(Vec::new(), Timestamp::default()).unwrap();
+    assert_eq!(report.settings(), rules.settings());
+    assert_eq!(values(files[0].settings()), ["limit: 5m", "retries: 3"]);
+    assert!(files[1].settings().is_empty());
+    for empty in ["", "# no value\n", "{}"] {
+        let settings = Settings::from_yaml(empty).unwrap();
+        let rules = with_settings(JOBS, &settings).unwrap();
+        assert_eq!(values(rules.settings()), ["limit: 5m", "retries: 3"]);
+    }
+}
+
+#[test]
+fn settings_apply_to_all_files() {
+    let (settings, rules) = JOBS.split_at(JOBS.find("rules:").unwrap());
+    let one = content(&RuleSet::from_yaml(JOBS).unwrap());
+    for texts in [
+        [("a", settings), ("b", rules)],
+        [("b", rules), ("a", settings)],
+    ] {
+        let (read, _) = RuleSet::from_yaml_files(texts, Functions::new()).unwrap();
+        assert_eq!(content(&read), one);
+    }
+}
+
+#[test]
+fn values_are_formatted_as_in_a_rule_file() {
+    let number = |number| Setting::from(chainette::Number::new(number).unwrap());
+    for (value, expected) in [
+        (TimeSpan::ZERO.into(), "0s"),
+        (TimeSpan::from_millis(1_500).into(), "1500ms"),
+        (TimeSpan::from_secs(3_599).into(), "3599s"),
+        (TimeSpan::from_secs(-60).into(), "-1m"),
+        (TimeSpan::from_mins(90).into(), "90m"),
+        (TimeSpan::from_hours(1).into(), "1h"),
+        (TimeSpan::from_hours(48).into(), "2d"),
+        (number(3.0), "3"),
+        (number(-0.5), "-0.5"),
+    ] {
+        assert_eq!(value.to_string(), expected);
+        let read = format!("settings: {{ x: {expected} }}\nrules: []");
+        let errors = RuleSet::from_yaml(&read).unwrap_err().to_string();
+        assert!(!errors.contains("expected"), "{errors}");
+    }
+}
+
+#[test]
+fn an_invalid_setting_is_an_error() {
+    let limit = "a number, or an integer with the unit ms, s, m, h or d, such as 15m";
+    let changed = |from: &str, to: &str| {
+        assert!(JOBS.contains(from), "{from}");
+        let errors = with_settings(&JOBS.replacen(from, to, 1), &Settings::new()).unwrap_err();
+        errors.as_slice().iter().map(ToString::to_string).collect()
+    };
+    let cases: [(&str, &str, Vec<String>); 15] = [
+        (
+            "max: $limit",
+            "max: $limits",
+            vec!["6: rule `long-job`: the setting `limits` is not defined".into()],
+        ),
+        (
+            "gte: $retries }, span: $limit",
+            "gte: $x }, span: $x",
+            vec![
+                "4: the setting `retries` is not used".into(),
+                "13: rule `retried`: the setting `x` is not defined".into(),
+            ],
+        ),
+        (
+            "span: $limit",
+            "span: $retries",
+            vec![
+                "13: rule `retried`: the setting `retries` is 3, expected a time such as 15m"
+                    .into(),
+            ],
+        ),
+        (
+            "gte: $retries",
+            "gte: $limit",
+            vec![
+                "4: the setting `retries` is not used".into(),
+                "13: rule `retried`: the setting `limit` is 5m, expected a whole number from 0 to \
+                 4294967295"
+                    .into(),
+            ],
+        ),
+        (
+            "retries: 3",
+            "retries: -1",
+            vec![
+                "13: rule `retried`: the setting `retries` is -1, expected a whole number from 0 \
+                 to 4294967295"
+                    .into(),
+            ],
+        ),
+        (
+            "retries: 3",
+            "retries: 4294967296",
+            vec![
+                "13: rule `retried`: the setting `retries` is 4294967296, expected a whole number from 0 \
+                 to 4294967295"
+                    .into(),
+            ],
+        ),
+        (
+            "retries: 3",
+            "retries: 2.5",
+            vec![
+                "13: rule `retried`: the setting `retries` is 2.5, expected a whole number from 0 \
+                 to 4294967295"
+                    .into(),
+            ],
+        ),
+        (
+            "retries: 3",
+            "retries: 3\n  unused: 1",
+            vec!["5: the setting `unused` is not used".into()],
+        ),
+        (
+            "limit: 5m",
+            "limit: 5 minutes",
+            vec![format!("3: expected {limit}, found `5 minutes`")],
+        ),
+        (
+            "limit: 5m",
+            "limit:",
+            vec![format!("3: expected {limit}, found no value")],
+        ),
+        (
+            "limit: 5m",
+            "limit: [5m]",
+            vec![format!("3: expected {limit}, found a list")],
+        ),
+        (
+            "limit: 5m",
+            "limit: $retries",
+            vec![format!("3: expected {limit}, found `$retries`")],
+        ),
+        (
+            "limit: 5m",
+            "limit: .inf",
+            vec!["3: expected a number without quotes, found `.inf`".into()],
+        ),
+        (
+            "limit: 5m",
+            "limit: 5m\n  limit: 7m",
+            vec!["4: the key `limit` is given twice".into()],
+        ),
+        (
+            "limit: 5m",
+            "limit: 5m\n  a b: 1",
+            vec![
+                "4: the name of the setting `a b` can only contain letters, digits, `_` and `-`"
+                    .into(),
+                "4: the setting `a b` is not used".into(),
+            ],
+        ),
+    ];
+    for (from, to, expected) in cases {
+        let found: Vec<String> = changed(from, to);
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|error| format!("rules.yaml:{error}"))
+            .collect();
+        assert_eq!(found, expected, "{to}");
+    }
+}
+
+#[test]
+fn an_error_of_a_rule_does_not_hide_its_settings() {
+    for (from, to) in [
+        ("    emit: { kind: long_job, entity: start }\n", ""),
+        ("count: 0 }", "count: 0, kinds: [x] }"),
+        ("of: [start, end] }]", "of: [start, end], hops: $retries }]"),
+        ("count: 0 }", "count: 0, span: $limit }"),
+        (
+            "kind: finished, count: 0 }",
+            "kind: finished, count: 0, value: { n: { gt: $retries, gte: $retries } } }",
+        ),
+    ] {
+        assert!(JOBS.contains(from), "{from}");
+        let text = JOBS.replacen("gte: $retries }, span: $limit", "gte: 3 }, span: 5m", 1);
+        let text = if to.contains("$retries") {
+            text
+        } else {
+            text.replacen("  retries: 3\n", "", 1)
+        };
+        let errors = RuleSet::from_yaml(&text.replacen(from, to, 1)).unwrap_err();
+        assert_eq!(errors.as_slice().len(), 1, "{to}: {errors}");
+    }
+}
+
+#[test]
+fn a_setting_of_an_ignore_entry_is_verified() {
+    let text = JOBS.replacen(
+        "rules:",
+        "ignore: [{ same: job, above: $limit }]\nrules:",
+        1,
+    );
+    let errors = RuleSet::from_yaml(&text).unwrap_err().to_string();
+    let expected =
+        "line 5: the setting `limit` is 5m, expected a whole number from 0 to 4294967295";
+    assert_eq!(errors, expected);
+}
+
+#[test]
+fn two_files_cannot_define_the_same_setting() {
+    let texts = [("a.yaml", JOBS), ("b.yaml", "\nsettings: { limit: 5m }")];
+    let errors = RuleSet::from_yaml_files(texts, Functions::new()).unwrap_err();
+    let expected = "b.yaml:2: the setting `limit` is already defined at a.yaml:3";
+    assert_eq!(errors.to_string(), expected);
+}
+
+#[test]
+fn errors_in_given_values_refer_to_their_file() {
+    let settings = "# north\nlimit: 7\nlimits: 7m\nretries: 0\n";
+    let settings = Settings::from_yaml(settings).unwrap();
+    let errors = with_settings(JOBS, &settings.clone().with_path("north.yaml")).unwrap_err();
+    let found: Vec<String> = errors.as_slice().iter().map(ToString::to_string).collect();
+    let [rule, type_error, unknown] = found.as_slice() else {
+        panic!("{errors}");
+    };
+    assert!(rule.starts_with("rules.yaml:13: rule `retried`"), "{rule}");
+    assert_eq!(
+        type_error,
+        "north.yaml:2: the setting `limit` is 7, expected a time such as the default value 5m"
+    );
+    assert_eq!(
+        unknown,
+        "north.yaml:3: the rule files do not define the setting `limits`"
+    );
+    let errors = with_settings(JOBS, &settings).unwrap_err();
+    assert_eq!(lines(&errors), [Some(13), Some(2), Some(3)]);
+
+    let settings = Settings::new().with("retries", TimeSpan::from_mins(1));
+    let errors = with_settings(JOBS, &settings).unwrap_err();
+    let expected = "the setting `retries` is 1m, expected a number such as the default value 3";
+    assert_eq!(errors.to_string(), expected);
+
+    let errors = Settings::from_yaml("limit: 7m\nlimit: 8m\n").unwrap_err();
+    assert_eq!(errors.to_string(), "line 2: the key `limit` is given twice");
+}
+
+#[test]
+fn a_text_with_a_dollar_sign_remains_a_text() {
+    let text = "
+rules:
+  - id: r
+    events: [{ as: a, kind: $x, tag: $y }]
+    emit: { kind: $z, entity: a }
+";
+    let rules = RuleSet::from_yaml(text).unwrap();
+    let expected =
+        Rule::new("r", Outcome::emit("$z", "a")).event(Pattern::one("a").kind("$x").tag("$y"));
+    assert_eq!(rules.rules(), [expected]);
+}
+
+#[test]
+fn notations_of_numbers_and_their_errors_are_unchanged() {
+    let rule = |limit: &str| {
+        format!(
+            "
+rules:
+  - id: r
+    events:
+      - as: a
+        kind: k
+        value:
+          ms:
+            gt: {limit}
+    emit: {{ kind: z, entity: a }}
+"
+        )
+    };
+    for (notation, value) in [
+        ("+5", 5.0),
+        ("-5", -5.0),
+        ("5.", 5.0),
+        (".5", 0.5),
+        ("1e3", 1000.0),
+        ("0x10", 16.0),
+        ("0o17", 15.0),
+        ("010", 10.0),
+        ("1_000", 1000.0),
+        ("18446744073709551616", 18_446_744_073_709_551_616.0),
+        ("300000000000000000000000000000000000000", 3e38),
+        ("400000000000000000000000000000000000000", 4e38),
+    ] {
+        let rules = RuleSet::from_yaml(&rule(notation)).unwrap();
+        let expected = Pattern::one("a").kind("k").limit(Limit::on("ms").gt(value));
+        let expected = Rule::new("r", Outcome::emit("z", "a")).event(expected);
+        assert_eq!(rules.rules(), [expected], "{notation}");
+    }
+    for notation in ["\"5\"", "5m", "true", "1e400", ".nan", "1,5", "12:30"] {
+        let errors = RuleSet::from_yaml(&rule(notation)).unwrap_err().to_string();
+        let found = notation.split([',', ':']).next().unwrap();
+        let expected = format!("line 9: expected a number without quotes, found `{found}`");
+        assert_eq!(errors, expected, "{notation}");
     }
 }

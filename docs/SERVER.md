@@ -64,11 +64,11 @@ previous report. The application stores it and sends it with the next request.
 
 | Header | Description |
 |---|---|
-| `chainette-rules-digest` | SHA-256 of the contents of the rule files in the order of their paths, followed by the topology file |
+| `chainette-rules-digest` | SHA-256 of the contents of the rule files in the order of their paths, followed by the topology file and the settings file |
 | `chainette-skipped-rules` | number of [skipped rules](RULES.md#skipped-rules). The result is incomplete if the number is not 0 |
 | `chainette-excluded-lines` | number of lines that `skip_invalid` excluded |
 
-For a single rule file without a topology, the digest is equal to the output of `sha256sum`.
+For a single rule file without other files, the digest is equal to the output of `sha256sum`.
 
 ## Errors
 
@@ -96,7 +96,8 @@ The body of an error is a JSON object. `line` and `rule` are included if they ar
 A response contains at most 100 errors and the number of further errors.
 
 `POST /v1/check` returns an empty list with status 200 if the rule file is valid. It evaluates
-the file without other files and without a topology.
+the file without other files and without a topology. The [settings](RULES.md#settings) have their
+default values.
 
 ## Changed files
 
@@ -117,12 +118,21 @@ The service does not start if a rule set is invalid.
 |---|---|---|
 | `--rules <name>=<path>` | | rule file, or directory with rule files. The option can be repeated with other names |
 | `--topology <name>=<file>` | | topology file for the rules with this name |
+| `--settings <name>=<file>` | | file with values that replace the default values of the [settings](RULES.md#settings) in the rules with this name |
 | `--reload <seconds>` | | interval at which the files are read again |
 | `--listen <address>` | `127.0.0.1:8096` | address and port |
 | `--max-body-bytes <number>` | 67108864 | largest request body |
 | `--max-requests <number>` | number of processors | largest number of simultaneous evaluations, up to 1024 |
 | `--max-comparisons <number>` | 1000000 | skips each rule that requires more comparisons |
 | `--timeout <seconds>` | 30 | time limit of a request, from the header to the end of the evaluation |
+
+The same rules can be used with several names and different settings:
+
+```sh
+chainette-server --rules south=rules --rules north=rules --settings north=north.yaml
+```
+
+A request cannot change the settings. The report contains the applied values.
 
 An evaluation cannot be interrupted. After the time limit, it continues until it is complete, and
 it is counted in `--max-requests` until then.

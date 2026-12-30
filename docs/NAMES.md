@@ -57,7 +57,7 @@ the parameter of this name.
 | `cause` | report, rule file | entry that explains the others. In a link, the id of the cause |
 | `causes` | diff, report | possible causes of an incident |
 | `chainette-excluded-lines` | header | number of lines that `skip_invalid` excluded |
-| `chainette-rules-digest` | header | SHA-256 of the rule files and the topology file |
+| `chainette-rules-digest` | header | SHA-256 of the rule files, the topology file and the settings file |
 | `chainette-skipped-rules` | header | number of skipped rules |
 | `changed` | diff | continued results with a difference |
 | `check` | command, path | validates rules |
@@ -166,6 +166,7 @@ the parameter of this name.
 | `run` | command, path | applies rules to events |
 | `same` | explain, rule file | relation: the events have the same value of a field |
 | `satisfied` | explain | the condition is satisfied |
+| `settings` | option, report, rule file, service option | named values for the limits of rules, or the path of the file that replaces them |
 | `shared` | explain, rule file | relation: the events have at least one value of a field in common |
 | `silent` | explain, option, parameter, rule file | cause without an event |
 | `skip_invalid` | option, parameter | excludes invalid events |
@@ -212,7 +213,7 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 `Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`, `Link`, `LinkEnd`,
 `Number`, `Outcome`, `Pattern`, `Peers`, `Pending`, `Provisional`, `Quantity`, `Relation`,
 `RemovalReason`, `Removed`, `Report`, `ReportFile`, `Rule`, `RuleError`, `RuleFile`,
-`RuleProblem`, `RuleSet`, `RuleSetBuilder`, `SkipReason`, `Skipped`, `TimeLimit`,
+`RuleProblem`, `RuleSet`, `RuleSetBuilder`, `Setting`, `Settings`, `SkipReason`, `Skipped`, `TimeLimit`,
 `TimeSpan`, `Timestamp`, `TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`,
 `Value`, `Warning`, `WarningKind`
 
