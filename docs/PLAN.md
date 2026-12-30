@@ -38,7 +38,8 @@ group.
 
 `first_match` contains an ordered list of rules, of which only the first match has a
 result for an event. `exceptions` excludes results by entity, value or period. The report
-lists the excluded results with a reason. `provisional` lists a result before a later event
+lists the excluded results with a reason. `unique_match` reports rules that match the same
+event although they are intended to exclude each other. `provisional` lists a result before a later event
 can no longer prevent it.
 
 The rule format has no expression language. Conditions that the components do not
@@ -130,7 +131,7 @@ A module depends only on modules in the rows above.
 | `report` | incidents, findings, provisional results, pending rules, excluded results, unexplained events |
 | `delay` | time between a created event and the decision to create it |
 | `select` | selection of events by kind, tag and value |
-| `warnings` | conditions that events cannot satisfy because of their data |
+| `warnings` | conditions that events cannot satisfy because of their data, and rules that match the same event |
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
 | `ids` | ids of created events and causes without an event |

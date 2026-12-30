@@ -136,6 +136,11 @@ object!(Warning, |warning| {
         WarningKind::TextValue(_) => "text_value",
         WarningKind::MissingField(_) => "missing_field",
         WarningKind::MixedTypes { .. } => "mixed_types",
+        WarningKind::MultipleMatches(_) => "multiple_matches",
+    },
+    rules: match &warning.kind {
+        WarningKind::MultipleMatches(rules) => Some(rules),
+        _ => None,
     },
     events: warning.events,
     first_event: warning.first_event,

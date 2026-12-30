@@ -163,8 +163,9 @@ incidents with the [impact](RULES.md#impact) of their causes, the findings, the
 | `disabled` | rules with `enabled: false`, with `rule` and `version`, sorted by `rule` |
 | `invalid_events` | events excluded by `--skip-invalid`, with `id` and `error`. `id` is `null` if it is empty. Lines that cannot be read are only printed to the standard error |
 | `warnings` | possible errors, with `rule`, `version`, `entry`, `kind`, `events`, `first_event` and `warning` |
-| `warnings[].entry` | name of the entry, or `null` if the warning refers to a relation between entries or to `keep` |
-| `warnings[].kind` | `unknown_entity`, `text_value`, `missing_field` or `mixed_types` |
+| `warnings[].entry` | name of the entry, or `null` if the warning refers to a relation between entries, to `keep` or to several rules |
+| `warnings[].kind` | `unknown_entity`, `text_value`, `missing_field`, `mixed_types` or `multiple_matches` |
+| `warnings[].rules` | for `multiple_matches`, all rules that match the event, of which `rule` is the first. Otherwise `null` |
 | `warnings[].events` | number of affected events |
 | `warnings[].warning` | warning as text |
 

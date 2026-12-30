@@ -417,6 +417,14 @@ impl Correlator {
             warnings.extend(warnings::warnings(rule, events, created, &self.topology));
         }
         pending.sort_unstable();
+        for group in self.rules.unique() {
+            let rule = |id: &String| self.rules.rules().iter().find(|rule| rule.id == *id);
+            let group: Vec<&Rule> = group.iter().filter_map(rule).collect();
+            warnings.extend(warnings::multiple_matches(&group, |rule| {
+                let bases = results.get(&rule.id).into_iter().flat_map(BTreeMap::keys);
+                bases.map(|&base| &events[base]).collect()
+            }));
+        }
 
         Ok(Applied {
             events,

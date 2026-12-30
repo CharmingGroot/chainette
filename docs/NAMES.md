@@ -143,6 +143,7 @@ the parameter of this name.
 | `missing_events` | diff | the current report does not contain the events |
 | `missing_field` | report | warning: no event has the field |
 | `mixed_types` | report | warning: a field has numbers and texts |
+| `multiple_matches` | report | warning: several rules of `unique_match` match the same event |
 | `name` | explain, rule file | name of a rule file or of a function |
 | `not_evaluated` | explain | a previous condition failed |
 | `not_matched` | diff | the events no longer satisfy the rule |
@@ -168,7 +169,7 @@ the parameter of this name.
 | `result` | explain, option, parameter | id of a created or provisional result |
 | `results` | diff | created and provisional events |
 | `rule` | error, explain, option, parameter, report | id of a rule |
-| `rules` | option, rule file, service option | list of rules, or the path of the rule files |
+| `rules` | option, report, rule file, service option | list of rules, or the path of the rule files |
 | `run` | command, path | applies rules to events |
 | `same` | explain, rule file | relation: the events have the same value of a field |
 | `satisfied` | explain | the condition is satisfied |
@@ -196,6 +197,7 @@ the parameter of this name.
 | `unchanged` | diff | continued results without a difference |
 | `undirected` | topology file | kinds of links that apply in both directions |
 | `unexplained` | explain, report | events that are not part of a result |
+| `unique_match` | rule file | list of rules, of which at most one is expected to match an event |
 | `unknown_entity` | report | warning: the topology does not contain the entity |
 | `until` | diff, explain, report, rule file | time of a decision, or the end of a period |
 | `used` | diff, report | `true` if another rule uses the created event |
@@ -204,7 +206,7 @@ the parameter of this name.
 | `values` | diff, event file, explain, report, rule file | named values of an event |
 | `version` | diff, explain, option, report, rule file, service option | version of a rule, or of the program |
 | `warning` | report | text of a warning |
-| `warnings` | report | conditions that events cannot satisfy because of their data |
+| `warnings` | report | possible errors in the rules, the topology or the events |
 | `within` | rule file | time within which the members of a group are compared |
 | `within_ms` | explain | time for counted events in milliseconds |
 
@@ -230,4 +232,3 @@ These names are defined in open issues and are also reserved:
 | Name | Place | Issue |
 |---|---|---|
 | `impact` | command | [Command for the impact of a failure](https://github.com/CharmingGroot/chainette/issues/57) |
-| `unique_match` | rule file | [Report rules that unexpectedly match the same event](https://github.com/CharmingGroot/chainette/issues/64) |

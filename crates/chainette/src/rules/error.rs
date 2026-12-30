@@ -154,11 +154,12 @@ pub enum RuleProblem {
     AbsentEntity(String),
     /// The created event refers to a pattern with a count for its time.
     TimeNotSingle(String),
-    /// A rule in [`RuleSetBuilder::first_match`](crate::RuleSetBuilder::first_match)
-    /// defines a cause.
+    /// A rule in [`RuleSetBuilder::first_match`](crate::RuleSetBuilder::first_match) or
+    /// [`RuleSetBuilder::unique_match`](crate::RuleSetBuilder::unique_match) defines a cause.
     CauseInGroup,
     /// The created event of a rule in
-    /// [`RuleSetBuilder::first_match`](crate::RuleSetBuilder::first_match) refers to a
+    /// [`RuleSetBuilder::first_match`](crate::RuleSetBuilder::first_match) or
+    /// [`RuleSetBuilder::unique_match`](crate::RuleSetBuilder::unique_match) refers to a
     /// pattern with a count for its entity.
     BaseNotSingle(String),
     /// A rule with [`Rule::provisional`](crate::Rule::provisional) defines a cause.
@@ -285,13 +286,13 @@ impl fmt::Display for RuleProblem {
             Self::TimeNotSingle(name) => {
                 write!(f, "event `{name}` has a count and cannot provide the time")
             }
-            Self::CauseInGroup => {
-                f.write_str("a rule in `first_match` requires `emit` instead of `cause`")
-            }
+            Self::CauseInGroup => f.write_str(
+                "a rule in `first_match` or `unique_match` requires `emit` instead of `cause`",
+            ),
             Self::BaseNotSingle(name) => write!(
                 f,
                 "event `{name}` has a count and cannot provide the entity of a rule in \
-                 `first_match`"
+                 `first_match` or `unique_match`"
             ),
             Self::ProvisionalCause => {
                 f.write_str("`provisional` requires `emit` instead of `cause`")

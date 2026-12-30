@@ -11,10 +11,10 @@ use std::mem::discriminant;
 use serde::Deserialize;
 
 use crate::{
-    Errors, Exception, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder,
-    Setting, Topology, TopologyError,
+    Errors, Exception, Field, Functions, Rule, RuleError, RuleProblem, RuleSet, Setting, Topology,
+    TopologyError,
 };
-use format::{Applied, RuleItem, RulesFile, TopologyFile};
+use format::{Applied, GroupType, RuleItem, RulesFile, TopologyFile};
 
 impl RuleSet {
     /// Reads and validates rules in YAML format. The [reference] describes the
@@ -328,19 +328,19 @@ fn read_rules(
         let mut ids = Vec::new();
         let mut disabled = Vec::new();
         let mut entries = Vec::new();
-        let mut groups: Vec<Vec<Rule>> = Vec::new();
+        let mut groups: Vec<(GroupType, Vec<Rule>)> = Vec::new();
         for item in file.rules {
             let line = item.referenced.line();
             match item.value {
                 RuleItem::Rule(entry) => entries.push((line, *entry, None)),
-                RuleItem::FirstMatch(group) => {
+                RuleItem::Group(group_type, group) => {
                     let of_group = group.into_iter();
                     entries.extend(
                         of_group.map(|entry| {
                             (entry.referenced.line(), entry.value, Some(groups.len()))
                         }),
                     );
-                    groups.push(Vec::new());
+                    groups.push((group_type, Vec::new()));
                 }
             }
         }
@@ -354,7 +354,7 @@ fn read_rules(
                     }
                     let alone = RuleSet::builder().functions(functions.clone());
                     let alone = match group {
-                        Some(_) => alone.first_match([rule.clone()]),
+                        Some(group) => groups[group].0.add(alone, vec![rule.clone()]),
                         None => alone.rule(rule.clone()),
                     };
                     if let Err(errors) = alone.build() {
@@ -363,7 +363,7 @@ fn read_rules(
                         }
                     }
                     match group {
-                        Some(group) => groups[group].push(rule),
+                        Some(group) => groups[group].1.push(rule),
                         None => rules = rules.rule(rule),
                     }
                 }
@@ -389,7 +389,9 @@ fn read_rules(
             }
             ids.push(id);
         }
-        rules = groups.into_iter().fold(rules, RuleSetBuilder::first_match);
+        for (group_type, group) in groups {
+            rules = group_type.add(rules, group);
+        }
         files.push(RuleFile {
             path: found.path(index).unwrap_or_default().to_owned(),
             name: file.meta.name,
