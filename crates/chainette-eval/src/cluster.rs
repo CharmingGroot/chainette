@@ -172,8 +172,12 @@ fn parse(alerts: &[&str], [events, objects, truth]: [&str; 3]) -> Result<Case, S
             AlertFile::Response { data } => data.alerts,
         });
     }
-    let truth: Truth =
-        serde_saphyr::from_str(truth).map_err(|error| format!("{TRUTH}: {error}"))?;
+    // Some files contain an alert with a repeated key. The alerts are not used.
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::options::DuplicateKeyPolicy::LastWins,
+    };
+    let truth = serde_saphyr::from_str_with_options(truth, options);
+    let truth: Truth = truth.map_err(|error| format!("{TRUTH}: {error}"))?;
     let truth = truth.spec.map_or(truth.groups, |spec| spec.groups);
     let mut cluster = Cluster::new(&all, &rows(OBJECTS, objects)?)?;
     cluster.add_events(&rows(EVENTS, events)?)?;
@@ -829,7 +833,7 @@ mod tests {
     fn both_formats_of_the_alerts_and_of_the_known_cause_are_read() {
         let alerts = json!([requests(1, "RequestLatency", "web")]);
         let response = json!({ "data": { "alerts": [requests(2, "RequestErrorRate", "web")] } });
-        let truth = "spec:\n  groups:\n    - { kind: Service, filter: [web], root_cause: true }";
+        let truth = "spec:\n  alerts: [{ id: a, id: b }]\n  groups:\n    - { kind: Service, filter: [web], root_cause: true }";
         let texts = [&*alerts.to_string(), &*response.to_string()];
         let case = parse(&texts, [&table(&[]), &table(&shop()), truth]).unwrap();
         assert_eq!(found(&case).len(), 2);
