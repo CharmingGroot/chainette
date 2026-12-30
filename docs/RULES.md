@@ -565,6 +565,73 @@ A rule is applied after the rules that create its events. The order in the file
 has no effect, except in [`first_match`](#first_match). Circular dependencies between rules
 are reported as errors.
 
+### Start and end
+
+Several connected rules can combine the start and the end of an activity. In the following
+example, a job reports its start, possibly several times, and then its completion or its
+failure. The result contains one `job_run` for each run and one `run_ended` for each run with an
+end:
+
+```yaml
+rules:
+  # A start is repeated if the job has started before and has not ended since.
+  - id: repeated-start
+    events:
+      - { as: previous, kind: job_started }
+      - { as: start, kind: job_started, once: true }
+      - { as: end, kinds: [job_completed, job_failed], count: 0 }
+    relate:
+      - { same: entity, of: [previous, start, end] }
+    time:
+      - { from: previous, to: start, min: 1ms, max: 1d }
+      - { from: previous, to: end, max: 1d }
+      - { from: end, to: start, max: 1d }
+    emit: { kind: repeated_start, entity: start, at: start }
+
+  # Each start that is not repeated begins a run.
+  - id: job-run
+    events:
+      - { as: start, kind: job_started }
+      - { as: repeated, kind: repeated_start, count: 0 }
+    relate:
+      - { same: entity, of: [start, repeated] }
+    time:
+      - { from: start, to: repeated, max: 0s }
+    emit: { kind: job_run, entity: start, at: start }
+
+  # Each run has one end, and each end belongs to one run.
+  - id: run-ended
+    events:
+      - { as: run, kind: job_run, once: true }
+      - { as: end, kinds: [job_completed, job_failed], once: true }
+    relate:
+      - { same: entity, of: [run, end] }
+    time:
+      - { from: run, to: end, max: 1d }
+    emit: { kind: run_ended, entity: run }
+```
+
+| Time | Event | Result |
+|---|---|---|
+| 01:00 | `job_started` | `job_run` |
+| 01:05 | `job_started` | `repeated_start` |
+| 01:20 | `job_completed` | `run_ended` for the run of 01:00 |
+| 02:00 | `job_started` | `job_run` |
+| 02:10 | `job_failed` | `run_ended` for the run of 02:00 |
+
+- In `repeated-start`, the two time limits of `end` select the ends between both starts. An end
+  between them begins a new run. Because of `min: 1ms`, two starts at the same time are two
+  runs. Without this limit, each of them would repeat the other, and neither would begin a run.
+- In `job-run`, `max: 0s` compares events of the same time. This requires `at: start` in
+  `repeated-start`.
+- In `run-ended`, [`once`](#once) for both entries prevents that a run has several ends, or that
+  an end belongs to several runs.
+- The limit of one day in `run-ended` is the maximum duration of a run. In `repeated-start`, it
+  is the maximum time between two starts of the same run.
+- Further rules can use `job_run`, for example with `count: 0` for an end within an hour. The
+  directory [examples/jobs](https://github.com/CharmingGroot/chainette/tree/main/examples/jobs)
+  contains such a rule with events and expected results.
+
 ## first_match
 
 `first_match` is an item of `rules` that contains an ordered list of rules. For each base

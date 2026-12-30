@@ -1,0 +1,47 @@
+as_of: 2026-01-05T05:30:00Z
+incidents: []
+created:
+  # The run of `backup` at 01:00 was reported three times.
+  - rule: repeated-start
+    event: { kind: repeated_start, entity: backup, at: 2026-01-05T01:05:00Z }
+    from: { previous: [s1], start: [s2], end: [] }
+  - rule: repeated-start
+    event: { kind: repeated_start, entity: backup, at: 2026-01-05T01:10:00Z }
+    from: { previous: [s2], start: [s3], end: [] }
+  - rule: repeated-start
+    event: { kind: repeated_start, entity: report, at: 2026-01-05T03:30:00Z }
+    from: { previous: [s5], start: [s6], end: [] }
+  - rule: job-run
+    event: { kind: job_run, entity: backup, at: 2026-01-05T01:00:00Z }
+    from: { start: [s1], repeated: [] }
+    used: true
+  - rule: job-run
+    event: { kind: job_run, entity: backup, at: 2026-01-05T02:00:00Z }
+    from: { start: [s4], repeated: [] }
+    used: true
+  - rule: job-run
+    event: { kind: job_run, entity: report, at: 2026-01-05T03:00:00Z }
+    from: { start: [s5], repeated: [] }
+    used: true
+  - rule: job-run
+    event: { kind: job_run, entity: cleanup, at: 2026-01-05T05:00:00Z }
+    from: { start: [s7], repeated: [] }
+  - rule: run-ended
+    event: { kind: run_ended, entity: backup, at: 2026-01-05T01:20:00Z }
+    from: { run: ["job-run#s1"], end: [c1] }
+  - rule: run-ended
+    event: { kind: run_ended, entity: backup, at: 2026-01-05T02:10:00Z }
+    from: { run: ["job-run#s4"], end: [f1] }
+  - rule: run-ended
+    event: { kind: run_ended, entity: report, at: 2026-01-05T04:40:00Z }
+    from: { run: ["job-run#s5"], end: [c3] }
+  - rule: run-overdue
+    event: { kind: run_overdue, entity: report, at: 2026-01-05T04:00:00Z }
+    from: { run: ["job-run#s5"], end: [] }
+# The run of `cleanup` is not overdue yet.
+pending:
+  - rule: run-overdue
+    until: 2026-01-05T06:00:00Z
+    from: { run: ["job-run#s7"], end: [] }
+# The second end of the same run.
+unexplained: [c2]

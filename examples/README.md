@@ -1,6 +1,6 @@
 # Examples
 
-The examples contain synthetic data from four domains. The following command
+The examples contain synthetic data from five domains. The following command
 applies the rules of a directory to its events and compares the result with
 `expected.yaml`:
 
@@ -17,6 +17,7 @@ is `--rules rules`. [docs/CLI.md](../docs/CLI.md) describes the command and the 
 | [servers](servers) | absent events, a created event as a cause, links |
 | [factory](factory) | numeric limits, groups, comparison with a group, a cause over two rules, a directory with rule files |
 | [orders](orders) | relation by value, excluded values, pending time limits |
+| [jobs](jobs) | connected rules for the start and the end of a run, repeated events, `once`, pending time limits |
 | [network](network) | groups, impact of a failure, causes without an event, a tie, clock differences |
 
 | File | Content |
