@@ -1,6 +1,6 @@
 {
   "name": "chainette",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Write, validate, debug and test chainette correlation rules",
   "author": {
     "name": "CharmingGroot",

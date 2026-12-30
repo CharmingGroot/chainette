@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.5.0 (2026-12-30)
+
 ### Added
 
 - `chainette`: `first_match` in rule files and `RuleSetBuilder::first_match` define an ordered
