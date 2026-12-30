@@ -45,6 +45,12 @@ pub(crate) fn warnings(
                 add(missing(&selected, &Field::value(&sum.value), topology));
             }
         }
+        if let Some(name) = &rule.prefer_largest
+            && pattern.name == *rule.base()
+        {
+            add(text_value(&selected, name));
+            add(missing(&selected, &Field::value(name), topology));
+        }
         for limit in &pattern.limits {
             if let Some(peers) = &limit.peers {
                 add(missing(&selected, &Field::group(&peers.group), topology));

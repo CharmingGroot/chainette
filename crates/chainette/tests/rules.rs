@@ -415,6 +415,11 @@ fn each_invalid_rule_has_a_specific_problem() {
             vec![NoEffect(name("a"))],
         ),
         (
+            "preferred value without a cause",
+            alone(a()).prefer_largest("x"),
+            vec![PreferLargestWithoutCause],
+        ),
+        (
             "silent event that is not the cause",
             pair(a(), b().or_silent()).relate(Relation::linked("uses", "a", "b")),
             vec![SilentNotCause(name("b"))],
@@ -621,6 +626,14 @@ fn an_empty_name_is_reported_with_its_key() {
         ),
         (linked(Relation::linked("", "a", "b")), "linked", None),
         (linked(Relation::cut_off("", "a", "b")), "cut_off", None),
+        (
+            rule(Outcome::cause("a"), a())
+                .event(Pattern::one("b").kind("x"))
+                .time(TimeLimit::new("a", "b", hour))
+                .prefer_largest(" "),
+            "prefer_largest",
+            None,
+        ),
         (rule(Outcome::emit("", "a"), a()), "emit", None),
         (rule(emit().keep(""), a()), "keep", None),
         (

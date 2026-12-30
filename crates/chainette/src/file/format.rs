@@ -200,6 +200,8 @@ pub(super) struct RuleEntry {
     #[serde(default)]
     time: Vec<TimeEntry>,
     cause: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    prefer_largest: Option<String>,
     emit: Option<EmitEntry>,
 }
 
@@ -463,6 +465,9 @@ impl RuleEntry {
         let mut rule = Rule::new(self.id, outcome);
         if let Some(version) = self.version {
             rule = rule.with_version(version);
+        }
+        if let Some(value) = self.prefer_largest {
+            rule = rule.prefer_largest(value);
         }
         if self.provisional {
             rule = rule.provisional();

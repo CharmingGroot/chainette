@@ -156,6 +156,7 @@ rules:
             "tied": 1,
             "events": ["2"],
             "links": [{ "cause": "1", "effect": "2", "rule": "slow", "version": 4 }],
+            "prefer_largest": null,
         }],
         "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [],
@@ -833,6 +834,47 @@ rules:
     for text in ["<script", "<b>", "<i>", "http://", "https://", "url("] {
         assert!(!html.contains(text), "{text}");
     }
+}
+
+#[test]
+fn the_value_that_selected_a_cause_is_printed() {
+    let rules = "
+rules:
+  - id: delay
+    events: [{ as: s, kind: short }, { as: l, kind: late }]
+    relate: [{ same: order, of: [s, l] }]
+    time: [{ from: s, to: l, max: 1d }]
+    cause: s
+    prefer_largest: <items>
+";
+    let line = |id: &str, kind: &str, items: &str| {
+        format!(
+            "{{\"id\": \"{id}\", \"at\": \"2026-01-05T10:00:00Z\", \"kind\": \"{kind}\", \"entity\": \"{id}\", \"values\": {{\"order\": 7{items}}}}}\n"
+        )
+    };
+    let events = line("a", "short", ", \"<items>\": 3")
+        + &line("b", "short", ", \"<items>\": 900.5")
+        + &line("c", "short", ", \"<items>\": 3")
+        + &line("d", "late", "");
+    let (rules, page) = (file("largest.yaml", rules), file("largest.html", ""));
+    let options = ["run", "--rules", &rules, "--html", &page];
+    let (code, text, error) = result(&run_with_input(&options, &events));
+    assert_eq!((code, error.as_str()), (0, ""));
+    let expected = "  selected by the largest <items>: 900.5 (b), 3 (a), 3 (c)\n";
+    assert!(text.contains(expected), "{text}");
+    let html = fs::read_to_string(&page).unwrap();
+    let expected = "Of 3 equal causes, it has the largest &lt;items&gt;: 900.5, followed by 3.";
+    assert!(html.contains(expected), "{html}");
+
+    let (_, text, _) = result(&run_with_input(
+        &["run", "--rules", &rules, "--json"],
+        &events,
+    ));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        found["incidents"][0]["prefer_largest"],
+        serde_json::json!({ "value": "<items>", "causes": { "a": 3.0, "b": 900.5, "c": 3.0 } })
+    );
 }
 
 #[test]

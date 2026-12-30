@@ -129,6 +129,9 @@ fn empty_names(rule: &Rule, found: &mut Vec<RuleProblem>) {
         }
     };
     check(&rule.id, "id", None);
+    if let Some(name) = &rule.prefer_largest {
+        check(name, "prefer_largest", None);
+    }
     for pattern in &rule.patterns {
         check(&pattern.name, "as", None);
         let of = Some(pattern);
@@ -423,6 +426,9 @@ fn outcome(rule: &Rule, found: &mut Vec<RuleProblem>) {
             }
         }
         Outcome::Emit { ref at, .. } => {
+            if rule.prefer_largest.is_some() {
+                found.push(RuleProblem::PreferLargestWithoutCause);
+            }
             if pattern.quantity == Quantity::None {
                 found.push(RuleProblem::AbsentEntity(name.clone()));
             }

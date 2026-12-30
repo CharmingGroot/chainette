@@ -11,8 +11,9 @@ use crate::rules::{Base, Period};
 use crate::select::contains_alone;
 use crate::{
     Cause, Disabled, Errors, Event, EventError, Exception, Excluded, Finding, IgnoredValue,
-    Incident, Link, Outcome, Pattern, Pending, Provisional, Quantity, Report, Rule, RuleError,
-    RuleSet, SkipReason, Skipped, TimeSpan, Timestamp, Topology, Value, Warning, warnings,
+    Incident, Link, Number, Outcome, Pattern, Pending, Preference, Provisional, Quantity, Report,
+    Rule, RuleError, RuleSet, SkipReason, Skipped, TimeSpan, Timestamp, Topology, Value, Warning,
+    warnings,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -177,6 +178,7 @@ impl Correlator {
         for &(cause, effect, _) in &links {
             graph.effects.entry(cause).or_default().insert(effect);
         }
+        graph.preferences = self.preferences(&events, &links);
         let groups = graph.groups();
         Ok(Report {
             as_of,
@@ -546,6 +548,28 @@ impl Correlator {
             .collect()
     }
 
+    /// Returns the value to compare for each cause that has it. All rules that link the cause
+    /// must name the same value.
+    fn preferences(
+        &self,
+        events: &[Event],
+        links: &BTreeSet<(usize, usize, usize)>,
+    ) -> BTreeMap<usize, (String, Number)> {
+        let mut names: BTreeMap<usize, BTreeSet<Option<&String>>> = BTreeMap::new();
+        for &(cause, _, rule) in links {
+            let name = self.rules.rules()[rule].prefer_largest.as_ref();
+            names.entry(cause).or_default().insert(name);
+        }
+        let preferences = names.into_iter().filter_map(|(cause, mut names)| {
+            let name = names.pop_first().flatten().filter(|_| names.is_empty())?;
+            match events.get(cause)?.value(name)? {
+                Value::Number(number) => Some((cause, (name.clone(), *number))),
+                Value::Text(_) => None,
+            }
+        });
+        preferences.collect()
+    }
+
     fn incidents(
         &self,
         events: &[Event],
@@ -610,6 +634,14 @@ impl Correlator {
                 tied: group.tied,
                 events: ids(group.events.into_iter().collect()),
                 links: links.into_iter().map(|(_, link)| link).collect(),
+                prefer_largest: group.compared.map(|compared| Preference {
+                    value: compared.value,
+                    causes: compared
+                        .causes
+                        .into_iter()
+                        .map(|(cause, number)| (id(cause), number))
+                        .collect(),
+                }),
             };
             incidents.push((first, incident));
         }

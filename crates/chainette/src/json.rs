@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use serde::ser::{Serialize, SerializeStruct, Serializer};
@@ -5,8 +6,8 @@ use serde::ser::{Serialize, SerializeStruct, Serializer};
 use crate::{
     Cause, Changed, ChangedPart, Condition, ConditionState, ConditionValue, Diff, Differences,
     Disabled, Event, EventError, Excluded, Explanation, Finding, IgnoredValue, Impact, Incident,
-    Link, Pending, Provisional, RemovalReason, Removed, Report, Setting, SkipReason, Skipped,
-    Value, Warning, WarningKind,
+    Link, Number, Pending, Preference, Provisional, RemovalReason, Removed, Report, Setting,
+    SkipReason, Skipped, Value, Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -47,6 +48,12 @@ object!(Incident, |incident| {
     tied: incident.tied,
     events: incident.events,
     links: incident.links,
+    prefer_largest: incident.prefer_largest,
+});
+
+object!(Preference, |preference| {
+    value: preference.value,
+    causes: Numbers(&preference.causes),
 });
 
 object!(Cause, |cause| {
@@ -270,6 +277,15 @@ impl Serialize for Values<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let values = self.0.values().iter();
         serializer.collect_map(values.map(|(name, value)| (name, Scalar(value))))
+    }
+}
+
+struct Numbers<'a>(&'a BTreeMap<String, Number>);
+
+impl Serialize for Numbers<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let numbers = self.0.iter();
+        serializer.collect_map(numbers.map(|(name, number)| (name, number.get())))
     }
 }
 

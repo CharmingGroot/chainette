@@ -16,6 +16,13 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `prefer_largest` in rule files and `Rule::prefer_largest` decide between equal causes
+  by a value of their events. `Incident::prefer_largest` and the key `prefer_largest` of the
+  JSON output contain the compared numbers (#104)
+- `chainette-cli`: `run` and the HTML report show the value that selected the cause (#104)
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

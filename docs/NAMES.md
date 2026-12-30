@@ -156,6 +156,7 @@ the parameter of this name.
 | `parts` | diff | names of the parts with a difference |
 | `peers` | rule file | comparison of a value with the other members of a group |
 | `pending` | report | matches that are not decided yet |
+| `prefer_largest` | report, rule file | value that decides between equal causes. In the report, the numbers that were compared |
 | `previous` | diff | report of the previous evaluation, or the id of a result in it |
 | `provisional` | report, rule file | results before their decision |
 | `ratio` | explain, rule file | limit for the ratio between a value and the median |
@@ -221,7 +222,8 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 `Exception`,
 `Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`, `FileProblem`,
 `Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`, `Link`, `LinkEnd`,
-`Number`, `Operator`, `Outcome`, `Pattern`, `Peers`, `Pending`, `Provisional`, `Quantity`, `Relation`,
+`Number`, `Operator`, `Outcome`, `Pattern`, `Peers`, `Pending`,
+`Preference`, `Provisional`, `Quantity`, `Relation`,
 `RemovalReason`, `Removed`, `Report`, `ReportFile`, `Rule`, `RuleError`, `RuleFile`,
 `RuleProblem`, `RuleSet`, `RuleSetBuilder`, `Setting`, `Settings`, `SkipReason`, `Skipped`, `TimeLimit`,
 `TimeSpan`, `Timestamp`, `TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`,

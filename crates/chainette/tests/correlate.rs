@@ -1163,6 +1163,283 @@ fn the_cause_with_the_most_events_is_selected() {
     }
 }
 
+const PREFER_LARGEST: &str = "
+rules:
+  - id: x
+    events: [{ as: c, kind: x }, { as: e, kinds: [e, f], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: size
+  - id: y
+    events: [{ as: c, kinds: [y, h] }, { as: e, kind: e, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: size
+  - id: weight
+    events: [{ as: c, kind: w }, { as: e, kind: e, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: weight
+  - id: without
+    events: [{ as: c, kinds: [v, u] }, { as: e, kind: e, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+  - id: also-with
+    events: [{ as: c, kind: v }, { as: e, kind: e, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: size
+  - id: mutual
+    events: [{ as: c, kind: m }, { as: e, kinds: [m, e], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, min: -10m, max: 10m }]
+    cause: c
+    prefer_largest: size
+  - id: pair
+    events: [{ as: p, kind: p, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: entity, of: [p] }]
+    emit: { kind: pair, entity: p, keep: [size] }
+  - id: after-pair
+    events: [{ as: c, kind: pair }, { as: e, kind: e, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: size
+  - id: copied
+    events: [{ as: h, kind: h }]
+    emit: { kind: copy, entity: h, keep: [size] }
+  - id: after-copy
+    events: [{ as: c, kind: copy }, { as: e, kinds: [h, e], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: size
+";
+
+#[test]
+fn the_largest_value_decides_between_equal_causes() {
+    let cases: [(&[&str], &[&str], Option<&str>); 18] = [
+        (
+            &["x1 0 x a size=2", "y1 1 y a size=45", "e1 4 e a"],
+            &["y1 (x1): e1", ""],
+            Some("size x1=2 y1=45"),
+        ),
+        (
+            &["x1 0 x a size=-1", "x2 1 x a size=-2.5", "e1 4 e a"],
+            &["x1 (x2): e1", ""],
+            Some("size x1=-1 x2=-2.5"),
+        ),
+        // The number of explained events is compared first.
+        (
+            &["x1 0 x a size=2", "x2 5 x a size=9", "e1 4 e a", "e2 6 e a"],
+            &["x1 (x2): e1 e2", ""],
+            None,
+        ),
+        // The remaining event of the other cause forms a separate incident.
+        (
+            &[
+                "x1 0 x a size=9",
+                "x2 5 x a size=2",
+                "e1 4 e a",
+                "e2 6 e a",
+                "e3 12 e a",
+            ],
+            &["x1 (x2): e1 e2", "x2: e3", ""],
+            Some("size x1=9 x2=2"),
+        ),
+        // Causes with the same largest value remain tied.
+        (
+            &[
+                "x1 0 x a size=5",
+                "x2 1 x a size=5",
+                "x3 2 x a size=1",
+                "e1 4 e a",
+            ],
+            &["x1 = x2 (x3): e1", ""],
+            Some("size x1=5 x2=5 x3=1"),
+        ),
+        (
+            &["x1 0 x a size=5", "x2 1 x a size=5", "e1 4 e a"],
+            &["x1 = x2: e1", ""],
+            None,
+        ),
+        // The created event has the value of the event that it was created from.
+        (
+            &["h1 0 h a size=9", "x1 1 x a size=2", "e1 4 e a", "f1 5 f a"],
+            &["h1 = copied#h1 (x1): h1 e1", "x1: f1", ""],
+            Some("size copied#h1=9 h1=9 x1=2"),
+        ),
+        // The third cause has no event in common with the first one.
+        (
+            &[
+                "x1 0 x a size=5",
+                "x2 8 x a size=1",
+                "x3 16 x a size=5",
+                "e1 4 e a",
+                "e2 9 e a",
+                "e3 17 e a",
+                "e4 22 e a",
+            ],
+            &["x1 (x2): e1 e2", "x3 (x2): e3 e4", ""],
+            Some("size x1=5 x2=1 x3=5"),
+        ),
+        // No value, or a text.
+        (
+            &["x1 0 x a size=2", "x2 1 x a", "e1 4 e a"],
+            &["x1 = x2: e1", ""],
+            None,
+        ),
+        (
+            &["x1 0 x a size=2", "x2 1 x a size=large", "e1 4 e a"],
+            &["x1 = x2: e1", ""],
+            None,
+        ),
+        // Rules with different values, and rules without the key.
+        (
+            &["x1 0 x a size=2", "w1 1 w a size=3 weight=4", "e1 4 e a"],
+            &["w1 = x1: e1", ""],
+            None,
+        ),
+        (
+            &["x1 0 x a size=2", "u1 1 u a size=3", "e1 4 e a"],
+            &["u1 = x1: e1", ""],
+            None,
+        ),
+        (
+            &["x1 0 x a size=2", "v1 1 v a size=3", "e1 4 e a"],
+            &["v1 = x1: e1", ""],
+            None,
+        ),
+        // A single cause is not compared.
+        (
+            &["x1 0 x a size=2", "e1 4 e a", "y1 0 y b size=3", "e2 4 e b"],
+            &["x1: e1", "y1: e2", ""],
+            None,
+        ),
+        // Two events that explain each other.
+        (
+            &["m1 0 m a size=2", "m2 1 m a size=3", "e1 4 e a"],
+            &["m2 (m1): m1 e1", ""],
+            Some("size m1=2 m2=3"),
+        ),
+        (
+            &["m1 0 m a size=2", "m2 1 m a size=3"],
+            &["m2 (m1): m1", ""],
+            Some("size m1=2 m2=3"),
+        ),
+        // The value of a created event.
+        (
+            &[
+                "x1 0 x a size=2",
+                "p1 0 p a size=1",
+                "p2 1 p a size=7",
+                "e1 4 e a",
+            ],
+            &["pair#p1 (x1): e1", ""],
+            Some("size pair#p1=7 x1=2"),
+        ),
+        (
+            &[
+                "x1 0 x a size=8",
+                "p1 0 p a size=1",
+                "p2 1 p a size=7",
+                "e1 4 e a",
+            ],
+            &["x1 (pair#p1): e1", ""],
+            Some("size pair#p1=7 x1=8"),
+        ),
+    ];
+    for (events, expected, compared) in cases {
+        let report = run_in("{}", PREFER_LARGEST, events, 60);
+        assert_eq!(incidents(&report), expected, "{events:?}");
+        let preference = report.incidents()[0].prefer_largest().map(|preference| {
+            let causes = preference.causes().iter();
+            let causes = causes.map(|(id, number)| format!(" {id}={}", number.get()));
+            preference.value().to_owned() + &causes.collect::<String>()
+        });
+        assert_eq!(preference.as_deref(), compared, "{events:?}");
+        let reversed: Vec<&str> = events.iter().rev().copied().collect();
+        assert_eq!(run_in("{}", PREFER_LARGEST, &reversed, 60), report);
+    }
+}
+
+#[test]
+fn a_cause_without_an_event_remains_tied() {
+    let rules = "
+rules:
+  - id: cut
+    events: [{ as: f, kind: fault, silent: allowed }, { as: d, kind: down, count: { gte: 1 } }]
+    relate: [{ cut_off: wire, from: f, to: d }]
+    time: [{ from: f, to: d, max: 5m }]
+    cause: f
+    prefer_largest: size
+";
+    let topology =
+        "{ undirected: [wire], origins: [root], links: [[root, wire, hub], [hub, wire, a]] }";
+    let report = run_in(topology, rules, &["d1 0 down a"], 60);
+    assert_eq!(report.incidents()[0].selected().len(), 2);
+    let events = [
+        "f1 0 fault hub size=1",
+        "f2 0 fault a size=2",
+        "d1 1 down a",
+    ];
+    let report = run_in(topology, rules, &events, 60);
+    assert_eq!(incidents(&report), ["f2 (f1): d1", ""]);
+}
+
+#[test]
+fn a_preferred_value_only_affects_ties() {
+    let without = PREFER_LARGEST.replace("    prefer_largest: size\n", "");
+    let without = without.replace("    prefer_largest: weight\n", "");
+    let mut seed: u64 = 11;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let explained = |report: &Report| -> BTreeSet<String> {
+        let incidents = report.incidents().iter();
+        let ids = incidents.flat_map(|incident| {
+            let causes = incident.causes().iter().map(|cause| cause.id().to_owned());
+            causes.chain(incident.events().iter().cloned())
+        });
+        ids.collect()
+    };
+    let (mut same, mut resolved) = (0, 0);
+    for _ in 0..300 {
+        let events: Vec<String> = (0..3 + random(8))
+            .map(|i| {
+                let kind = ["x", "y", "w", "m", "p", "h", "e", "e", "e", "f"][random(10) as usize];
+                let (at, size) = (random(20), random(4));
+                format!("{kind}{i} {at} {kind} a size={size} weight={size}")
+            })
+            .collect();
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
+        let report = run_in("{}", PREFER_LARGEST, &events, 60);
+        let before = run_in("{}", &without, &events, 60);
+        assert_eq!(explained(&report), explained(&before), "{events:?}");
+        assert_eq!(report.unexplained(), before.unexplained(), "{events:?}");
+        let mut of_incidents: Vec<&String> = Vec::new();
+        for incident in report.incidents() {
+            of_incidents.extend(incident.events());
+        }
+        let distinct: BTreeSet<&String> = of_incidents.iter().copied().collect();
+        assert_eq!(distinct.len(), of_incidents.len(), "{events:?}");
+        if before.incidents().iter().any(Incident::is_tied) {
+            let mut incidents = report.incidents().iter();
+            resolved += usize::from(incidents.any(|one| one.prefer_largest().is_some()));
+        } else {
+            assert_eq!(incidents(&report), incidents(&before), "{events:?}");
+            same += 1;
+        }
+    }
+    assert!(same > 50 && resolved > 50, "{same} {resolved}");
+}
+
 #[test]
 fn a_cause_does_not_explain_itself_over_a_created_event() {
     let rules = "

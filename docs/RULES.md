@@ -522,7 +522,8 @@ rules:
 
 `cause: a` defines `a` as the cause of all other events of the rule. The entry
 must not have a `count`. The section [Result](#result) describes the selection
-between several causes.
+between several causes, and [prefer_largest](#prefer_largest) selects one of several equal causes
+by a value.
 
 `emit` creates an event that other rules can use:
 
@@ -1111,8 +1112,9 @@ If several causes explain the same event, they are ranked as follows:
 1. The cause that explains the most input events is selected.
 2. If the numbers are equal, a cause with an event ranks higher than a cause
    without an event.
-3. If the causes are still equal, the incident is reported as a tie with all of
-   these causes.
+3. If the causes are still equal and their rules contain [`prefer_largest`](#prefer_largest), the
+   causes with the largest value are selected.
+4. If several causes remain, the incident is reported as a tie with all of these causes.
 
 Each explained event belongs to one incident. The incident also lists the other
 causes that explain at least one of its events. If such a cause explains further
@@ -1167,6 +1169,43 @@ rules:
 - Without the third rule, the change and the restart are tied.
 - The entry `errors` in the third rule is optional. Without it, each change that restarts a server is
   reported as an incident, even if no errors occur.
+
+If the two events are independent of each other, [`prefer_largest`](#prefer_largest) can select one
+of them by a value.
+
+### prefer_largest
+
+Two suppliers deliver parts for the same order. One of them delivers 3 items too few and the other
+900, and the order is late. Both deliveries explain the late order equally well.
+`prefer_largest` next to `cause` names a value of the cause. If several causes are equal, the
+cause with the largest number in this value is selected:
+
+```yaml
+rules:
+  - id: shortage-delays-order
+    events:
+      - { as: shortage, kind: delivery_short }
+      - { as: late, kind: order_late }
+    relate: [{ same: order_id, of: [shortage, late] }]
+    time: [{ from: shortage, to: late, max: 2d }]
+    cause: shortage
+    prefer_largest: missing_items
+```
+
+- The value is only compared between causes that explain the same number of events. A cause that
+  explains more events is selected regardless of its value.
+- If several causes have the largest number, they remain tied, and the causes with a smaller number
+  are not selected. For example, an event and the event that `emit` creates from it have the same
+  number if the value is in `keep`.
+- All causes remain tied if one of them has no event or no number in this value.
+- All rules that link the equal causes to events must name the same value. Otherwise, all causes
+  remain tied.
+- The numbers are compared without a unit. The values of all kinds of causes that can be equal must
+  therefore have the same meaning, for example a number of items or a multiple of the usual value.
+- The incident contains the name of the value and the number of each equal cause. The other causes
+  remain in the list of possible causes. If they explain further events, these events form a separate
+  incident.
+- A cause created with `emit` has the value if the rule that creates it contains the value in `keep`.
 
 ### Ids of results
 
@@ -1305,8 +1344,8 @@ match, without an error message. The result contains a warning in the following 
 | Warning | Reported if |
 |---|---|
 | unknown entity | an entry in `linked` or `cut_off` has an event at an entity that the topology does not contain |
-| text instead of a number | an event has a text for a value in `value` or `sum` |
-| missing field | none of the events of an entry has the value or the tag of a relation, a limit or `distinct`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
+| text instead of a number | an event has a text for a value in `value`, `sum` or `prefer_largest` |
+| missing field | none of the events of an entry has the value or the tag of a relation, a limit, `distinct` or `prefer_largest`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
 | mixed types | `same`, `different` or `shared` compares a number with a text of the same form, such as `7` and `"7"` |
 | multiple matches | several rules of [`unique_match`](#unique_match) match the same event |
 

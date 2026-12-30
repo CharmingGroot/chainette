@@ -613,6 +613,8 @@ pub struct Rule {
     pub(crate) relations: Vec<Relation>,
     pub(crate) times: Vec<TimeLimit>,
     pub(crate) outcome: Outcome,
+    /// The name of the value that is compared if several causes are equal.
+    pub(crate) prefer_largest: Option<String>,
     pub(crate) is_provisional: bool,
     is_enabled: bool,
     /// The period of the events of the base pattern.
@@ -629,6 +631,7 @@ impl Rule {
             relations: Vec::new(),
             times: Vec::new(),
             outcome,
+            prefer_largest: None,
             is_provisional: false,
             is_enabled: true,
             valid: Period::default(),
@@ -675,6 +678,54 @@ impl Rule {
     /// ```
     pub fn provisional(mut self) -> Self {
         self.is_provisional = true;
+        self
+    }
+
+    /// Selects the cause with the largest number in this value if several causes explain the same
+    /// number of events. This setting requires [`Outcome::Cause`].
+    ///
+    /// Causes with the same largest number remain tied. All causes remain tied if one of them has
+    /// no event or no number in this value, or if not all rules that link these causes to events
+    /// name the same value. The numbers are compared without a unit.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Count, Event, Number, Outcome, Pattern, Relation, Rule, RuleSet, TimeLimit,
+    ///     TimeSpan, Timestamp, Topology,
+    /// };
+    ///
+    /// let stops_line = Rule::new("overheating-stops-line", Outcome::cause("machine"))
+    ///     .event(Pattern::one("machine").kind("overheated"))
+    ///     .event(Pattern::many("stop", Count::at_least(1)).kind("line_stopped"))
+    ///     .relate(Relation::linked("feeds", "machine", "stop"))
+    ///     .time(TimeLimit::new("machine", "stop", TimeSpan::from_mins(10)))
+    ///     .prefer_largest("degrees_over_limit");
+    /// let rules = RuleSet::builder().rule(stops_line).build()?;
+    /// let topology = Topology::builder()
+    ///     .link("press-1", "feeds", "line-a")
+    ///     .link("press-2", "feeds", "line-a")
+    ///     .build()?;
+    ///
+    /// let minute = |minute: i64| Timestamp::from_millis(minute * 60_000);
+    /// let overheated = |id: &str, press: &str, degrees: f64| {
+    ///     let degrees = Number::new(degrees).expect("a finite number");
+    ///     Event::new(id, "overheated", press, minute(0)).with_value("degrees_over_limit", degrees)
+    /// };
+    /// let events = [
+    ///     overheated("e1", "press-1", 2.0),
+    ///     overheated("e2", "press-2", 45.0),
+    ///     Event::new("e3", "line_stopped", "line-a", minute(4)),
+    /// ];
+    /// let report = Correlator::new(rules, topology)?.run(events, minute(60))?;
+    ///
+    /// let incident = &report.incidents()[0];
+    /// assert_eq!(incident.selected().len(), 1);
+    /// assert_eq!(incident.selected()[0].entity(), "press-2");
+    /// assert_eq!(incident.prefer_largest().unwrap().value(), "degrees_over_limit");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn prefer_largest(mut self, value: impl Into<String>) -> Self {
+        self.prefer_largest = Some(value.into());
         self
     }
 
