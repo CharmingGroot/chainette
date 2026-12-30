@@ -77,6 +77,8 @@ chainette is at version 0.x.
   rules of which at most one is expected to match an event. If several rules match, the report
   contains a warning with their ids. The warnings of the JSON output have the new key `rules`
   (#64)
+- `chainette`: `Topology::from_yaml_files` reads a topology from several texts (#56)
+- `chainette-cli`, `chainette-server`: the option `--topology` accepts a directory (#56)
 
 ### Changed
 
@@ -93,6 +95,10 @@ chainette is at version 0.x.
   satisfied conditions before the failed one, such as `at least 3 events: 1 events`. Counts and
   sums now include all events of the combination, and entries without a given event list their
   events (#68)
+- `chainette`: topology files with more than 62,499 links and rule files with more than
+  approximately 5,800 rules were rejected. The limit depended on the version of the YAML parser.
+  A file can now contain up to 2,000,000 keys and values, which corresponds to approximately
+  500,000 links, and the error for a larger file describes the limit (#56)
 
 ## 0.4.0 (2026-12-28)
 

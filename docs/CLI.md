@@ -4,7 +4,7 @@
 the results of the library.
 
 ```text
-chainette check --rules <path> [--topology <file>] [--settings <file>]
+chainette check --rules <path> [--topology <path>] [--settings <file>]
 chainette run --rules <path> [options] [events]
 chainette test --rules <path> [options] <events> <expected>
 chainette explain --rules <path> [options] <events> [id]...
@@ -15,7 +15,7 @@ chainette diff [--json] <previous> <current>
 | Option | Commands | Description |
 |---|---|---|
 | `--rules <path>` | all except `diff` | rule file, or directory with [rule files](#rule-files), required |
-| `--topology <file>` | all except `diff` | topology file, required if the rules use links or groups |
+| `--topology <path>` | all except `diff` | topology file, or directory with [topology files](#rule-files), required if the rules use links or groups |
 | `--settings <file>` | all except `diff` | file with values that replace the default values of the [settings](RULES.md#settings) |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
@@ -55,6 +55,9 @@ chainette run --rules rules --topology topology.yaml events.jsonl
 - A YAML file that is not a rule file, such as a topology file, is reported as an error.
 
 [RULES.md](RULES.md#several-files) describes how the files are combined.
+
+If `--topology` is a directory, its files are selected in the same way and form one topology.
+The rules and the topology require different directories.
 
 ## Events
 
@@ -188,7 +191,8 @@ chainette run --rules rules.yaml --topology topology.yaml --html report.html eve
 
 The file contains no scripts and loads no other files. It can be opened in a browser
 without a server and without network access. An existing file is replaced, unless it is
-an input file. The file cannot be inside a directory given with `--rules`.
+an input file. The file cannot be inside a directory given with `--rules` or
+`--topology`.
 
 For each incident, the report contains:
 

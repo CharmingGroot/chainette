@@ -58,7 +58,7 @@ the parameter of this name.
 | `cause` | report, rule file | entry that explains the others. In a link, the id of the cause |
 | `causes` | diff, report | possible causes of an incident |
 | `chainette-excluded-lines` | header | number of lines that `skip_invalid` excluded |
-| `chainette-rules-digest` | header | SHA-256 of the rule files, the topology file and the settings file |
+| `chainette-rules-digest` | header | SHA-256 of the rule files, the topology files and the settings file |
 | `chainette-skipped-rules` | header | number of skipped rules |
 | `changed` | diff | continued results with a difference |
 | `check` | command, path | validates rules |
@@ -192,7 +192,7 @@ the parameter of this name.
 | `time` | explain, rule file | time limits of a rule |
 | `timeout` | service option | time limit of a request |
 | `to` | explain, rule file, topology file | end of a time limit, a relation or a link |
-| `topology` | option, service option | path of the topology file |
+| `topology` | option, service option | path of the topology file, or of the directory with topology files |
 | `type` | diff, explain, rule file | type of a rule file, of a condition or of a removal |
 | `unchanged` | diff | continued results without a difference |
 | `undirected` | topology file | kinds of links that apply in both directions |

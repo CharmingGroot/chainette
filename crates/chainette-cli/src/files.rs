@@ -33,7 +33,7 @@ pub fn text(path: &str) -> Result<String, String> {
 pub struct Paths {
     /// The rule file, or the directory with rule files.
     pub rules: String,
-    /// The topology file.
+    /// The topology file, or the directory with topology files.
     pub topology: Option<String>,
     /// The file with the values of the settings.
     pub settings: Option<String>,
@@ -76,10 +76,11 @@ pub fn rules(paths: &Paths) -> Result<Rules, String> {
     }
 }
 
-fn read_rules(path: &str, settings: &Settings) -> Result<Rules, String> {
+/// Reads a YAML file, or all YAML files of a directory in the order of their paths.
+fn yaml_texts(path: &str) -> Result<Vec<(String, String)>, String> {
     let mut paths = Vec::new();
     if path != "-" && Path::new(path).is_dir() {
-        add_rule_files(Path::new(path), &mut Vec::new(), &mut paths)?;
+        add_yaml_files(Path::new(path), &mut Vec::new(), &mut paths)?;
         if paths.is_empty() {
             return Err(format!("{path}: the directory contains no YAML file"));
         }
@@ -98,6 +99,11 @@ fn read_rules(path: &str, settings: &Settings) -> Result<Rules, String> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
+    Ok(texts)
+}
+
+fn read_rules(path: &str, settings: &Settings) -> Result<Rules, String> {
+    let texts = yaml_texts(path)?;
     let named = texts.iter().map(|(path, text)| (path.as_str(), text));
     let rules = RuleSet::from_yaml_files_with(named, Functions::new(), settings);
     let (rules, files) = rules.map_err(|errors| {
@@ -117,7 +123,7 @@ fn read_rules(path: &str, settings: &Settings) -> Result<Rules, String> {
 
 /// Adds the YAML files of a directory and its subdirectories. Hidden entries are
 /// skipped. `parents` contains the directories that are being read.
-fn add_rule_files(
+fn add_yaml_files(
     directory: &Path,
     parents: &mut Vec<PathBuf>,
     paths: &mut Vec<String>,
@@ -138,7 +144,7 @@ fn add_rule_files(
             continue;
         }
         if path.is_dir() {
-            add_rule_files(&path, parents, paths)?;
+            add_yaml_files(&path, parents, paths)?;
             continue;
         }
         let is_yaml = path.extension().is_some_and(|extension| {
@@ -160,10 +166,18 @@ fn settings(path: &str) -> Result<(Settings, String), String> {
     Ok((settings.with_path(path), text))
 }
 
-fn topology(path: &str) -> Result<(Topology, String), String> {
-    let text = text(path)?;
-    let topology = Topology::from_yaml(&text).map_err(|errors| located(path, &errors))?;
-    Ok((topology, text))
+/// Reads a topology file, or all topology files of a directory, with the texts of the files.
+fn topology(path: &str) -> Result<(Topology, Vec<String>), String> {
+    let texts = yaml_texts(path)?;
+    let named = texts.iter().map(|(path, text)| (path, text));
+    let topology = Topology::from_yaml_files(named).map_err(|errors| {
+        let lines = errors.as_slice().iter().map(|error| match error.path() {
+            Some(_) => printable(&error.to_string()),
+            None => format!("{path}: {}", printable(&error.to_string())),
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    })?;
+    Ok((topology, texts.into_iter().map(|(_, text)| text).collect()))
 }
 
 /// A correlator with the files that define it.
@@ -173,7 +187,7 @@ pub struct Loaded {
     pub correlator: Correlator,
     /// The metadata of the rule files.
     pub files: Vec<RuleFile>,
-    /// The texts of the rule files, of the topology file and of the settings file.
+    /// The texts of the rule files, of the topology files and of the settings file.
     pub texts: Vec<String>,
 }
 
@@ -196,8 +210,8 @@ pub fn load(paths: &Paths) -> Result<Loaded, String> {
         mut texts,
         settings,
     } = rules;
-    let (topology, text) = topology.unzip();
-    texts.extend(text.into_iter().chain(settings));
+    let (topology, topology_texts) = topology.unzip();
+    texts.extend(topology_texts.into_iter().flatten().chain(settings));
     let topology = topology.unwrap_or_default();
     let correlator = Correlator::new(rules, topology).map_err(|errors| {
         let lines = errors.as_slice().iter().map(|error| {

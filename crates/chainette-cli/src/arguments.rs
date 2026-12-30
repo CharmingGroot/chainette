@@ -4,7 +4,7 @@ use chainette::Timestamp;
 use chainette_cli::files::Paths;
 
 pub const USAGE: &str = "\
-Usage: chainette check --rules <path> [--topology <file>] [--settings <file>]
+Usage: chainette check --rules <path> [--topology <path>] [--settings <file>]
        chainette run --rules <path> [options] [events]
        chainette test --rules <path> [options] <events> <expected>
        chainette explain --rules <path> [options] <events> [id]...
@@ -29,7 +29,8 @@ Files:
 
 Options:
   --rules <path>      Rule file, or directory with rule files in YAML
-  --topology <file>   Topology file with links and groups
+  --topology <path>   Topology file with links and groups, or directory with
+                      topology files in YAML
   --settings <file>   File with values that replace the default values of the
                       settings in the rule files
   --as-of <time>      Time up to which the events are complete, such as

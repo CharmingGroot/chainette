@@ -8,7 +8,7 @@ use std::time::Duration;
 use chainette_cli::files::Paths;
 
 pub const USAGE: &str = "\
-Usage: chainette-server --rules <name>=<path> [--topology <name>=<file>] [options]
+Usage: chainette-server --rules <name>=<path> [--topology <name>=<path>] [options]
 
 Applies correlation rules to events over HTTP. Each request contains all events of the
 evaluation. The service stores no events and no results.
@@ -25,8 +25,9 @@ Endpoints:
 Options:
   --rules <name>=<path>    Rule file, or directory with rule files in YAML. The
                            option can be repeated with other names
-  --topology <name>=<file>
-                           Topology file for the rules with this name
+  --topology <name>=<path>
+                           Topology file, or directory with topology files in
+                           YAML, for the rules with this name
   --settings <name>=<file>
                            File with values that replace the default values of
                            the settings in the rules with this name
