@@ -6,12 +6,12 @@ use crate::causes::{Graph, Group};
 use crate::delay::Delays;
 use crate::ids::{self, Ids};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
-use crate::rules::Base;
+use crate::rules::{Base, Period};
 use crate::select::contains_alone;
 use crate::{
-    Cause, Errors, Event, EventError, Exception, Excluded, Finding, IgnoredValue, Incident, Link,
-    Outcome, Pattern, Pending, Provisional, Quantity, Report, Rule, RuleError, RuleSet, SkipReason,
-    Skipped, TimeSpan, Timestamp, Topology, Value, Warning, warnings,
+    Cause, Disabled, Errors, Event, EventError, Exception, Excluded, Finding, IgnoredValue,
+    Incident, Link, Outcome, Pattern, Pending, Provisional, Quantity, Report, Rule, RuleError,
+    RuleSet, SkipReason, Skipped, TimeSpan, Timestamp, Topology, Value, Warning, warnings,
 };
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
@@ -179,6 +179,7 @@ impl Correlator {
         Ok(Report {
             as_of,
             settings: self.rules.settings.clone(),
+            disabled: self.disabled(),
             unexplained: self.unexplained(&events, &graph, &groups, in_excluded),
             incidents: self.incidents(&events, &silent, groups, &links),
             created,
@@ -191,6 +192,16 @@ impl Correlator {
             warnings,
             impacts: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn disabled(&self) -> Vec<Disabled> {
+        let rules = self.rules.disabled().iter();
+        rules
+            .map(|rule| Disabled {
+                rule: rule.id.clone(),
+                version: rule.version,
+            })
+            .collect()
     }
 
     /// Applies each rule and adds the created events.
@@ -474,6 +485,7 @@ impl Correlator {
                 Some(Previous {
                     rule: &rule.id,
                     base: rule.pattern(entity)?,
+                    valid: rule.valid,
                     longest: delays.longest(rule, entity),
                 })
             })
@@ -627,6 +639,7 @@ pub(crate) struct Previous<'a> {
     rule: &'a str,
     /// The pattern of the base event.
     base: &'a Pattern,
+    valid: Period,
     /// The longest time from the base event to the decision whether the rule matches.
     longest: TimeSpan,
 }
@@ -640,7 +653,9 @@ pub(crate) type Results = BTreeMap<String, BTreeMap<usize, Option<usize>>>;
 pub(crate) fn decision(previous: &[Previous<'_>], base: &Event) -> Timestamp {
     let previous = previous.iter();
     let ends = previous
-        .filter(|previous| contains_alone(previous.base, base))
+        .filter(|previous| {
+            previous.valid.contains(base.at()) && contains_alone(previous.base, base)
+        })
         .map(|previous| base.at() + previous.longest);
     ends.max().unwrap_or(Timestamp::from_millis(i64::MIN))
 }
@@ -719,9 +734,8 @@ fn silent_causes(
 /// Returns the position of the pattern that provides the entity of the created event, or of
 /// the cause.
 fn base_pattern(rule: &Rule) -> Option<usize> {
-    let (Outcome::Emit { entity: name, .. } | Outcome::Cause(name)) = &rule.outcome;
     let mut patterns = rule.patterns.iter();
-    patterns.position(|pattern| pattern.name == *name)
+    patterns.position(|pattern| pattern.name == *rule.base())
 }
 
 /// `base` contains the entity and the time of the result.

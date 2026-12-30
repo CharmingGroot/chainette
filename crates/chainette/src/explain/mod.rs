@@ -8,11 +8,11 @@ use std::fmt;
 use crate::budget::Budget;
 use crate::correlate::{Applied, Previous, decision, first_result};
 use crate::matching::{self, Given, Match, Settings, SilentMatch};
-use crate::rules::{Range, Sum};
+use crate::rules::{Period, Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
-    Correlator, Count, Errors, Event, EventError, Exception, Field, Outcome, Pattern, Provisional,
-    Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan, Timestamp, Value,
+    Correlator, Count, Disabled, Errors, Event, EventError, Exception, Field, Outcome, Pattern,
+    Provisional, Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan, Timestamp, Value,
 };
 
 pub use condition::{Condition, ConditionState, ConditionType, ConditionValue, Explanation};
@@ -38,6 +38,7 @@ impl Correlator {
                 .map(|result| (result.event.id().to_owned(), result))
                 .collect(),
             applied,
+            disabled: self.disabled(),
             as_of,
         })
     }
@@ -80,6 +81,7 @@ pub struct Explainer<'a> {
     positions: BTreeMap<String, usize>,
     /// The provisional results by id.
     provisional: BTreeMap<String, Provisional>,
+    disabled: Vec<Disabled>,
     as_of: Timestamp,
 }
 
@@ -97,6 +99,11 @@ impl Explainer<'_> {
     /// [`Correlator::skip_invalid_events`].
     pub fn invalid_events(&self) -> &[EventError] {
         &self.applied.invalid
+    }
+
+    /// Returns the disabled rules, as in [`Report::disabled`](crate::Report::disabled).
+    pub fn disabled(&self) -> &[Disabled] {
+        &self.disabled
     }
 
     /// Evaluates whether the rule links the given events to a cause without an
@@ -147,6 +154,10 @@ impl Explainer<'_> {
         let mut skipped = self.applied.skipped.iter();
         if let Some(skipped) = skipped.find(|skipped| skipped.rule == id) {
             return Err(ExplainError::Skipped(skipped.clone()));
+        }
+        let mut disabled = self.correlator.rules.disabled().iter();
+        if disabled.any(|rule| rule.id == id) {
+            return Err(ExplainError::Disabled(id.to_owned()));
         }
         let rules = self.correlator.rules.rules();
         rules
@@ -241,6 +252,9 @@ enum Step<'a> {
     Count(&'a Pattern, &'a Count),
     Sum(&'a Pattern, &'a Count, &'a Sum),
     Absent(&'a Pattern),
+    /// The event of the pattern occurred in the period of the rule. For a cause without an
+    /// event, the condition applies to the first explained event.
+    Valid(&'a String),
     /// The previous rules of the group have no result for the event of the pattern.
     First(&'a String),
     NotExplained,
@@ -343,6 +357,7 @@ impl<'a> Case<'a> {
             }
             let events = match step {
                 Step::Count(..) | Step::Sum(..) => all,
+                Step::Valid(_) if self.silent.is_some() => all,
                 _ => events,
             };
             let (state, found) = match i.cmp(&position) {
@@ -377,6 +392,11 @@ impl<'a> Case<'a> {
         }
         steps.extend(present.iter().copied().map(Step::Pattern));
         steps.push(Step::Separate);
+        let valid = Step::Valid(self.rule.base());
+        let is_limited = self.rule.valid.is_limited();
+        if is_limited && self.silent.is_none() {
+            steps.push(valid);
+        }
         let times = self.rule.times.iter();
         steps.extend(
             times
@@ -409,10 +429,12 @@ impl<'a> Case<'a> {
         if self.silent.is_some() {
             steps.push(Step::NotExplained);
         }
+        if is_limited && self.silent.is_some() {
+            steps.push(valid);
+        }
         let mut exceptions = self.explainer.correlator.rules().exceptions(self.rule);
         if exceptions.next().is_some() {
-            let (Outcome::Emit { entity: name, .. } | Outcome::Cause(name)) = &self.rule.outcome;
-            steps.push(Step::NotExcluded(name));
+            steps.push(Step::NotExcluded(self.rule.base()));
         }
         steps
     }
@@ -499,9 +521,16 @@ impl<'a> Case<'a> {
                     .any(|(_, of)| events.any(|event| of.contains(event)))
                     .then_some(None)
             }
-            Step::NotExplained => (!self.silent_matches(assigned).is_empty()).then_some(None),
+            Step::NotExplained => {
+                let found = self.silent_matches(&self.rule.without_period(), assigned);
+                (!found.is_empty()).then_some(None)
+            }
+            Step::Valid(_) if self.silent.is_some() => {
+                let found = self.silent_matches(self.rule, assigned);
+                (!found.is_empty()).then_some(None)
+            }
             Step::NotExcluded(_) if self.silent.is_some() => {
-                let found = self.silent_matches(assigned);
+                let found = self.silent_matches(self.rule, assigned);
                 let mut found = found.iter();
                 found
                     .any(|found| self.silent_exception(found).is_none())
@@ -584,14 +613,14 @@ impl<'a> Case<'a> {
 
     /// Returns the matches of the given entity without an event that explain all events of
     /// `assigned`.
-    fn silent_matches(&self, assigned: &[(usize, &str)]) -> Vec<SilentMatch> {
+    fn silent_matches(&self, rule: &Rule, assigned: &[(usize, &str)]) -> Vec<SilentMatch> {
         let Some((_, entity)) = self.silent else {
             return Vec::new();
         };
         let events = &self.explainer.applied.events;
         let settings = self.settings(self.explainer.as_of);
-        let found = matching::matches(self.rule, events, settings);
-        let mut silent = matching::silent_matches(self.rule, events, &found, settings);
+        let found = matching::matches(rule, events, settings);
+        let mut silent = matching::silent_matches(rule, events, &found, settings);
         silent.retain(|found| {
             let mut assigned = assigned.iter();
             found.entity == entity && assigned.all(|(event, _)| found.events.contains(event))
@@ -610,6 +639,9 @@ impl<'a> Case<'a> {
             .collect();
         let has = |names: &[&String]| names.iter().any(|name| absent.contains(name.as_str()));
         let mut rule = self.rule.clone();
+        if !steps.iter().any(|step| matches!(step, Step::Valid(_))) {
+            rule = rule.without_period();
+        }
         rule.patterns.retain(|pattern| {
             pattern.quantity != Quantity::None || absent.contains(pattern.name.as_str())
         });
@@ -706,6 +738,16 @@ impl<'a> Case<'a> {
                 "no event matches `{}` with its relations and time limits",
                 pattern.name
             ),
+            Step::Valid(name) => {
+                let event = match self.silent {
+                    Some(_) => format!("the first event that `{name}` explains"),
+                    None => format!("`{name}`"),
+                };
+                format!(
+                    "{event} occurs in the period of the rule, {}",
+                    self.rule.valid
+                )
+            }
             Step::First(name) => {
                 format!("no previous rule of `first_match` has a result for the event of `{name}`")
             }
@@ -766,6 +808,14 @@ impl<'a> Case<'a> {
                 vec![&pattern.name],
                 selected(pattern),
             ),
+            Step::Valid(name) => {
+                let Period { from, until } = self.rule.valid;
+                let expected = [
+                    ("from", from.map(Into::into)),
+                    ("until", until.map(Into::into)),
+                ];
+                (ConditionType::Valid, vec![name], values(expected))
+            }
             Step::First(name) => (ConditionType::FirstMatch, vec![name], Values::new()),
             Step::NotExcluded(name) => (ConditionType::Exceptions, vec![name], Values::new()),
             Step::NotExplained => {
@@ -848,6 +898,11 @@ impl<'a> Case<'a> {
                     sum_found(total.to_string(), total)
                 })
             }
+            Step::Valid(_) if self.silent.is_some() => {
+                let first = self.first(events.values().flatten().copied());
+                self.times(first.as_slice())
+            }
+            Step::Valid(name) => self.times(of(name)),
             Step::Selected
             | Step::Separate
             | Step::Absent(_)
@@ -925,6 +980,20 @@ impl<'a> Case<'a> {
                     },
                 ),
             Step::Absent(pattern) => self.present(pattern, steps, assigned),
+            Step::Valid(name) => {
+                let given = match self.silent {
+                    Some(_) => self.first_explained(assigned),
+                    None => of(name),
+                };
+                let is_outside =
+                    |&event: &usize| !self.rule.valid.contains(self.events[event].at());
+                let outside: Vec<usize> = given.into_iter().filter(is_outside).collect();
+                if outside.is_empty() {
+                    others()
+                } else {
+                    self.times(&outside)
+                }
+            }
             Step::First(name) => self.preceded(name, assigned),
             Step::NotExcluded(name) => self.excepted(name, assigned),
             Step::NotExplained => {
@@ -938,6 +1007,40 @@ impl<'a> Case<'a> {
                 }
             }
         }
+    }
+
+    /// Returns the first event that each cause without an event explains. The period of the
+    /// rule is not evaluated.
+    fn first_explained(&self, assigned: &[(usize, &str)]) -> Vec<usize> {
+        let found = self.silent_matches(&self.rule.without_period(), assigned);
+        let first = found
+            .iter()
+            .filter_map(|found| self.first(found.events.iter().copied()));
+        let first: BTreeSet<usize> = first.collect();
+        first.into_iter().collect()
+    }
+
+    /// Returns the earliest of the events. The event that represents a cause without an event is
+    /// excluded.
+    fn first(&self, events: impl Iterator<Item = usize>) -> Option<usize> {
+        let real = events.filter(|&event| event < self.explainer.applied.events.len());
+        real.min_by_key(|&event| (self.events[event].at(), event))
+    }
+
+    /// Lists each event with its time.
+    fn times(&self, events: &[usize]) -> Found {
+        let events: Vec<&Event> = self.real(events).collect();
+        if events.is_empty() {
+            return Found::default();
+        }
+        let text = events
+            .iter()
+            .map(|event| format!("{}: {}", event.id(), event.at()));
+        let text: Vec<String> = text.collect();
+        let times = events
+            .iter()
+            .map(|event| (event.id().to_owned(), event.at().into()));
+        Found::text(text.join(", ")).with("values", ConditionValue::Map(times.collect()))
     }
 
     /// Returns the largest minimum that the sum would reach with the events of
@@ -1278,7 +1381,7 @@ impl<'a> Case<'a> {
     fn excepted(&self, name: &str, assigned: &[(usize, &str)]) -> Found {
         let given = self.given(self.explainer.as_of);
         let is_first = |found: &Match| self.is_first(name, found);
-        let silent = self.silent_matches(assigned);
+        let silent = self.silent_matches(self.rule, assigned);
         let exception = if self.silent.is_some() {
             silent
                 .first()
@@ -1300,7 +1403,7 @@ impl<'a> Case<'a> {
     fn explaining(&self, entity: &str, assigned: &[(usize, &str)]) -> Vec<&str> {
         let events = &self.explainer.applied.events;
         let settings = self.settings(self.explainer.as_of);
-        let found = matching::matches(self.rule, events, settings);
+        let found = matching::matches(&self.rule.without_period(), events, settings);
         let silent = self.rule.patterns.iter().position(|pattern| pattern.silent);
         let mut causes: BTreeSet<usize> = BTreeSet::new();
         for found in found {
@@ -1488,6 +1591,8 @@ pub enum ExplainError {
     NotSilent(String),
     /// The rule was skipped.
     Skipped(Skipped),
+    /// The rule is disabled.
+    Disabled(String),
 }
 
 impl fmt::Display for ExplainError {
@@ -1500,6 +1605,7 @@ impl fmt::Display for ExplainError {
                 write!(f, "rule `{id}` does not accept a cause without an event")
             }
             Self::Skipped(skipped) => skipped.fmt(f),
+            Self::Disabled(id) => write!(f, "rule `{id}` is disabled"),
         }
     }
 }
@@ -1515,7 +1621,7 @@ mod tests {
         TimeSpan::from_mins(minutes)
     }
 
-    fn correlator() -> Correlator {
+    fn correlator(is_limited: bool) -> Correlator {
         let within = |max| TimeLimit::new("c", "e", minutes(max));
         let pairs = Count::at_least(2).within(minutes(4));
         let rules = [
@@ -1583,6 +1689,11 @@ mod tests {
                 .time(within(6))
                 .time(TimeLimit::new("c", "no", minutes(3))),
         ];
+        let limit = |rule: Rule| {
+            let time = |minute: i64| Timestamp::from_millis(minute * 60_000);
+            rule.valid_from(time(3)).valid_until(time(12))
+        };
+        let rules = rules.map(|rule| if is_limited { limit(rule) } else { rule });
         let functions =
             crate::Functions::new().with("in_order", |events| events[0].id() < events[1].id());
         let rules = rules.into_iter().fold(
@@ -1606,7 +1717,15 @@ mod tests {
 
     #[test]
     fn an_explanation_agrees_with_the_matches_of_the_rule() {
-        let correlator = correlator();
+        agrees(&correlator(false));
+    }
+
+    #[test]
+    fn an_explanation_agrees_with_the_matches_in_a_period() {
+        agrees(&correlator(true));
+    }
+
+    fn agrees(correlator: &Correlator) {
         let mut seed: u64 = 11;
         let mut random = |limit: usize| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);

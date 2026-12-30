@@ -58,7 +58,7 @@ pub use explain::{
 pub use file::{FileError, FileProblem, RuleFile, Settings};
 pub use impact::Impact;
 pub use report::{
-    Cause, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Provisional, Report,
+    Cause, Disabled, Excluded, Finding, IgnoredValue, Incident, Link, Pending, Provisional, Report,
     SkipReason, Skipped, Warning, WarningKind,
 };
 pub use rules::{

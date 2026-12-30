@@ -1328,3 +1328,108 @@ rules:
     assert_eq!(found, ["s", "2", "2m", "`x`", "3 events", "6", "c"]);
     assert!(explanation.events().is_empty());
 }
+
+#[test]
+fn an_explanation_names_a_disabled_rule_and_the_period() {
+    let topology = "{ origins: [noc], links: [[noc, feeds, x], [noc, feeds, y], [noc, feeds, z]] }";
+    let valid = "valid: { from: 1970-01-01T00:10:00Z, until: 1970-01-01T00:20:00Z }";
+    let rules = format!(
+        "
+exceptions: [{{ entities: [z], reason: test }}]
+rules:
+  - {{ id: off, enabled: false, events: [{{ as: j, kind: job }}], emit: {{ kind: o, entity: j }} }}
+  - {{ id: job, {valid}, events: [{{ as: j, kind: job }}], emit: {{ kind: p, entity: j }} }}
+  - id: down
+    {valid}
+    events:
+      - {{ as: d, kind: device_down, silent: allowed }}
+      - {{ as: u, kind: unreachable, count: {{ gte: 1 }} }}
+    relate: [{{ cut_off: feeds, from: d, to: u }}]
+    time: [{{ from: d, to: u, max: 5m }}]
+    cause: d
+"
+    );
+    let rules = RuleSet::from_yaml(&rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::from_yaml(topology).unwrap()).unwrap();
+    let events = [
+        "a 9 job x",
+        "b 10 job x",
+        "u 9 unreachable x",
+        "v 12 unreachable y",
+        "later-u 13 unreachable x",
+        "later-v 14 unreachable y",
+        "w 12 unreachable z",
+        "later-w 14 unreachable z",
+    ];
+    let as_of = Timestamp::from_millis(3_600_000);
+    let explainer = correlator.explainer(events.map(event), as_of).unwrap();
+    let error = explainer.explain("off", &["a"]).unwrap_err();
+    assert_eq!(error, ExplainError::Disabled("off".to_owned()));
+    assert_eq!(error.to_string(), "rule `off` is disabled");
+    assert_eq!(explainer.disabled()[0].rule(), "off");
+
+    let period = "in the period of the rule, from 1970-01-01T00:10:00Z until 1970-01-01T00:20:00Z";
+    let of_period = |explanation: &Explanation| {
+        let mut conditions = explanation.conditions().iter();
+        let condition = conditions
+            .find(|one| one.requirement().contains("period"))
+            .unwrap();
+        (
+            condition.requirement().to_owned(),
+            condition.found().unwrap().to_owned(),
+            explanation.is_match(),
+        )
+    };
+    for (id, time, is_match) in [("a", "09", false), ("b", "10", true)] {
+        let explanation = explainer.explain("job", &[id]).unwrap();
+        let found = format!("{id}: 1970-01-01T00:{time}:00Z");
+        assert_eq!(
+            of_period(&explanation),
+            (format!("`j` occurs {period}"), found, is_match)
+        );
+        assert_eq!(explanation.failed().is_none(), is_match);
+    }
+    for (entity, given, first, is_match) in [
+        ("x", "u", "u: 1970-01-01T00:09:00Z", false),
+        ("y", "v", "v: 1970-01-01T00:12:00Z", true),
+        ("z", "later-w", "w: 1970-01-01T00:12:00Z", false),
+    ] {
+        let explanation = explainer.explain_silent("down", entity, &[given]).unwrap();
+        let requirement = format!("the first event that `d` explains occurs {period}");
+        assert_eq!(
+            of_period(&explanation),
+            (requirement, first.to_owned(), is_match)
+        );
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_values_contain_the_period_and_the_time_of_the_event() {
+    use serde_json::json;
+    let rules = "
+rules:
+  - id: job
+    valid: { until: 1970-01-01T00:20:00Z }
+    events: [{ as: j, kind: job }]
+    emit: { kind: p, entity: j }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    let as_of = Timestamp::from_millis(3_600_000);
+    let explainer = correlator.explainer([event("a 20 job x")], as_of).unwrap();
+    let explanation = explainer.explain("job", &["a"]).unwrap();
+    let failed = serde_json::to_value(explanation.failed().unwrap()).unwrap();
+    assert_eq!(
+        (&failed["type"], &failed["entries"]),
+        (&json!("valid"), &json!(["j"]))
+    );
+    assert_eq!(
+        failed["expected"],
+        json!({ "until": "1970-01-01T00:20:00Z" })
+    );
+    assert_eq!(
+        failed["found"],
+        json!({ "values": { "a": "1970-01-01T00:20:00Z" } })
+    );
+}

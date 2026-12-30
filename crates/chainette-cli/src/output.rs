@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use chainette::{Cause, ChangedPart, Diff, Event, Explanation, Impact, Report, RuleFile, Setting};
+use chainette::{
+    Cause, ChangedPart, Diff, Disabled, Event, Explanation, Impact, Report, RuleFile, Setting,
+};
 use chainette_cli::files::printable;
 
 /// The number of entities that the text output prints for each part of an impact.
@@ -89,6 +91,7 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     if lines.is_empty() {
         lines.push("no results".to_owned());
     }
+    lines.extend(report.disabled().iter().map(disabled_text));
     for (name, value) in report.settings() {
         lines.push(format!("setting: {name} = {value}"));
     }
@@ -152,6 +155,11 @@ fn impact_text(impact: &Impact) -> String {
     parts.join(", ")
 }
 
+/// Returns the line for a rule that was not evaluated because it is disabled.
+pub fn disabled_text(disabled: &Disabled) -> String {
+    format!("disabled: rule `{}`", disabled.rule())
+}
+
 fn ids_text(events: &BTreeMap<String, Vec<String>>) -> String {
     let ids: Vec<&str> = events.values().flatten().map(String::as_str).collect();
     ids.join(", ")
@@ -192,6 +200,9 @@ pub fn files_text(path: &str, files: &[RuleFile], settings: &BTreeMap<String, Se
                 let words: Vec<&str> = value.split_whitespace().collect();
                 let _ = writeln!(text, "  {key}: {}", printable(&words.join(" ")));
             }
+        }
+        for rule in file.disabled() {
+            let _ = writeln!(text, "  disabled: {}", printable(rule));
         }
         for (name, default) in file.settings() {
             let value = settings.get(name).unwrap_or(default);

@@ -166,6 +166,7 @@ rules:
         "ignored": [],
         "settings": {},
         "skipped": [],
+        "disabled": [],
         "invalid_events": [],
         "warnings": [],
     });
@@ -1737,4 +1738,51 @@ fn an_explanation_starts_with_the_skipped_rules() {
     let expected = "skipped: rule `twice` requires at least 2 comparisons, but the limit is 1
 rule started matches";
     assert!(text.starts_with(expected), "{text}");
+}
+
+#[test]
+fn disabled_rules_are_listed() {
+    let rules = file(
+        "disabled.yaml",
+        "
+rules:
+  - { id: old, version: 3, enabled: false, events: [{ as: d, kind: full }], emit: { kind: disk_full, entity: d } }
+  - { id: new, events: [{ as: d, kind: full }], emit: { kind: disk_full, entity: d } }
+",
+    );
+    let events = r#"{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "full", "entity": "a"}"#;
+    let run = |arguments: &[&str]| {
+        let mut all = arguments.to_vec();
+        all.extend(["--rules", &rules]);
+        let (code, text, errors) = result(&run_with_input(&all, events));
+        assert_eq!((code, errors), (0, String::new()));
+        text
+    };
+    let page = directory("disabled").join("report.html");
+    let html = format!("--html={}", page.display());
+    let text = run(&["run", &html]);
+    assert!(text.starts_with("finding: "), "{text}");
+    assert!(text.ends_with("\ndisabled: rule `old`\n"), "{text}");
+    let page = fs::read_to_string(page).unwrap();
+    assert!(page.contains("<h2>Disabled rules</h2>"));
+    assert!(page.contains("<td>old</td><td>3</td>"));
+
+    let expected = serde_json::json!([{ "rule": "old", "version": 3 }]);
+    for arguments in [&["run", "--json"][..], &["explain", "--json", "-"]] {
+        let found: Value = serde_json::from_str(&run(arguments)).unwrap();
+        assert_eq!(found["disabled"], expected);
+    }
+    let text = run(&["explain", "-", "1"]);
+    assert!(text.starts_with("rule new matches\n"), "{text}");
+    assert!(text.ends_with("\ndisabled: rule `old`\n"), "{text}");
+    let text = run(&["check"]);
+    assert!(
+        text.ends_with(".yaml: 2 rules\n  disabled: old\n"),
+        "{text}"
+    );
+
+    let arguments = ["explain", "--rules", &rules, "--rule", "old", "-"];
+    let (code, text, errors) = result(&run_with_input(&arguments, events));
+    assert_eq!((code, text.as_str()), (1, ""));
+    assert!(errors.contains("rule `old` is disabled"), "{errors}");
 }

@@ -4,9 +4,9 @@ use serde::ser::{Serialize, SerializeStruct, Serializer};
 
 use crate::{
     Cause, Changed, ChangedPart, Condition, ConditionState, ConditionValue, Diff, Differences,
-    Event, EventError, Excluded, Explanation, Finding, IgnoredValue, Impact, Incident, Link,
-    Pending, Provisional, RemovalReason, Removed, Report, Setting, SkipReason, Skipped, Value,
-    Warning, WarningKind,
+    Disabled, Event, EventError, Excluded, Explanation, Finding, IgnoredValue, Impact, Incident,
+    Link, Pending, Provisional, RemovalReason, Removed, Report, Setting, SkipReason, Skipped,
+    Value, Warning, WarningKind,
 };
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
@@ -37,6 +37,7 @@ object!(Report, |report| {
     unexplained: report.unexplained,
     ignored: report.ignored,
     skipped: report.skipped,
+    disabled: report.disabled,
     invalid_events: report.invalid_events,
     warnings: report.warnings,
 });
@@ -116,6 +117,11 @@ object!(Skipped, |skipped| {
     },
 });
 
+object!(Disabled, |disabled| {
+    rule: disabled.rule,
+    version: disabled.version,
+});
+
 object!(EventError, |error| {
     id: error.id(),
     error: Text(error),
@@ -187,6 +193,7 @@ object!(Removed, |removed| {
         RemovalReason::MissingEvents(_) => "missing_events",
         RemovalReason::Excluded(_) => "excluded",
         RemovalReason::Skipped => "skipped",
+        RemovalReason::Disabled => "disabled",
     },
     events: match &removed.reason {
         RemovalReason::MissingEvents(events) => events.as_slice(),

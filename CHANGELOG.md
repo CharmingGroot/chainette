@@ -63,6 +63,13 @@ chainette is at version 0.x.
   output contain a minimum for the number of comparisons that a skipped rule requires (#55)
 - `chainette-cli`: the option `--fail-on-skipped-rules` of `run` and `explain` returns the exit
   status 4 if a rule is skipped (#55)
+- `chainette`: `enabled: false` in rule files and `Rule::disabled` disable a rule. The other
+  rules are evaluated as if the rule set did not contain it. `RuleSet::disabled`,
+  `Report::disabled`, `Explainer::disabled` and the key `disabled` of the JSON output list the
+  disabled rules, and a `Diff` names them as the reason for a removed result (#62)
+- `chainette`: `valid` in rule files, `Rule::valid_from` and `Rule::valid_until` limit a rule to
+  the events of a period. `explain` contains the period as a condition (#62)
+- `chainette-cli`: `check`, `run`, `explain` and the HTML report list the disabled rules (#62)
 
 ### Changed
 

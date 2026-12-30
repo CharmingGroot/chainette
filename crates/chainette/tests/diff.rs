@@ -559,3 +559,32 @@ fn each_part_of_a_result_and_an_incident_is_compared() {
         json!(["tied"])
     );
 }
+
+#[test]
+fn a_result_of_a_disabled_rule_is_removed_with_the_reason() {
+    let rules = |key: &str| {
+        format!(
+            "
+rules:
+  - {{ id: down, {key} events: [{{ as: a, kind: down }}], emit: {{ kind: noted, entity: a }} }}
+  - id: cause
+    {}
+    events: [{{ as: a, kind: down }}, {{ as: b, kind: lost }}]
+    time: [{{ from: a, to: b, max: 5m }}]
+    cause: a
+",
+            key.trim_end_matches(',')
+        )
+    };
+    let events = ["a 0 down x", "b 1 lost x"];
+    let (previous, current) = (rules(""), rules("enabled: false,"));
+    let found = diff(
+        &report(&previous, 30, &events),
+        &report(&current, 30, &events),
+    );
+    assert_eq!(
+        found["results"]["removed"],
+        json!([removed("down#a", "disabled", &[], None)])
+    );
+    assert_eq!(found["incidents"]["removed"][0]["type"], "disabled");
+}

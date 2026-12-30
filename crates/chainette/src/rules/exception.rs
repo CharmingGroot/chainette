@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Rule, RuleError, RuleProblem};
+use super::{Period, Rule, RuleError, RuleProblem};
 use crate::{Event, Timestamp, Value};
 
 /// Excludes results of rules, such as the results for a test machine or for a period of
@@ -40,8 +40,7 @@ pub struct Exception {
     rules: BTreeSet<String>,
     entities: BTreeSet<String>,
     values: BTreeMap<String, BTreeSet<Value>>,
-    from: Option<Timestamp>,
-    until: Option<Timestamp>,
+    valid: Period,
 }
 
 impl Exception {
@@ -53,8 +52,7 @@ impl Exception {
             rules: BTreeSet::new(),
             entities: BTreeSet::new(),
             values: BTreeMap::new(),
-            from: None,
-            until: None,
+            valid: Period::default(),
         }
     }
 
@@ -82,14 +80,14 @@ impl Exception {
     /// Requires that the event occurred at or after this time. For a cause without an
     /// event, the time of the first explained event is used.
     pub fn valid_from(mut self, from: Timestamp) -> Self {
-        self.from = Some(from);
+        self.valid.from = Some(from);
         self
     }
 
     /// Requires that the event occurred before this time. For a cause without an event, the
     /// time of the first explained event is used.
     pub fn valid_until(mut self, until: Timestamp) -> Self {
-        self.until = Some(until);
+        self.valid.until = Some(until);
         self
     }
 
@@ -111,8 +109,7 @@ impl Exception {
         };
         (self.entities.is_empty() || self.entities.contains(base.entity))
             && self.values.iter().all(|(name, of)| has_value(name, of))
-            && self.from.is_none_or(|from| from <= base.at)
-            && self.until.is_none_or(|until| base.at < until)
+            && self.valid.contains(base.at)
     }
 
     /// `is_known` returns `true` for the id of a rule.
@@ -121,15 +118,10 @@ impl Exception {
         if self.reason.trim().is_empty() {
             found.push(RuleProblem::NoReason);
         }
-        let has_period = self.from.is_some() || self.until.is_some();
-        if self.entities.is_empty() && self.values.is_empty() && !has_period {
+        if self.entities.is_empty() && self.values.is_empty() && !self.valid.is_limited() {
             found.push(RuleProblem::NoCondition(self.reason.clone()));
         }
-        if self
-            .from
-            .zip(self.until)
-            .is_some_and(|(from, until)| from >= until)
-        {
+        if self.valid.is_empty() {
             found.push(RuleProblem::EmptyPeriod(self.reason.clone()));
         }
         let unknown = self.rules.iter().filter(|id| !is_known(id)).cloned();

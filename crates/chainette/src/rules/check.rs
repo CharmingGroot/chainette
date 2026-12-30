@@ -13,6 +13,9 @@ pub(super) fn rule(rule: &Rule, functions: &Functions) -> Vec<RuleError> {
     relations(rule, functions, &mut found);
     times(rule, &mut found);
     outcome(rule, &mut found);
+    if rule.valid.is_empty() {
+        found.push(RuleProblem::ReversedPeriod);
+    }
     silent(rule, &mut found);
     errors(rule, found)
 }

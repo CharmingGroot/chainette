@@ -15,9 +15,10 @@ pub(crate) fn warnings(
 ) -> Vec<Warning> {
     let mut found = Vec::new();
     for pattern in &rule.patterns {
+        let period = rule.period_of(pattern);
         let selected: Vec<&Event> = events
             .iter()
-            .filter(|event| has_kind_and_tag(pattern, event))
+            .filter(|event| period.contains(event.at()) && has_kind_and_tag(pattern, event))
             .collect();
         let mut add = |warning: Option<(WarningKind, Affected<'_>)>| {
             if let Some((kind, of)) = warning {
@@ -140,7 +141,9 @@ fn mixed_types<'a>(rule: &Rule, of: &[String], events: &'a [Event], name: &str) 
     let patterns: Vec<&Pattern> = of.iter().filter_map(|name| rule.pattern(name)).collect();
     let is_selected = |event: &&Event| {
         let mut patterns = patterns.iter();
-        patterns.any(|pattern| contains_alone(pattern, event))
+        patterns.any(|pattern| {
+            rule.period_of(pattern).contains(event.at()) && contains_alone(pattern, event)
+        })
     };
     let mut texts = BTreeSet::new();
     let mut numbers = Vec::new();
