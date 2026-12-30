@@ -4491,3 +4491,62 @@ rules:
     assert_eq!(links(", once: true", 4), ["q e"]);
     assert_eq!(links(", once: true", 60), ["q e"]);
 }
+
+/// The matches of both starts are decided at minute 7.
+#[test]
+fn the_provisional_result_has_the_shortest_time_between_its_events() {
+    let rules = "
+rules:
+  - id: r
+    provisional: true
+    events:
+      - { as: a, kind: a }
+      - { as: b, kind: b, once: true }
+      - { as: n, kind: n, count: 0 }
+    time: [{ from: a, to: b, max: 9m }, { from: b, to: n, max: 5m }]
+    emit: { kind: o, entity: a }
+";
+    let events = ["s 0 a x", "t 1 a y", "c 2 b z"];
+    let report = run_in("{}", rules, &events, 3);
+    assert_eq!(provisional(&report), ["r at y@7, until 7: t c"]);
+    assert_eq!(report.pending().len(), 2);
+    let report = run_in("{}", rules, &events, 7);
+    assert_eq!(created_ids(&report), ["r#t+c"]);
+}
+
+/// `m` occurs before both starts. The time between the events of a match does not include it.
+#[test]
+fn counted_events_do_not_change_the_priority() {
+    let rules = "
+rules:
+  - id: r
+    events:
+      - { as: a, kind: a }
+      - { as: b, kind: b, once: true }
+      - { as: m, kind: m, count: { gte: 1 } }
+    time: [{ from: a, to: b, max: 9m }, { from: m, to: b, max: 9m }]
+    emit: { kind: o, entity: a }
+";
+    let events = ["m 0 m z", "s 1 a x", "t 2 a y", "c 3 b z"];
+    let report = run_in("{}", rules, &events, 60);
+    assert_eq!(created_ids(&report), ["r#t+c"]);
+}
+
+/// The match with `p` is decided at minute 5 and uses `e`, so that the match with `q`, which
+/// would be decided at minute 8, is no longer pending.
+#[test]
+fn a_cause_is_not_pending_if_its_effect_is_used() {
+    let rules = "
+rules:
+  - id: r
+    events:
+      - { as: c, kind: peak }
+      - { as: e, kind: slow, once: true }
+      - { as: n, kind: n, count: 0 }
+    time: [{ from: c, to: e, max: 5m }, { from: c, to: n, max: 5m }]
+    cause: c
+";
+    let events = ["p 0 peak x", "q 3 peak y", "e 4 slow z"];
+    let pending = |as_of| run_in("{}", rules, &events, as_of).pending().len();
+    assert_eq!([4, 6, 60].map(pending), [2, 0, 0]);
+}

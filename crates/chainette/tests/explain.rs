@@ -1582,3 +1582,30 @@ rules:
     }
     assert!(matched.iter().all(|&matched| matched > 100), "{matched:?}");
 }
+
+/// `s` has a result of the previous rule, and `t` is part of the result with `c`.
+#[test]
+fn an_explanation_distinguishes_once_and_first_match() {
+    let rules = "
+rules:
+  - first_match:
+      - { id: first, events: [{ as: a, kind: k }], emit: { kind: m, entity: a } }
+      - id: second
+        events: [{ as: a, kinds: [a, k], once: true }, { as: b, kind: b }]
+        time: [{ from: a, to: b, max: 9m }]
+        emit: { kind: n, entity: a }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    let events = ["s 0 k x", "t 1 a y", "c 2 b z", "d 3 b z"].map(event);
+    let as_of = Timestamp::from_millis(3_600_000);
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    let found = |ids: &[&str]| {
+        let explanation = explainer.explain("second", ids).unwrap();
+        explanation.failed().unwrap().found().unwrap().to_owned()
+    };
+    let used = "the result second#t+c contains t";
+    assert_eq!(found(&["t", "d"]), used);
+    assert_eq!(found(&["d"]), used);
+    assert_eq!(found(&["s", "d"]), "rule `first` has the result first#s");
+}
