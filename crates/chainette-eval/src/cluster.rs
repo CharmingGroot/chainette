@@ -130,6 +130,7 @@ struct Truth {
 #[derive(Deserialize)]
 struct TruthGroup {
     kind: String,
+    name: Option<String>,
     #[serde(default)]
     filter: Vec<String>,
     namespace: Option<String>,
@@ -172,8 +173,12 @@ fn parse(alerts: &[&str], [events, objects, truth]: [&str; 3]) -> Result<Case, S
             AlertFile::Response { data } => data.alerts,
         });
     }
-    let truth: Truth =
-        serde_saphyr::from_str(truth).map_err(|error| format!("{TRUTH}: {error}"))?;
+    // Some files contain an alert with a repeated key. The alerts are not used.
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::options::DuplicateKeyPolicy::LastWins,
+    };
+    let truth = serde_saphyr::from_str_with_options(truth, options);
+    let truth: Truth = truth.map_err(|error| format!("{TRUTH}: {error}"))?;
     let truth = truth.spec.map_or(truth.groups, |spec| spec.groups);
     let mut cluster = Cluster::new(&all, &rows(OBJECTS, objects)?)?;
     cluster.add_events(&rows(EVENTS, events)?)?;
@@ -456,13 +461,14 @@ impl Cluster {
 }
 
 impl TruthGroup {
-    /// Returns whether a pattern of the group describes the entity. The patterns are regular
-    /// expressions for the names of the objects, such as `checkout\b` or `checkout-.*`.
+    /// Returns whether the name or a pattern of the group describes the entity. The patterns are
+    /// regular expressions for the names of the objects, such as `checkout\b` or `checkout-.*`.
     fn contains(&self, entity: &str) -> bool {
         let (namespace, name) = entity.split_once('/').unwrap_or_default();
         let is_same = self.namespace.as_deref().is_none_or(|own| own == namespace);
-        is_same
-            && self.filter.iter().any(|filter| {
+        let is_named = self.name.as_deref() == Some(name);
+        let is_included = is_named
+            || self.filter.iter().any(|filter| {
                 let pattern = filter.trim_start_matches('^').trim_end_matches('$');
                 let end = ["\\b", "-.*", ".*"].into_iter();
                 let pattern = end
@@ -470,10 +476,11 @@ impl TruthGroup {
                     .next()
                     .unwrap_or(pattern);
                 match pattern.strip_prefix(".*") {
-                    Some(end) => name.ends_with(end),
+                    Some(part) => name.contains(part),
                     None => name == pattern,
                 }
-            })
+            });
+        is_same && is_included
     }
 }
 
@@ -810,6 +817,7 @@ mod tests {
         let contains = |filter: &str, entity: &str| {
             let group = TruthGroup {
                 kind: "Pod".to_owned(),
+                name: Some("named".to_owned()),
                 filter: vec![filter.to_owned()],
                 namespace: Some("shop".to_owned()),
                 root_cause: true,
@@ -822,14 +830,17 @@ mod tests {
             assert!(!contains(filter, "other/web"), "{filter}");
         }
         assert!(contains(".*cart-.*", "shop/web-cart"));
+        assert!(contains(".*cart", "shop/web-cart-delay"));
         assert!(!contains(".*cart-.*", "shop/web"));
+        assert!(contains("web", "shop/named"));
+        assert!(!contains("web", "other/named"));
     }
 
     #[test]
     fn both_formats_of_the_alerts_and_of_the_known_cause_are_read() {
         let alerts = json!([requests(1, "RequestLatency", "web")]);
         let response = json!({ "data": { "alerts": [requests(2, "RequestErrorRate", "web")] } });
-        let truth = "spec:\n  groups:\n    - { kind: Service, filter: [web], root_cause: true }";
+        let truth = "spec:\n  alerts: [{ id: a, id: b }]\n  groups:\n    - { kind: Service, filter: [web], root_cause: true }";
         let texts = [&*alerts.to_string(), &*response.to_string()];
         let case = parse(&texts, [&table(&[]), &table(&shop()), truth]).unwrap();
         assert_eq!(found(&case).len(), 2);
