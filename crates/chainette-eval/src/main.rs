@@ -10,15 +10,21 @@ use chainette::{Correlator, Event, RuleSet, Timestamp};
 use sha2::{Digest, Sha256};
 
 mod case;
+mod cluster;
 mod network;
 mod score;
 
-use score::{Score, by_time, first_events, incidents, ratio};
+use case::Case;
+use score::{Score, by_time, first_events, group_of, incidents, ratio};
 
 const USAGE: &str = "\
-Usage: chainette-eval network --rules <file> [options] <dataset>...
+Usage: chainette-eval <format> --rules <file> [options] <dataset>...
 
 Applies the rules to datasets with known causes and prints the number of correct causes.
+
+Formats:
+  network                     Synthetic networks
+  cluster                     Recordings of a Kubernetes cluster with one fault
 
 Options:
   --interval <minutes>        Time between the starts of two faults. The default is the
@@ -27,6 +33,8 @@ Options:
   --single-path               Use a topology with only one path to each device
   --max-comparisons <number>  Largest number of comparisons for each rule. The default is the
                               limit of the library
+
+The options `--interval`, `--unknown-cables` and `--single-path` apply only to `network`.
 ";
 
 /// The time without an event after which the baseline `time` starts a new group.
@@ -34,9 +42,35 @@ const GAP: i64 = 5 * 60_000;
 /// The time after the last event up to which the events are complete.
 const AFTER_LAST_EVENT: i64 = 24 * 3_600_000;
 
+enum Format {
+    Network(network::Options),
+    Cluster,
+}
+
+impl Format {
+    fn files(&self, directory: &Path) -> Result<Vec<PathBuf>, String> {
+        match self {
+            Self::Network(_) => Ok(network::files(directory)),
+            Self::Cluster => cluster::files(directory),
+        }
+    }
+
+    /// Returns whether the known causes contain the ids of the events.
+    fn has_known_events(&self) -> bool {
+        matches!(self, Self::Network(_))
+    }
+
+    fn read(&self, directory: &Path) -> Result<Case, String> {
+        match self {
+            Self::Network(options) => network::read(directory, options),
+            Self::Cluster => cluster::read(directory),
+        }
+    }
+}
+
 struct Arguments {
+    format: Format,
     rules: PathBuf,
-    options: network::Options,
     max_comparisons: Option<u64>,
     datasets: Vec<PathBuf>,
 }
@@ -56,15 +90,12 @@ fn main() -> ExitCode {
 }
 
 fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, String> {
-    if texts.next().as_deref() != Some("network") {
-        return Err("the first argument must be `network`".to_owned());
-    }
-    let mut rules = None;
-    let mut options = network::Options {
-        interval: None,
-        unknown_cables: 0,
-        single_path: false,
+    let mut format = match texts.next().as_deref() {
+        Some("network") => Format::Network(network::Options::default()),
+        Some("cluster") => Format::Cluster,
+        _ => return Err("the first argument must be `network` or `cluster`".to_owned()),
     };
+    let mut rules = None;
     let mut max_comparisons = None;
     let mut datasets = Vec::new();
     while let Some(text) = texts.next() {
@@ -78,12 +109,16 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
                 .parse::<u32>()
                 .map_err(|_| format!("`{value}` is not a number"))
         };
-        match text.as_str() {
-            "--rules" => rules = Some(value()?.into()),
-            "--interval" => options.interval = Some(number(value()?)?.into()),
-            "--unknown-cables" => options.unknown_cables = number(value()?)?.min(100) as usize,
-            "--max-comparisons" => max_comparisons = Some(number(value()?)?.into()),
-            "--single-path" => options.single_path = true,
+        match (text.as_str(), &mut format) {
+            ("--rules", _) => rules = Some(value()?.into()),
+            ("--max-comparisons", _) => max_comparisons = Some(number(value()?)?.into()),
+            ("--interval", Format::Network(options)) => {
+                options.interval = Some(number(value()?)?.into());
+            }
+            ("--unknown-cables", Format::Network(options)) => {
+                options.unknown_cables = number(value()?)?.min(100) as usize;
+            }
+            ("--single-path", Format::Network(options)) => options.single_path = true,
             _ if text.starts_with('-') => return Err(format!("unknown option `{text}`")),
             _ => datasets.push(text.into()),
         }
@@ -92,8 +127,8 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
         return Err("a dataset is missing".to_owned());
     }
     Ok(Arguments {
+        format,
         rules: rules.ok_or("`--rules` is missing")?,
-        options,
         max_comparisons,
         datasets,
     })
@@ -103,10 +138,11 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
     let path = arguments.rules.display();
     let text = fs::read_to_string(&arguments.rules).map_err(|error| format!("{path}: {error}"))?;
     let mut lines = format!("rules {}\n", hash([text.as_bytes()]));
+    let has_known_events = arguments.format.has_known_events();
     let mut totals = [(); 3].map(|()| Score::default());
     for directory in &arguments.datasets {
         let name = directory.file_name().unwrap_or_default().to_string_lossy();
-        let case = network::read(directory, &arguments.options)?;
+        let case = arguments.format.read(directory)?;
         let rules = RuleSet::from_yaml(&text).map_err(|errors| format!("{path}: {errors}"))?;
         let kinds = case.events.iter().map(Event::kind);
         let ignored: BTreeSet<&str> = kinds.filter(|kind| rules.is_context(kind)).collect();
@@ -128,17 +164,23 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
             Score::new(&case, &first_events(&case, &groups)),
             Score::new(&case, &by_time(&case, &ignored, GAP)),
         ];
-        let hash = dataset_hash(directory)?;
+        let hash = dataset_hash(&arguments.format.files(directory)?)?;
         let events = case.events.len();
         let _ = writeln!(lines, "\ndataset {name}, {events} events, {hash}");
-        lines += &table(&methods);
+        lines += &table(&methods, has_known_events);
+        if let [fault] = case.faults.as_slice() {
+            let selected = group_of(fault, &groups).map(|group| &group.causes[..group.tied]);
+            let selected = selected.map_or_else(|| "none".to_owned(), |causes| causes.join(", "));
+            let known: Vec<&str> = fault.locations.iter().map(String::as_str).collect();
+            let _ = writeln!(lines, "  selected {selected}, correct {}", known.join(", "));
+        }
         for (total, score) in totals.iter_mut().zip(&methods) {
             total.add(score);
         }
     }
     if arguments.datasets.len() > 1 {
         lines += "\nall datasets\n";
-        lines += &table(&totals);
+        lines += &table(&totals, has_known_events);
     }
     lines += "\ncorrect first causes for each kind of fault\n";
     for (kind, hits) in &totals[0].kinds {
@@ -148,7 +190,7 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
     Ok(lines)
 }
 
-fn table(methods: &[Score; 3]) -> String {
+fn table(methods: &[Score; 3], has_known_events: bool) -> String {
     let mut lines = String::new();
     let names = ["rules", "first event", "time"];
     for (name, score) in names.iter().zip(methods) {
@@ -157,14 +199,18 @@ fn table(methods: &[Score; 3]) -> String {
             without_events,
             ..
         } = score;
+        let pairs = if has_known_events {
+            format!(", pairs F1 {:.3}", score.f1())
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             lines,
-            "  {name:<12} first {} ({} unexplained), tied {}, first three {}, pairs F1 {:.3}, without events {without_events}",
+            "  {name:<12} first {} ({} unexplained), tied {}, first three {}{pairs}, without events {without_events}",
             percentage(all.first, all.faults),
             all.unexplained,
             all.tied,
             percentage(all.first_three, all.faults),
-            score.f1(),
         );
     }
     lines
@@ -174,10 +220,12 @@ fn percentage(part: u64, all: u64) -> String {
     format!("{part}/{all} ({:.1}%)", 100.0 * ratio(part, all))
 }
 
-fn dataset_hash(directory: &Path) -> Result<String, String> {
-    let files = network::FILES.map(|name| fs::read(directory.join(name)));
-    let files: Result<Vec<Vec<u8>>, _> = files.into_iter().collect();
-    let files = files.map_err(|error| format!("{}: {error}", directory.display()))?;
+fn dataset_hash(paths: &[PathBuf]) -> Result<String, String> {
+    let mut files = Vec::new();
+    for path in paths {
+        let file = fs::read(path);
+        files.push(file.map_err(|error| format!("{}: {error}", path.display()))?);
+    }
     Ok(hash(files.iter().map(Vec::as_slice)))
 }
 

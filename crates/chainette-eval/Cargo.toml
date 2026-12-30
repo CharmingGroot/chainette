@@ -11,5 +11,6 @@ publish = false
 [dependencies]
 chainette = { workspace = true, features = ["yaml"] }
 serde.workspace = true
+serde-saphyr.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.3"

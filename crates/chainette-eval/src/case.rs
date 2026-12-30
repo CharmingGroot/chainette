@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chainette::{Event, Topology};
 
+/// Two entities that are not connected to the others. A rule with a kind of link that the topology
+/// does not contain is an error, so that each reader connects these entities with all kinds.
+pub const UNUSED: [&str; 2] = ["unused/a", "unused/b"];
+
 /// A dataset with events, a topology and the known faults.
 pub struct Case {
     pub topology: Topology,

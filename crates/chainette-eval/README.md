@@ -32,6 +32,46 @@ The dataset with which the rules and the conversion were written is not part of 
 evaluation. The output starts with hashes of the rules and the datasets, so that a result can
 be assigned to a version of the rules.
 
+## Recorded clusters
+
+The scenarios for site reliability engineering in
+[`ibm-research/ITBench-Lite`](https://huggingface.co/datasets/ibm-research/ITBench-Lite)
+(revision `d0916b0`, Apache-2.0) are recordings of a Kubernetes cluster in which one fault was
+created. A dataset is the directory of one scenario with `alerts/`, `k8s_events_raw.tsv`,
+`k8s_objects_raw.tsv` and `ground_truth.yaml`.
+
+```sh
+cargo run --release -p chainette-eval -- cluster \
+  --rules crates/chainette-eval/rules/cluster.yaml <dataset>...
+```
+
+The rules and the conversion were written with Scenario-18, Scenario-20, Scenario-24,
+Scenario-80 and Scenario-81. These are the five scenarios for which the SHA-256 hash of the name is
+smallest. They are not part of the evaluation.
+
+| Kind | Source |
+|---|---|
+| `changed` | the content of an object differs from the previous record, or the object was created during the recording |
+| `injected` | a tool for fault injection reports that it applied a fault |
+| `failed` | warning of the cluster for a workload, or an alert for a pod or a workload |
+| `errors`, `slow`, `no_requests` | alerts for the requests of a service |
+| `symptom` | other alerts for a workload |
+
+- The topology is created from the recorded objects. A workload uses the services whose names its
+  environment variables contain. Services, network policies, quotas and autoscalers are linked
+  to the workloads that they select.
+- The objects of a namespace with the same name, such as a deployment and its service, are one
+  entity. A pod is represented by its workload.
+- Events before the first record of the objects are not used. An event is also not used if the
+  previous event of the same kind and entity occurred at most 10 minutes before.
+- `ground_truth.yaml` is used only for the metrics. It does not contain the events of the
+  fault. The events of all entities that it lists are used to find the incident of the fault,
+  and `pairs F1` is not printed.
+- The objects with which the faults were injected are part of the recordings. A production
+  environment does not contain such a direct indication of the cause.
+
+The output lists the selected and the correct causes for each scenario.
+
 ## Metrics
 
 Each fault is compared with the incident that contains most of its events. Causes are compared
