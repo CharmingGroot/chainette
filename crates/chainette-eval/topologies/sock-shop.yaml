@@ -1,0 +1,17 @@
+dependent: { calls: from }
+links:
+  - [carts, calls, carts-db]
+  - [catalogue, calls, catalogue-db]
+  - [front-end, calls, carts]
+  - [front-end, calls, catalogue]
+  - [front-end, calls, orders]
+  - [front-end, calls, session-db]
+  - [front-end, calls, user]
+  - [orders, calls, carts]
+  - [orders, calls, orders-db]
+  - [orders, calls, payment]
+  - [orders, calls, shipping]
+  - [orders, calls, user]
+  - [queue-master, calls, rabbitmq]
+  - [shipping, calls, rabbitmq]
+  - [user, calls, user-db]
