@@ -1,0 +1,127 @@
+meta:
+  name: Telecommunication network
+  description: Causes of alarms in the synthetic networks of the evaluation
+
+context: [measurement]
+
+rules:
+  # The end of a cable that reports first is the assumed location if both ends report.
+  - id: cable-is-dark
+    events:
+      - { as: first, kind: signal_lost }
+      - { as: second, kind: signal_lost }
+    relate: [{ linked: cable, from: first, to: second }]
+    time: [{ from: first, to: second, max: 3m }]
+    emit: { kind: fault, entity: first, at: first }
+
+  - id: fault-explains-own-port
+    events:
+      - { as: fault, kind: fault }
+      - { as: lost, kind: signal_lost, count: { gte: 1 } }
+    relate: [{ same: entity, of: [fault, lost] }]
+    time: [{ from: fault, to: lost, min: -15s, max: 6m }]
+    cause: fault
+
+  - id: fault-interrupts-signal
+    events:
+      - { as: fault, kind: fault, silent: allowed }
+      - { as: lost, kind: signal_lost, count: { gte: 1 } }
+    relate: [{ linked: carries, from: fault, to: lost }]
+    time: [{ from: fault, to: lost, min: -15s, max: 6m }]
+    cause: fault
+
+  - id: fault-isolates
+    events:
+      - { as: fault, kind: fault, silent: allowed }
+      - { as: lost, kind: unreachable, count: { gte: 1 } }
+    relate: [{ cut_off: path, from: fault, to: lost }]
+    time: [{ from: fault, to: lost, min: -15s, max: 6m }]
+    cause: fault
+
+  - id: card-fault-isolates
+    events:
+      - { as: fault, kind: fault, silent: allowed }
+      - { as: lost, kind: unreachable, count: { gte: 1 } }
+    relate: [{ linked: card_isolates, from: fault, to: lost }]
+    time: [{ from: fault, to: lost, min: -15s, max: 6m }]
+    cause: fault
+
+  - id: fault-degrades-service
+    events:
+      - { as: fault, kind: fault, silent: allowed }
+      - { as: lost, kind: signal_lost, count: { gte: 1 } }
+      - { as: degraded, kind: service_degraded, count: { gte: 1 } }
+    relate:
+      - { linked: carries, from: fault, to: lost }
+      - { linked: serves, from: fault, to: degraded }
+    time:
+      - { from: fault, to: lost, min: -15s, max: 6m }
+      - { from: fault, to: degraded, min: -15s, max: 10m }
+    cause: fault
+
+  - id: isolation-degrades-service
+    events:
+      - { as: isolated, kind: unreachable }
+      - { as: degraded, kind: service_degraded, count: { gte: 1 } }
+    relate: [{ linked: serves, from: isolated, to: degraded }]
+    time: [{ from: isolated, to: degraded, min: -6m, max: 10m }]
+    cause: isolated
+
+  - id: isolation-seen-by-neighbors
+    events:
+      - { as: isolated, kind: unreachable }
+      - { as: neighbor, kind: neighbor_lost, count: { gte: 1 } }
+    relate: [{ linked: near, from: isolated, to: neighbor }]
+    time: [{ from: isolated, to: neighbor, min: -6m, max: 20m }]
+    cause: isolated
+
+  # The devices of a failed site send no events. Two conditions distinguish the failure of a
+  # site from the failure of one of its devices: devices of other sites report lost
+  # neighbors, and no device of the site is unreachable.
+  - id: site-fault
+    events:
+      - { as: site, kind: site_fault, silent: allowed }
+      - { as: lost, kind: signal_lost, count: { gte: 1 } }
+      - { as: neighbor, kind: neighbor_lost, count: { gte: 2, distinct: entity } }
+      - { as: isolated, kind: unreachable, count: 0 }
+    relate:
+      - { linked: site_carries, from: site, to: lost }
+      - { linked: near_site, from: site, to: neighbor }
+      - { linked: hosts, from: site, to: isolated }
+    time:
+      - { from: site, to: lost, min: -15s, max: 6m }
+      - { from: site, to: neighbor, min: -15s, max: 20m }
+      - { from: site, to: isolated, min: -15s, max: 6m }
+    cause: site
+
+  - id: site-degrades-service
+    events:
+      - { as: site, kind: site_fault, silent: allowed }
+      - { as: lost, kind: signal_lost, count: { gte: 1 } }
+      - { as: neighbor, kind: neighbor_lost, count: { gte: 2, distinct: entity } }
+      - { as: isolated, kind: unreachable, count: 0 }
+      - { as: degraded, kind: service_degraded, count: { gte: 1 } }
+    relate:
+      - { linked: site_carries, from: site, to: lost }
+      - { linked: near_site, from: site, to: neighbor }
+      - { linked: hosts, from: site, to: isolated }
+      - { linked: site_serves, from: site, to: degraded }
+    time:
+      - { from: site, to: lost, min: -15s, max: 6m }
+      - { from: site, to: neighbor, min: -15s, max: 20m }
+      - { from: site, to: isolated, min: -15s, max: 6m }
+      - { from: site, to: degraded, min: -15s, max: 10m }
+    cause: site
+
+  - id: site-isolates
+    events:
+      - { as: site, kind: site_fault, silent: allowed }
+      - { as: lost, kind: signal_lost, count: { gte: 1 } }
+      - { as: isolated, kind: unreachable, count: { gte: 1 } }
+    relate:
+      - { linked: site_carries, from: site, to: lost }
+      - { linked: site_isolates, from: site, to: isolated }
+    time:
+      - { from: site, to: lost, min: -15s, max: 6m }
+      - { from: site, to: isolated, min: -15s, max: 6m }
+    cause: site

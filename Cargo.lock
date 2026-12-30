@@ -72,6 +72,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chainette-eval"
+version = "0.6.0"
+dependencies = [
+ "chainette",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "chainette-server"
 version = "0.6.0"
 dependencies = [
