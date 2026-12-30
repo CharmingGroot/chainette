@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.6.0 (2026-12-30)
+
 ### Added
 
 - `chainette`: the relation `value` in rule files and `EventValue` compare the numbers of two
