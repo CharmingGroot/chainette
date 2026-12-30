@@ -9,6 +9,7 @@ use std::{env, fs};
 use chainette::{Correlator, Event, RuleSet, Timestamp};
 use sha2::{Digest, Sha256};
 
+mod application;
 mod case;
 mod cluster;
 mod network;
@@ -25,12 +26,15 @@ Applies the rules to datasets with known causes and prints the number of correct
 Formats:
   network                     Synthetic networks
   cluster                     Recordings of a Kubernetes cluster with one fault
+  application                 Recorded metrics of the services of an application with one
+                              fault
 
 Options:
   --interval <minutes>        Time between the starts of two faults. The default is the
                               time in the dataset
   --unknown-cables <percent>  Percentage of the cables that the topology does not contain
   --single-path               Use a topology with only one path to each device
+  --topology <file>           Topology of the application, required for `application`
   --max-comparisons <number>  Largest number of comparisons for each rule. The default is the
                               limit of the library
 
@@ -45,6 +49,8 @@ const AFTER_LAST_EVENT: i64 = 24 * 3_600_000;
 enum Format {
     Network(network::Options),
     Cluster,
+    /// The path of the topology.
+    Application(PathBuf),
 }
 
 impl Format {
@@ -52,6 +58,7 @@ impl Format {
         match self {
             Self::Network(_) => Ok(network::files(directory)),
             Self::Cluster => cluster::files(directory),
+            Self::Application(_) => Ok(application::files(directory)),
         }
     }
 
@@ -64,6 +71,18 @@ impl Format {
         match self {
             Self::Network(options) => network::read(directory, options),
             Self::Cluster => cluster::read(directory),
+            Self::Application(topology) => application::read(directory, topology),
+        }
+    }
+
+    fn name(&self, directory: &Path) -> String {
+        match self {
+            Self::Application(_) => application::name(directory),
+            _ => directory
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
         }
     }
 }
@@ -93,7 +112,8 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
     let mut format = match texts.next().as_deref() {
         Some("network") => Format::Network(network::Options::default()),
         Some("cluster") => Format::Cluster,
-        _ => return Err("the first argument must be `network` or `cluster`".to_owned()),
+        Some("application") => Format::Application(PathBuf::new()),
+        _ => return Err("the first argument must be the name of a format".to_owned()),
     };
     let mut rules = None;
     let mut max_comparisons = None;
@@ -119,12 +139,16 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
                 options.unknown_cables = number(value()?)?.min(100) as usize;
             }
             ("--single-path", Format::Network(options)) => options.single_path = true,
+            ("--topology", Format::Application(topology)) => *topology = value()?.into(),
             _ if text.starts_with('-') => return Err(format!("unknown option `{text}`")),
             _ => datasets.push(text.into()),
         }
     }
     if datasets.is_empty() {
         return Err("a dataset is missing".to_owned());
+    }
+    if matches!(&format, Format::Application(topology) if topology.as_os_str().is_empty()) {
+        return Err("`--topology` is missing".to_owned());
     }
     Ok(Arguments {
         format,
@@ -138,10 +162,17 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
     let path = arguments.rules.display();
     let text = fs::read_to_string(&arguments.rules).map_err(|error| format!("{path}: {error}"))?;
     let mut lines = format!("rules {}\n", hash([text.as_bytes()]));
+    if let Format::Application(topology) = &arguments.format {
+        let _ = writeln!(
+            lines,
+            "topology {}",
+            hash_of_files(std::slice::from_ref(topology))?
+        );
+    }
     let has_known_events = arguments.format.has_known_events();
     let mut totals = [(); 3].map(|()| Score::default());
     for directory in &arguments.datasets {
-        let name = directory.file_name().unwrap_or_default().to_string_lossy();
+        let name = arguments.format.name(directory);
         let case = arguments.format.read(directory)?;
         let rules = RuleSet::from_yaml(&text).map_err(|errors| format!("{path}: {errors}"))?;
         let kinds = case.events.iter().map(Event::kind);
@@ -164,7 +195,7 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
             Score::new(&case, &first_events(&case, &groups)),
             Score::new(&case, &by_time(&case, &ignored, GAP)),
         ];
-        let hash = dataset_hash(&arguments.format.files(directory)?)?;
+        let hash = hash_of_files(&arguments.format.files(directory)?)?;
         let events = case.events.len();
         let _ = writeln!(lines, "\ndataset {name}, {events} events, {hash}");
         lines += &table(&methods, has_known_events);
@@ -220,7 +251,7 @@ fn percentage(part: u64, all: u64) -> String {
     format!("{part}/{all} ({:.1}%)", 100.0 * ratio(part, all))
 }
 
-fn dataset_hash(paths: &[PathBuf]) -> Result<String, String> {
+fn hash_of_files(paths: &[PathBuf]) -> Result<String, String> {
     let mut files = Vec::new();
     for path in paths {
         let file = fs::read(path);

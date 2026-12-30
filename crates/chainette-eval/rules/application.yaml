@@ -1,0 +1,70 @@
+meta:
+  name: Application
+  description: Causes of slow and failing services in the recorded applications of the evaluation
+
+rules:
+  # A service waits for the services that it calls.
+  - id: slow-service-slows-callers
+    events:
+      - { as: cause, kinds: [slow, errors] }
+      - { as: effect, kinds: [slow, errors], count: { gte: 1 } }
+    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -45s, max: 2m }]
+    cause: cause
+
+  - id: resource-affects-itself
+    events:
+      - { as: cause, kinds: [cpu_high, memory_high, disk_busy, connections_high] }
+      - { as: effect, kinds: [slow, errors], count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -45s, max: 2m }]
+    cause: cause
+
+  - id: load-uses-resources
+    events:
+      - { as: cause, kind: cpu_high }
+      - { as: effect, kinds: [memory_high, connections_high, disk_busy], count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -45s, max: 3m }]
+    cause: cause
+
+  # Requests that wait for an answer keep connections and memory in use.
+  - id: waiting-requests-use-resources
+    events:
+      - { as: cause, kinds: [slow, errors] }
+      - { as: effect, kinds: [connections_high, memory_high], count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: 0s, max: 3m }]
+    cause: cause
+
+  # Neither a called service nor a resource explains why the service is slow.
+  - id: slow-alone
+    events:
+      - { as: slow, kind: slow }
+      - { as: callee, kinds: [slow, errors], count: 0 }
+      - { as: resource, kinds: [cpu_high, memory_high, disk_busy, connections_high], count: 0 }
+    relate:
+      - { linked: calls, from: slow, to: callee }
+      - { same: entity, of: [slow, resource] }
+    time:
+      - { from: slow, to: callee, min: -1m, max: 1m }
+      - { from: slow, to: resource, min: -1m, max: 1m }
+    emit: { kind: slow_alone, entity: slow, at: slow }
+
+  # If several services that only one service calls are slow without a reason of their own, the
+  # network of the calling service is slow.
+  - id: slow-output
+    events:
+      - { as: caller, kind: slow }
+      - { as: callee, kind: slow_alone, count: { gte: 2, distinct: entity } }
+    relate: [{ linked: only_caller, from: caller, to: callee }]
+    time: [{ from: caller, to: callee, min: -1m, max: 1m }]
+    emit: { kind: slow_output, entity: caller, at: caller }
+
+  - id: slow-output-slows-callees
+    events:
+      - { as: cause, kind: slow_output }
+      - { as: effect, kind: slow, count: { gte: 1 } }
+    relate: [{ linked: calls, from: cause, to: effect }]
+    time: [{ from: cause, to: effect, min: -1m, max: 1m }]
+    cause: cause
