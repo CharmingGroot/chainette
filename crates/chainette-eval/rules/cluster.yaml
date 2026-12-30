@@ -19,6 +19,21 @@ rules:
     time: [{ from: cause, to: effect, min: -30s, max: 30m }]
     cause: cause
 
+  # A workload restarts if its configuration changes. Without this rule, both changes explain the
+  # same events and are tied. The condition `effect` excludes changes without an effect.
+  - id: change-causes-change
+    events:
+      - { as: cause, kind: changed }
+      - { as: next, kind: changed }
+      - { as: effect, kinds: [failed, errors, slow, no_requests, symptom], count: { gte: 1 } }
+    relate:
+      - { linked: affects, from: cause, to: next }
+      - { linked: affects, from: cause, to: effect, hops: 4 }
+    time:
+      - { from: cause, to: next, max: 1m }
+      - { from: cause, to: effect, min: -30s, max: 30m }
+    cause: cause
+
   - id: failure-affects-itself
     events:
       - { as: cause, kind: failed }

@@ -188,6 +188,7 @@ of a fault, so that the F1 value of the pairs is not calculated.
 - In 9 of the 15 scenarios, the correct cause is one of two tied causes. The rules do not contain
   the relation that a change of the configuration causes the change of a service, and the library
   does not use the order of the events to resolve a tie.
+  The rule `change-causes-change` was added after the evaluation and is not part of this result.
 - The first event of the incident is correct for all of these 9 scenarios, because the recordings
   contain the change that caused the fault as an event. In Scenario-13, both changes have the same
   time, and the order of the names determines the first event.
@@ -246,3 +247,5 @@ of a fault, so that the F1 value of the pairs is not calculated.
 cargo run --release -p chainette-eval -- cluster \
   --rules crates/chainette-eval/rules/cluster.yaml <dataset>...
 ```
+
+The result was calculated with the rules of commit `7e22cf9`.

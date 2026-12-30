@@ -1123,6 +1123,51 @@ unreachable, a failure of the device and a failure of each device on its only pa
 explain the event equally well. Additional rules, such as a rule for events of
 neighboring devices, resolve the tie.
 
+### Resolving a tie
+
+If one event causes another, both often explain the same further events. For example, a changed
+setting restarts a server, and both the change and the restart explain the errors of the server.
+The library does not use the order of the two events to select a cause, so that they are tied.
+
+A rule that describes the relation between the two events resolves the tie. The cause then
+explains one more event than its effect:
+
+```yaml
+rules:
+  - id: change-causes-errors
+    events:
+      - { as: change, kinds: [setting_changed, restarted] }
+      - { as: errors, kind: errors, count: { gte: 1 } }
+    relate: [{ linked: uses, from: errors, to: change, hops: 3 }]
+    time: [{ from: change, to: errors, max: 10m }]
+    cause: change
+
+  - id: restart-causes-errors
+    events:
+      - { as: restart, kind: restarted }
+      - { as: errors, kind: errors, count: { gte: 1 } }
+    relate: [{ same: entity, of: [restart, errors] }]
+    time: [{ from: restart, to: errors, max: 10m }]
+    cause: restart
+
+  - id: change-causes-restart
+    events:
+      - { as: change, kind: setting_changed }
+      - { as: restart, kind: restarted }
+      - { as: errors, kind: errors, count: { gte: 1 } }
+    relate:
+      - { linked: uses, from: restart, to: change }
+      - { linked: uses, from: errors, to: change, hops: 3 }
+    time:
+      - { from: change, to: restart, max: 1m }
+      - { from: change, to: errors, max: 10m }
+    cause: change
+```
+
+- Without the third rule, the change and the restart are tied.
+- The entry `errors` in the third rule is optional. Without it, each change that restarts a server is
+  reported as an incident, even if no errors occur.
+
 ### Ids of results
 
 The id of a created event consists of the id of the rule and the ids of the events that
