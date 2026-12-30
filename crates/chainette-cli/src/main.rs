@@ -47,6 +47,7 @@ fn main() -> ExitCode {
         Command::Test => test(&arguments),
         Command::Explain => explain(&arguments),
         Command::Diff => diff(&arguments),
+        Command::Impact => impact(&arguments),
     };
     match result {
         Ok((text, code)) => match io::stdout().lock().write_all(text.as_bytes()) {
@@ -198,6 +199,35 @@ fn diff(arguments: &Arguments) -> Result {
         json(&diff)?
     } else {
         output::diff_text(&diff)
+    };
+    Ok((text, ExitCode::SUCCESS))
+}
+
+fn impact(arguments: &Arguments) -> Result {
+    let path = arguments.paths.topology.as_deref().unwrap_or_default();
+    let (topology, _) = files::topology(path)?;
+    let mut errors = Vec::new();
+    if !topology.defines_impact() {
+        errors.push("the topology contains neither `dependent` nor a path from an origin".into());
+    }
+    let mut impacts = Vec::new();
+    for entity in &arguments.files {
+        match topology.impact_of(entity) {
+            Some(impact) => impacts.push((entity.as_str(), impact)),
+            None => errors.push(format!(
+                "the topology does not contain the entity `{entity}`"
+            )),
+        }
+    }
+    if !errors.is_empty() {
+        let lines = errors.iter();
+        let lines = lines.map(|error| format!("{path}: {}", files::printable(error)));
+        return Err(lines.collect::<Vec<_>>().join("\n"));
+    }
+    let text = if arguments.json {
+        json(&output::Impacts::new(&impacts))?
+    } else {
+        output::impacts_text(&impacts)
     };
     Ok((text, ExitCode::SUCCESS))
 }

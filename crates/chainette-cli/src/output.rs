@@ -5,8 +5,9 @@ use chainette::{
     Cause, ChangedPart, Diff, Disabled, Event, Explanation, Impact, Report, RuleFile, Setting,
 };
 use chainette_cli::files::printable;
+use serde::Serialize;
 
-/// The number of entities that the text output prints for each part of an impact.
+/// The number of entities that the report prints for each part of an impact.
 const MAX_ENTITIES: usize = 10;
 
 /// Returns the report as text. `events` contains the input events.
@@ -41,7 +42,10 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
                 .get(cause.entity())
                 .filter(|_| i < selected)
             {
-                lines.push(format!("    impact of a failure: {}", impact_text(impact)));
+                lines.push(format!(
+                    "    impact of a failure: {}",
+                    impact_text(impact, MAX_ENTITIES)
+                ));
             }
         }
         for link in incident.links() {
@@ -131,7 +135,45 @@ pub fn diff_text(diff: &Diff) -> String {
     lines.join("\n") + "\n"
 }
 
-fn impact_text(impact: &Impact) -> String {
+/// The impacts in the form of the list `impacts` of a report.
+#[derive(Serialize)]
+pub struct Impacts<'a> {
+    impacts: Vec<ImpactOf<'a>>,
+}
+
+#[derive(Serialize)]
+struct ImpactOf<'a> {
+    entity: &'a str,
+    lost: &'a [String],
+    dependent: &'a [String],
+    rerouted: &'a [String],
+}
+
+impl<'a> Impacts<'a> {
+    pub fn new(impacts: &'a [(&str, Impact)]) -> Self {
+        let impacts = impacts.iter().map(|(entity, impact)| ImpactOf {
+            entity,
+            lost: impact.lost(),
+            dependent: impact.dependent(),
+            rerouted: impact.rerouted(),
+        });
+        Self {
+            impacts: impacts.collect(),
+        }
+    }
+}
+
+/// Returns one line with all affected entities for each failed entity.
+pub fn impacts_text(impacts: &[(&str, Impact)]) -> String {
+    let lines = impacts.iter().map(|(entity, impact)| {
+        let text = format!("{entity}: {}", impact_text(impact, usize::MAX));
+        printable(&text) + "\n"
+    });
+    lines.collect()
+}
+
+/// Lists at most `limit` entities for each part of the impact.
+fn impact_text(impact: &Impact, limit: usize) -> String {
     let parts = [
         ("lost", impact.lost()),
         ("dependent", impact.dependent()),
@@ -140,7 +182,7 @@ fn impact_text(impact: &Impact) -> String {
     let parts = parts.iter().filter(|(_, entities)| !entities.is_empty());
     let parts: Vec<String> = parts
         .map(|(name, entities)| {
-            let shown = &entities[..entities.len().min(MAX_ENTITIES)];
+            let shown = &entities[..entities.len().min(limit)];
             let text = format!("{} {name} ({}", entities.len(), shown.join(", "));
             text + if shown.len() < entities.len() {
                 ", ...)"

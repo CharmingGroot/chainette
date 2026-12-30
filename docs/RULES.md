@@ -1192,9 +1192,10 @@ links:
 - The impact assumes a failure of the entity. A cause such as high load does not always
   have this effect.
 
-The impact is determined with `Topology::impact_of` or `chainette run`, which prints it
-for the selected causes. It is omitted if the topology contains neither `dependent` nor a
-path from an origin.
+`chainette run` prints the impact for the selected causes. It is omitted if the topology
+contains neither `dependent` nor a path from an origin. `Topology::impact_of` and
+[`chainette impact`](CLI.md#impact) determine the impact of any entity without rules and
+events.
 
 ### Pending rules
 

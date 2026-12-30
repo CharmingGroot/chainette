@@ -440,6 +440,19 @@ fn an_invalid_command_line_is_rejected() {
             &["diff", "-", "-"],
             "only one file can be read from the standard input",
         ),
+        (&["impact", "a"], "`--topology` is missing"),
+        (
+            &["impact", "--topology=a"],
+            "`impact` accepts one or more entities",
+        ),
+        (
+            &["impact", "--topology=a", "--rules=b", "c"],
+            "`impact` does not accept the option `--rules`",
+        ),
+        (
+            &["impact", "--topology=a", "--as-of=b", "c"],
+            "`impact` does not accept the option `--as-of`",
+        ),
         (
             &["run", "--rules=a", "--rules=b"],
             "`--rules` is given twice",
@@ -588,6 +601,83 @@ rules:
     ];
     assert_eq!(text(&format!("origins: [o]\n{links}")), expected);
     assert_eq!(text(&links), [""; 0]);
+}
+
+#[test]
+fn the_impact_of_an_entity_is_the_impact_of_the_library() {
+    for example in ["network", "servers", "factory"] {
+        let path = format!("{example}/topology.yaml");
+        let text = fs::read_to_string(Path::new("../../examples").join(&path)).unwrap();
+        let topology = Topology::from_yaml(&text).unwrap();
+        let entities: Vec<&str> = topology.entities().collect();
+        let print = |json: &[&'static str]| {
+            let mut arguments = vec!["impact", "--topology", &path];
+            arguments.extend(json);
+            arguments.extend(&entities);
+            let (code, text, error) = result(&run(&arguments));
+            assert_eq!((code, error.as_str()), (0, ""));
+            text
+        };
+        let printed: Value = serde_json::from_str(&print(&["--json"])).unwrap();
+        let text = print(&[]);
+        assert_eq!(text.lines().count(), entities.len());
+        for ((entity, line), printed) in entities
+            .iter()
+            .zip(text.lines())
+            .zip(printed["impacts"].as_array().unwrap())
+        {
+            let impact = topology.impact_of(entity).unwrap();
+            let parts = [
+                ("lost", impact.lost()),
+                ("dependent", impact.dependent()),
+                ("rerouted", impact.rerouted()),
+            ];
+            let mut expected = serde_json::json!({ "entity": entity });
+            let mut texts = Vec::new();
+            for (name, entities) in parts {
+                expected[name] = entities.into();
+                if !entities.is_empty() {
+                    let (number, all) = (entities.len(), entities.join(", "));
+                    texts.push(format!("{number} {name} ({all})"));
+                }
+            }
+            if texts.is_empty() {
+                texts.push("no other entity".to_owned());
+            }
+            assert_eq!(*printed, expected);
+            assert_eq!(line, format!("{entity}: {}", texts.join(", ")));
+        }
+        let mut arguments = with_options("run", &[], &["--json", "--topology", &path]);
+        let (rules, events) = (rules_of(example), format!("{example}/events.jsonl"));
+        arguments.extend(["--rules", &rules, &events]);
+        let report: Value = serde_json::from_str(&result(&run(&arguments)).1).unwrap();
+        let mut impacts = report["impacts"].as_array().unwrap().iter();
+        let all = printed["impacts"].as_array().unwrap();
+        assert!(impacts.all(|impact| all.contains(impact)));
+    }
+}
+
+#[test]
+fn an_impact_is_printed_completely_and_requires_a_known_entity() {
+    let names: Vec<String> = (1..=12).map(|i| format!("n{i:02}")).collect();
+    let links: Vec<String> = names.iter().map(|n| format!("[a, feeds, {n}]")).collect();
+    let links = format!("links: [[o, feeds, a], {}]", links.join(", "));
+    let topology = format!("origins: [o]\n{links}");
+    let run = |entities: &[&str], topology: &str| {
+        let mut arguments = vec!["impact", "--topology", "-"];
+        arguments.extend(entities);
+        result(&run_with_input(&arguments, topology))
+    };
+    let expected = format!("n01: no other entity\na: 12 lost ({})\n", names.join(", "));
+    assert_eq!(run(&["n01", "a"], &topology), (0, expected, String::new()));
+    let error = "-: the topology does not contain the entity `x\\n`\n\
+                 -: the topology does not contain the entity `-`\n";
+    assert_eq!(
+        run(&["x\n", "a", "-"], &topology),
+        (1, String::new(), error.to_owned())
+    );
+    let error = "-: the topology contains neither `dependent` nor a path from an origin\n";
+    assert_eq!(run(&["a"], &links), (1, String::new(), error.to_owned()));
 }
 
 #[test]

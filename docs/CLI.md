@@ -10,18 +10,19 @@ chainette test --rules <path> [options] <events> <expected>
 chainette explain --rules <path> [options] <events> [id]...
 chainette explain --rules <path> [options] --result <id> <events>
 chainette diff [--json] <previous> <current>
+chainette impact --topology <path> [--json] <entity>...
 ```
 
 | Option | Commands | Description |
 |---|---|---|
-| `--rules <path>` | all except `diff` | rule file, or directory with [rule files](#rule-files), required |
-| `--topology <path>` | all except `diff` | topology file, or directory with [topology files](#rule-files), required if the rules use links or groups |
-| `--settings <file>` | all except `diff` | file with values that replace the default values of the [settings](RULES.md#settings) |
+| `--rules <path>` | all except `diff` and `impact` | rule file, or directory with [rule files](#rule-files), required |
+| `--topology <path>` | all except `diff` | topology file, or directory with [topology files](#rule-files), required for `impact` and if the rules use links or groups |
+| `--settings <file>` | all except `diff` and `impact` | file with values that replace the default values of the [settings](RULES.md#settings) |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
 | `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
 | `--fail-on-skipped-rules` | `run`, `explain` | returns the [exit status](#exit-status) 4 if a rule is skipped. The output is unchanged |
-| `--json` | `run`, `explain`, `diff` | prints the result as JSON |
+| `--json` | `run`, `explain`, `diff`, `impact` | prints the result as JSON |
 | `--html` | `run` | writes the result to an HTML file |
 | `--rule <id>` | `explain` | explains only this rule |
 | `--silent <entity>` | `explain` | evaluates the entity as a cause without an event |
@@ -504,6 +505,45 @@ chainette diff previous.json current.json
 
 The effect of another value of a [setting](RULES.md#settings) can be determined with `--settings`
 in the second command. The settings of the two reports are not compared.
+
+## impact
+
+`impact` prints the entities that a failure of each given entity affects. The command requires
+only the topology, for example to plan the maintenance of a device:
+
+```sh
+chainette impact --topology topology.yaml switch-b ap-1
+```
+
+```text
+switch-b: 2 lost (ap-1, switch-c), 1 dependent (door-reader), 1 rerouted (switch-d)
+ap-1: 1 dependent (door-reader)
+```
+
+- [RULES.md](RULES.md#impact) describes the parts of the impact. They are identical to the result
+  of `Topology::impact_of` and to the impact in the output of `run`.
+- The text output lists all affected entities, in contrast to `run`.
+- The impact is determined for each entity separately. A simultaneous failure of several
+  entities is not supported.
+- An entity that the topology does not contain is an error.
+- A topology without `dependent` and without a path from an origin is an error, because it
+  does not define an impact.
+
+With `--json`, the output contains the list `impacts` with an object for each given entity, in the
+order of the command line. The objects have the same keys as in the output of `run`:
+
+```json
+{
+  "impacts": [
+    {
+      "entity": "ap-1",
+      "lost": [],
+      "dependent": ["door-reader"],
+      "rerouted": []
+    }
+  ]
+}
+```
 
 ## Exit status
 
