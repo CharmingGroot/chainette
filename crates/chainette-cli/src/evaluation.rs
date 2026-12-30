@@ -5,7 +5,8 @@ use std::fmt;
 use std::time::SystemTime;
 
 use chainette::{
-    Correlator, EventFile, ExplainError, Explainer, Explanation, Skipped, TimeSpan, Timestamp,
+    Correlator, Disabled, EventFile, ExplainError, Explainer, Explanation, Skipped, TimeSpan,
+    Timestamp,
 };
 use serde::Serialize;
 
@@ -73,6 +74,8 @@ pub struct Explained {
     pub explanations: Vec<Explanation>,
     /// The rules that were skipped.
     pub skipped: Vec<Skipped>,
+    /// The disabled rules, which have no explanation.
+    pub disabled: Vec<Disabled>,
 }
 
 /// Returns the explanations that `question` selects.
@@ -87,11 +90,13 @@ pub fn explain(
         None => explainer.explain(rule, &question.events),
     };
     let mut skipped = Vec::new();
+    let mut disabled = Vec::new();
     let explanations = if let Some(id) = question.result {
         vec![explainer.explain_result(id)?]
     } else if let Some(rule) = question.rule {
         vec![explain(rule)?]
     } else {
+        disabled.extend_from_slice(explainer.disabled());
         let mut explanations = Vec::new();
         for rule in correlator.rules().rules() {
             if question.silent.is_some() && !rule.accepts_silent_cause() {
@@ -110,6 +115,7 @@ pub fn explain(
         as_of: as_of.to_string(),
         explanations,
         skipped,
+        disabled,
     })
 }
 

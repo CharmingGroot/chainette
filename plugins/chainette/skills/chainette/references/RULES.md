@@ -87,6 +87,8 @@ defined in [`settings`](#settings).
 | `id` | yes | unique identifier, included in each result |
 | `version` | no | integer, included in each result (default: 1) |
 | `provisional` | no | `true` lists a result before a later event can no longer prevent it, see [provisional](#provisional) |
+| `enabled` | no | `false` disables the rule, see [enabled and valid](#enabled-and-valid) |
+| `valid` | no | period of the events to which the rule applies, see [enabled and valid](#enabled-and-valid) |
 | `events` | yes | events that the rule requires |
 | `relate` | no | relations between the events, all of which must be satisfied |
 | `time` | with two or more entries in `events` | time limits between the events, all of which must be satisfied |
@@ -560,7 +562,8 @@ result. The last rule has no further conditions and applies to all remaining job
   more. If a previous rule accepts an error within 10 minutes after the job, the following
   rules are [pending](#pending-rules) for 10 minutes. Their matches are listed as
   [provisional results](#provisional) in this time. A previous rule is not considered if its
-  entry in `entity` excludes the base event by kind, tag or a numeric limit.
+  entry in `entity` excludes the base event by kind, tag or a numeric limit, or if the event
+  is outside of its [period](#enabled-and-valid).
 - Without `at`, the time of the created event includes this waiting time.
 - If a previous rule is [skipped](#skipped-rules), the following rules are skipped as well.
 - A rule cannot use the events of a following rule of the same list. This is reported as a
@@ -623,6 +626,44 @@ waits for `aborted-job`. A match that only waits for previous rules in
   `first_match` do not replace it. It is not listed under the excluded results before the rule
   is decided.
 - The key requires `emit`.
+
+## enabled and valid
+
+A rule can be disabled, or limited to the events of a period, without a change of its
+conditions:
+
+```yaml
+rules:
+  - id: old-disk-check
+    enabled: false
+    events: [{ as: d, kind: disk_full }]
+    emit: { kind: disk_problem, entity: d }
+
+  - id: migration-check
+    valid: { until: 2026-03-01T00:00:00Z }
+    events: [{ as: c, kind: copy_failed }]
+    emit: { kind: migration_problem, entity: c }
+```
+
+A rule with `enabled: false` is validated like any other rule, but it has no results. The other
+rules are evaluated as if the file did not contain the rule. In [`first_match`](#first_match),
+the next rule applies. A rule that uses the events of a disabled rule treats them as absent. The
+[result](#result) lists the disabled rules.
+
+`valid` contains `from`, `until` or both. `from` is included, and `until` is excluded.
+
+- The entry in `entity` or `cause` selects only events of the period. If the entry has a
+  `count` or a `sum`, only these events are included.
+- The period does not apply to the other entries and to the group members of
+  [`peers`](#value). The end of a job that started within the period can be later than `until`.
+- The period refers to the time of the event. A repeated run with the same events has the same
+  result, also after the end of the period.
+- For a cause without an event, the period refers to the first event that the cause explains.
+  An event of the cause outside of the period also prevents a cause without an event.
+- In `first_match`, the following rules apply to events outside of the period without a delay.
+
+An [exception](#exceptions) with a period excludes the results of the period and lists them. A
+rule has no results outside of its own period, and the report does not list them.
 
 ## context
 
@@ -862,6 +903,7 @@ The result of a run contains:
 | unexplained events | input events that are not part of an incident, a created event or an excluded result, except for `context` kinds |
 | ignored values | values excluded by `above` |
 | skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
+| disabled rules | rules with [`enabled: false`](#enabled-and-valid) |
 | warnings | conditions that events cannot satisfy because of their data or their entity |
 | settings | applied values of the [settings](#settings) |
 

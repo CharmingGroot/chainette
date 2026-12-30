@@ -29,7 +29,9 @@ pub struct ReportFile {
     #[cfg_attr(feature = "serde", serde(default))]
     pub(super) unexplained: Vec<String>,
     #[cfg_attr(feature = "serde", serde(default))]
-    pub(super) skipped: Vec<SkippedEntry>,
+    pub(super) skipped: Vec<RuleEntry>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(super) disabled: Vec<RuleEntry>,
 }
 
 pub(super) type Matched = BTreeMap<String, Vec<String>>;
@@ -138,7 +140,7 @@ pub(super) struct ExcludedEntry {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Deserialize))]
-pub(super) struct SkippedEntry {
+pub(super) struct RuleEntry {
     pub(super) rule: String,
 }
 
@@ -158,7 +160,11 @@ impl<'de> Deserialize<'de> for Time {
 
 impl From<&Report> for ReportFile {
     fn from(report: &Report) -> Self {
-        let rules = report.skipped.iter().map(|skipped| skipped.rule.clone());
+        let entry = |rule: &str| RuleEntry {
+            rule: rule.to_owned(),
+        };
+        let skipped = report.skipped.iter().map(|skipped| entry(&skipped.rule));
+        let disabled = report.disabled.iter().map(|disabled| entry(&disabled.rule));
         Self {
             as_of: Time(report.as_of),
             incidents: report.incidents.iter().map(Into::into).collect(),
@@ -167,7 +173,8 @@ impl From<&Report> for ReportFile {
             pending: report.pending.iter().map(Into::into).collect(),
             excluded: report.excluded.iter().map(Into::into).collect(),
             unexplained: report.unexplained.clone(),
-            skipped: rules.map(|rule| SkippedEntry { rule }).collect(),
+            skipped: skipped.collect(),
+            disabled: disabled.collect(),
         }
     }
 }

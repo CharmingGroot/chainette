@@ -3,6 +3,7 @@ mod error;
 mod exception;
 mod functions;
 mod order;
+mod period;
 mod setting;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,9 +13,10 @@ pub use error::{RuleError, RuleProblem};
 pub(crate) use exception::Base;
 pub use exception::Exception;
 pub use functions::Functions;
+pub(crate) use period::Period;
 pub use setting::Setting;
 
-use crate::{Errors, TimeSpan, Topology, Value};
+use crate::{Errors, TimeSpan, Timestamp, Topology, Value};
 
 /// A field used to compare or count events.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -564,6 +566,9 @@ pub struct Rule {
     pub(crate) times: Vec<TimeLimit>,
     pub(crate) outcome: Outcome,
     pub(crate) is_provisional: bool,
+    is_enabled: bool,
+    /// The period of the events of the base pattern.
+    pub(crate) valid: Period,
 }
 
 impl Rule {
@@ -577,6 +582,8 @@ impl Rule {
             times: Vec::new(),
             outcome,
             is_provisional: false,
+            is_enabled: true,
+            valid: Period::default(),
         }
     }
 
@@ -623,6 +630,50 @@ impl Rule {
         self
     }
 
+    /// Disables the rule. A disabled rule is validated, but it has no results, and the other
+    /// rules are evaluated as if the rule set did not contain it. [`RuleSet::disabled`] and
+    /// [`Report::disabled`](crate::Report::disabled) list the disabled rules.
+    ///
+    /// ```
+    /// use chainette::{Correlator, Event, Outcome, Pattern, Rule, RuleSet, Timestamp, Topology};
+    ///
+    /// let rule = |id: &str| {
+    ///     Rule::new(id, Outcome::emit("disk_full", "d")).event(Pattern::one("d").kind("no_space"))
+    /// };
+    /// let rules = [rule("old").disabled(), rule("new")];
+    /// let rules = RuleSet::builder().first_match(rules).build()?;
+    /// assert_eq!(rules.disabled()[0].id(), "old");
+    ///
+    /// let at = Timestamp::from_millis(0);
+    /// let event = Event::new("e1", "no_space", "db-1", at);
+    /// let report = Correlator::new(rules, Topology::default())?.run([event], at)?;
+    /// assert_eq!(report.created()[0].rule(), "new");
+    /// assert_eq!(report.disabled()[0].rule(), "old");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn disabled(mut self) -> Self {
+        self.is_enabled = false;
+        self
+    }
+
+    /// Limits the rule to events that occurred at or after this time.
+    ///
+    /// The limit applies to the pattern that provides the entity of the created event, or to
+    /// the cause. This pattern only selects events of the period. A repeated run with the same
+    /// events therefore has the same result. For a cause without an event, the time of the
+    /// first explained event is used.
+    pub fn valid_from(mut self, from: Timestamp) -> Self {
+        self.valid.from = Some(from);
+        self
+    }
+
+    /// Limits the rule to events that occurred before this time. The limit applies to the same
+    /// events as [`Rule::valid_from`].
+    pub fn valid_until(mut self, until: Timestamp) -> Self {
+        self.valid.until = Some(until);
+        self
+    }
+
     /// Adds a pattern.
     pub fn event(mut self, pattern: Pattern) -> Self {
         self.patterns.push(pattern);
@@ -651,6 +702,11 @@ impl Rule {
         self.version
     }
 
+    /// Returns `false` if the rule is disabled.
+    pub fn is_enabled(&self) -> bool {
+        self.is_enabled
+    }
+
     /// Returns `true` if the cause of the rule can be an entity without an event.
     pub fn accepts_silent_cause(&self) -> bool {
         self.patterns.iter().any(|pattern| pattern.silent)
@@ -661,6 +717,29 @@ impl Rule {
         match &self.outcome {
             Outcome::Emit { kind, .. } => user.patterns.iter().any(|of| of.kinds.contains(kind)),
             Outcome::Cause(_) => false,
+        }
+    }
+
+    /// Returns the name of the pattern that provides the entity of the created event, or of
+    /// the cause.
+    pub(crate) fn base(&self) -> &String {
+        let (Outcome::Emit { entity: name, .. } | Outcome::Cause(name)) = &self.outcome;
+        name
+    }
+
+    /// Returns the period of the events that the pattern can select.
+    pub(crate) fn period_of(&self, pattern: &Pattern) -> Period {
+        if pattern.name == *self.base() {
+            self.valid
+        } else {
+            Period::default()
+        }
+    }
+
+    pub(crate) fn without_period(&self) -> Self {
+        Self {
+            valid: Period::default(),
+            ..self.clone()
         }
     }
 
@@ -688,6 +767,7 @@ impl Rule {
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     rules: Vec<Rule>,
+    disabled: Vec<Rule>,
     /// The ids of the previous rules for each rule of a group.
     previous: BTreeMap<String, Vec<String>>,
     context: BTreeSet<String>,
@@ -706,9 +786,14 @@ impl RuleSet {
 
     /// Returns the rules in the order of application. A rule follows the rules
     /// that create its events and the previous rules of its group. Independent rules
-    /// are sorted by id.
+    /// are sorted by id. Disabled rules are not included.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    /// Returns the disabled rules, sorted by id.
+    pub fn disabled(&self) -> &[Rule] {
+        &self.disabled
     }
 
     /// Returns the settings of the rule files with their applied values. The result is empty
@@ -752,6 +837,7 @@ impl RuleSet {
         Errors::check(
             self.rules
                 .iter()
+                .chain(&self.disabled)
                 .flat_map(|rule| check::topology(rule, topology))
                 .collect(),
         )
@@ -885,8 +971,12 @@ impl RuleSetBuilder {
         let ordered = order::by_dependency(self.rules, &previous);
         errors.extend(ordered.as_ref().err().cloned());
         Errors::check(errors)?;
+        let rules = ordered.unwrap_or_default().into_iter();
+        let (rules, mut disabled): (Vec<Rule>, Vec<Rule>) = rules.partition(Rule::is_enabled);
+        disabled.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(RuleSet {
-            rules: ordered.unwrap_or_default(),
+            rules: order::by_dependency(rules, &previous).unwrap_or_default(),
+            disabled,
             previous,
             context: self.context,
             ignored: self.ignored,

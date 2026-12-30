@@ -10,7 +10,7 @@ use std::fmt;
 use crate::Timestamp;
 use continued::{Inputs, Item, Numbers, Pairs, Steps};
 pub use report_file::ReportFile;
-use report_file::{ExcludedEntry, IncidentEntry, ResultEntry};
+use report_file::{ExcludedEntry, IncidentEntry, ResultEntry, RuleEntry};
 
 /// The differences between two reports.
 ///
@@ -115,7 +115,8 @@ pub struct Removed {
 }
 
 /// The reason why the current report does not contain a previous result. If several reasons
-/// apply, the first one in the order `Skipped`, `Excluded`, `MissingEvents` is selected.
+/// apply, the first one in the order `Disabled`, `Skipped`, `Excluded`, `MissingEvents` is
+/// selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RemovalReason {
@@ -131,6 +132,8 @@ pub enum RemovalReason {
     Excluded(String),
     /// The rule was skipped. For an incident, one of its rules was skipped.
     Skipped,
+    /// The rule is disabled. For an incident, one of its rules is disabled.
+    Disabled,
 }
 
 /// Two reports cannot be compared.
@@ -287,6 +290,7 @@ impl fmt::Display for RemovalReason {
             }
             Self::Excluded(reason) => write!(f, "an exception applies: {reason}"),
             Self::Skipped => f.write_str("the rule was skipped"),
+            Self::Disabled => f.write_str("the rule is disabled"),
         }
     }
 }
@@ -367,9 +371,17 @@ impl<'a> Side<'a> {
         items.collect()
     }
 
-    fn is_skipped(&self, rule: &str) -> bool {
-        let mut skipped = self.report.skipped.iter();
-        skipped.any(|skipped| skipped.rule == rule)
+    /// Returns the reason why none of the results of these rules is part of the report.
+    fn without_result(&self, rules: &[&str]) -> Option<RemovalReason> {
+        let contains = |entries: &[RuleEntry]| {
+            let mut entries = entries.iter();
+            entries.any(|entry| rules.contains(&entry.rule.as_str()))
+        };
+        if contains(&self.report.disabled) {
+            Some(RemovalReason::Disabled)
+        } else {
+            contains(&self.report.skipped).then_some(RemovalReason::Skipped)
+        }
     }
 
     /// Returns the ids of all events that the report contains.
@@ -410,7 +422,7 @@ fn results(
     exceptions.connect_through(&current.results, steps)?;
     let reasons = removed.iter().zip(&exceptions.of).map(|(item, excluded)| {
         let excluded = excluded.map(|index| &current.report.excluded[index]);
-        (current.is_skipped(item.rule), excluded)
+        (current.without_result(&[item.rule]), excluded)
     });
     let removed = with_reasons(&removed, reasons.collect(), current, numbers);
 
@@ -449,9 +461,9 @@ fn incidents(
     let excluded = current.excluded_items();
     let mut exceptions = Pairs::new(&items, &excluded, true);
     exceptions.connect_common(steps)?;
-    let mut reasons: Vec<(bool, Option<&ExcludedEntry>)> = rules
+    let mut reasons: Vec<Reasons<'_>> = rules
         .iter()
-        .map(|rules| (rules.iter().any(|rule| current.is_skipped(rule)), None))
+        .map(|rules| (current.without_result(rules), None))
         .collect();
     for (&(index, _), excluded) in by_rule.iter().zip(&exceptions.of) {
         let excluded = excluded.map(|index| &current.report.excluded[index]);
@@ -465,11 +477,12 @@ fn incidents(
     }))
 }
 
-/// Returns the removed items. `reasons` contains for each item whether its rule was skipped, and
-/// the excluded result that continues it.
+/// The reason why a rule has no result, and the excluded result that continues a removed item.
+type Reasons<'a> = (Option<RemovalReason>, Option<&'a ExcludedEntry>);
+
 fn with_reasons(
     removed: &[Item<'_>],
-    reasons: Vec<(bool, Option<&ExcludedEntry>)>,
+    reasons: Vec<Reasons<'_>>,
     current: &Side<'_>,
     numbers: &Numbers<'_>,
 ) -> Vec<Removed> {
@@ -479,9 +492,9 @@ fn with_reasons(
         current.events()
     };
     let removed = removed.iter().zip(reasons);
-    let removed = removed.map(|(item, (is_skipped, excluded))| {
-        let reason = if is_skipped {
-            RemovalReason::Skipped
+    let removed = removed.map(|(item, (without_result, excluded))| {
+        let reason = if let Some(reason) = without_result {
+            reason
         } else if let Some(excluded) = excluded {
             RemovalReason::Excluded(excluded.reason.clone())
         } else {

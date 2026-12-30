@@ -170,7 +170,11 @@ fn explain(arguments: &Arguments) -> Result {
     if texts.is_empty() {
         text.push_str("no rule selects all given events\n");
     }
-    Ok((text + &texts, code))
+    text.push_str(&texts);
+    for disabled in &explained.disabled {
+        text += &(files::printable(&output::disabled_text(disabled)) + "\n");
+    }
+    Ok((text, code))
 }
 
 /// Returns the exit status of a completed evaluation.

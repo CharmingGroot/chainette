@@ -21,6 +21,7 @@ pub struct Report {
     pub(crate) excluded: Vec<Excluded>,
     pub(crate) ignored: Vec<IgnoredValue>,
     pub(crate) skipped: Vec<Skipped>,
+    pub(crate) disabled: Vec<Disabled>,
     pub(crate) invalid_events: Vec<EventError>,
     pub(crate) warnings: Vec<Warning>,
     pub(crate) impacts: BTreeMap<String, Impact>,
@@ -118,6 +119,12 @@ impl Report {
     /// rules.
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
+    }
+
+    /// Returns the disabled rules, sorted by id. The other parts of the report are the same as
+    /// without these rules.
+    pub fn disabled(&self) -> &[Disabled] {
+        &self.disabled
     }
 
     /// Returns the errors of the events that were excluded. The result is empty without a
@@ -528,6 +535,25 @@ pub struct Skipped {
     pub(crate) version: u32,
     pub(crate) reason: SkipReason,
     pub(crate) required_comparisons: Option<u64>,
+}
+
+/// A rule that was not evaluated because of [`Rule::disabled`](crate::Rule::disabled).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disabled {
+    pub(crate) rule: String,
+    pub(crate) version: u32,
+}
+
+impl Disabled {
+    /// Returns the id of the rule.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// Returns the version of the rule.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
 }
 
 /// The reason why a rule was skipped.

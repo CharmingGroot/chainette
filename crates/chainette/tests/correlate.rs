@@ -3945,3 +3945,226 @@ fn provisional_results_are_sorted_by_the_time_of_the_decision() {
         ]
     );
 }
+
+/// All parts of a report that do not describe the rule set.
+fn parts(report: &Report) -> String {
+    format!(
+        "{:?}",
+        (
+            (report.incidents(), report.created(), report.provisional()),
+            (report.pending(), report.excluded(), report.unexplained()),
+            (report.ignored(), report.skipped(), report.warnings()),
+        )
+    )
+}
+
+#[test]
+fn a_disabled_rule_has_no_effect_on_other_results() {
+    let topology = "{ origins: [x0], links: [[x0, feeds, x1], [x1, feeds, x2]] }";
+    let first = [
+        "{ id: p, provisional: true, KEY events: [{ as: a, kind: a }, { as: b, kind: b, count: 0 }], \
+         relate: [{ same: entity, of: [a, b] }], time: [{ from: a, to: b, max: 9m }], \
+         emit: { kind: m, entity: a } }",
+        "{ id: q, KEY events: [{ as: a, kind: a, value: { v: { gte: 1 } } }], emit: { kind: n, entity: a } }",
+        "{ id: r, KEY events: [{ as: a, kind: a }], emit: { kind: m, entity: a } }",
+    ];
+    let single = [
+        "{ id: a-late, KEY events: [{ as: m, kind: m }, { as: n, kind: n, count: 0 }], \
+         relate: [{ same: entity, of: [m, n] }], time: [{ from: m, to: n, max: 5m }], \
+         emit: { kind: s, entity: m } }",
+        "{ id: b-many, KEY events: [{ as: s, kinds: [s, b], count: { gte: 2 }, span: 9m }], \
+         emit: { kind: n2, entity: s } }",
+        "{ id: c-cause, KEY events: [{ as: c, kind: b, silent: allowed }, { as: m, kind: m }], \
+         relate: [{ cut_off: feeds, from: c, to: m }], time: [{ from: c, to: m, max: 9m }], cause: c }",
+        "{ id: d-cause, KEY events: [{ as: c, kind: b }, { as: e, kinds: [a, s], count: { gte: 1 } }], \
+         relate: [{ same: entity, of: [c, e] }], time: [{ from: c, to: e, max: 9m }], cause: c }",
+    ];
+    // `changed` is the position of the rule that is disabled, or removed if `key` is `None`.
+    let rules = |changed: usize, key: Option<&str>| {
+        let line = |(number, rule): (usize, &str)| match (number == changed, key) {
+            (true, None) => None,
+            (true, Some(key)) => Some(rule.replace("KEY", key)),
+            (false, _) => Some(rule.replace("KEY", "")),
+        };
+        let first: Vec<String> = first.into_iter().enumerate().filter_map(line).collect();
+        let single = (3..).zip(single).filter_map(line);
+        let single: Vec<String> = single.map(|rule| format!("  - {rule}\n")).collect();
+        format!(
+            "exceptions: [{{ entities: [x2], values: {{ v: [2] }}, reason: known }}]\n\
+             rules:\n  - first_match:\n      - {}\n{}",
+            first.join("\n      - "),
+            single.concat()
+        )
+    };
+    let mut seed: u64 = 17;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut different = [0; 7];
+    for _ in 0..60 {
+        let lines: Vec<String> = (0..10)
+            .map(|i| {
+                let kind = ["a", "a", "b"][random(3) as usize];
+                let (at, entity, value) = (random(30), random(3), random(3));
+                format!("e{i} {at} {kind} x{entity} v={value}")
+            })
+            .collect();
+        let events: Vec<&str> = lines.iter().map(String::as_str).collect();
+        for (changed, different) in different.iter_mut().enumerate() {
+            let run = |key| run_in(topology, &rules(changed, key), &events, 32);
+            let disabled = run(Some("enabled: false,"));
+            assert_eq!(parts(&disabled), parts(&run(None)), "{changed} {events:?}");
+            assert_eq!(disabled.disabled().len(), 1);
+            let enabled = run(Some("enabled: true,"));
+            assert_eq!(parts(&enabled), parts(&run(Some(""))));
+            assert!(enabled.disabled().is_empty());
+            *different += usize::from(parts(&enabled) != parts(&disabled));
+        }
+    }
+    assert!(different.iter().all(|&count| count > 5), "{different:?}");
+}
+
+#[test]
+fn a_topology_is_checked_for_disabled_rules() {
+    let rules = "
+rules:
+  - id: r
+    enabled: false
+    events: [{ as: a, kind: a }, { as: b, kind: b }]
+    relate: [{ linked: feeds, from: a, to: b }]
+    time: [{ from: a, to: b, max: 1m }]
+    cause: a
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let errors = Correlator::new(rules, Topology::default()).unwrap_err();
+    assert!(errors.to_string().contains("`feeds`"), "{errors}");
+}
+
+/// The period from minute 10 to minute 20.
+const VALID: &str = "valid: { from: 1970-01-01T00:10:00Z, until: 1970-01-01T00:20:00Z }";
+
+#[test]
+fn the_period_of_a_rule_includes_the_start_and_excludes_the_end() {
+    let emit = "events: [{ as: a, kind: k }], emit: { kind: o, entity: a } }";
+    let events = ["a 9 k x", "b 10 k x", "c 19 k x", "d 20 k x"];
+    for (valid, expected) in [
+        (VALID, &["x@10: b", "x@19: c"][..]),
+        ("valid: { from: 1970-01-01T00:20:00Z }", &["x@20: d"]),
+        ("valid: { until: 1970-01-01T00:10:00Z }", &["x@9: a"]),
+    ] {
+        let rules = format!("rules: [{{ id: r, {valid}, {emit}]");
+        for as_of in [20, 5000] {
+            let report = run_in("{}", &rules, &events, as_of);
+            assert_eq!(found(&report), expected, "{valid}");
+        }
+    }
+}
+
+/// The period applies to the entry in `entity`. Other entries can select events outside of it.
+#[test]
+fn the_period_applies_to_the_entry_of_the_entity() {
+    let count = format!(
+        "rules: [{{ id: r, {VALID}, events: [{{ as: a, kind: k, count: {{ gte: 2 }}, span: 9m }}], \
+         emit: {{ kind: o, entity: a }} }}]"
+    );
+    let report = run_in("{}", &count, &["a 9 k x", "b 10 k x"], 60);
+    assert_eq!(found(&report), [""; 0]);
+    let events = ["a 9 k x", "b 10 k x", "c 11 k x", "d 20 k x"];
+    assert_eq!(found(&run_in("{}", &count, &events, 60)), ["x@11: b c"]);
+
+    let absent = format!(
+        "rules: [{{ id: r, {VALID}, events: [{{ as: s, kind: start }}, {{ as: e, kind: end, count: 0 }}], \
+         time: [{{ from: s, to: e, max: 5m }}], emit: {{ kind: o, entity: s }} }}]"
+    );
+    let events = ["s 19 start x", "e 21 end x", "t 20 start y"];
+    assert_eq!(found(&run_in("{}", &absent, &events, 60)), [""; 0]);
+    let report = run_in("{}", &absent, &["s 19 start x", "t 20 start y"], 20);
+    let pending: Vec<_> = report.pending().iter().map(|one| one.events()).collect();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["s"], ["s"]);
+}
+
+/// The previous rule waits for the absence until minute 35, but only for events of its period.
+#[test]
+fn the_next_rule_applies_outside_of_the_period() {
+    let rules = format!(
+        "
+rules:
+  - first_match:
+      - id: first
+        {VALID}
+        provisional: true
+        events: [{{ as: s, kind: start }}, {{ as: e, kind: end, count: 0 }}]
+        time: [{{ from: s, to: e, max: 15m }}]
+        emit: {{ kind: open, entity: s }}
+      - {{ id: second, events: [{{ as: s, kind: start }}], emit: {{ kind: other, entity: s }} }}
+"
+    );
+    let events = ["s 9 start x", "t 10 start y", "u 20 start z"];
+    let report = run_in("{}", &rules, &events, 20);
+    let created: Vec<&str> = report
+        .created()
+        .iter()
+        .map(|one| one.event().id())
+        .collect();
+    assert_eq!(created, ["second#s", "second#u"]);
+    assert_eq!(provisional(&report), ["first at y@25, until 25: t"]);
+}
+
+/// An event at the entity prevents a cause without an event, also outside of the period.
+#[test]
+fn the_period_of_a_cause_without_an_event_refers_to_the_first_explained_event() {
+    let topology = "{ origins: [noc], links: [[noc, feeds, a]] }";
+    let rules = format!(
+        "
+rules:
+  - id: down
+    {VALID}
+    events:
+      - {{ as: d, kind: device_down, silent: allowed }}
+      - {{ as: u, kind: unreachable, count: {{ gte: 1 }} }}
+    relate: [{{ cut_off: feeds, from: d, to: u }}]
+    time: [{{ from: d, to: u, max: 5m }}]
+    cause: d
+"
+    );
+    let explained = |events: &[&str]| {
+        let report = run_in(topology, &rules, events, 60);
+        let incidents = report.incidents().iter();
+        let causes = incidents.flat_map(Incident::causes);
+        let causes = causes.map(|cause| (cause.at(), cause.events().to_vec()));
+        causes.collect::<Vec<_>>()
+    };
+    let silent = |ids: &[&str]| vec![(None, ids.iter().map(|&id| id.to_owned()).collect())];
+    assert_eq!(explained(&["u 9 unreachable a", "v 11 unreachable a"]), []);
+    assert_eq!(
+        explained(&["u 10 unreachable a", "v 12 unreachable a"]),
+        silent(&["u", "v"])
+    );
+    assert_eq!(
+        explained(&["u 19 unreachable a", "v 21 unreachable a"]),
+        silent(&["u", "v"])
+    );
+    assert_eq!(explained(&["u 20 unreachable a"]), []);
+    assert_eq!(explained(&["d 9 device_down a", "u 11 unreachable a"]), []);
+    let events = ["d 19 device_down a", "u 21 unreachable a"];
+    assert_eq!(
+        explained(&events),
+        [(Some(minute(19)), vec!["u".to_owned()])]
+    );
+}
+
+#[test]
+fn events_outside_of_the_period_have_no_warning() {
+    let rules = |valid: &str| {
+        format!(
+            "rules: [{{ id: r, {valid} events: [{{ as: a, kind: k, value: {{ v: {{ gt: 1 }} }} }}], \
+             emit: {{ kind: o, entity: a }} }}]"
+        )
+    };
+    let events = ["a 9 k x v=high", "b 10 k x v=2"];
+    let warnings = |valid| run_in("{}", &rules(valid), &events, 60).warnings().len();
+    assert_eq!(warnings(""), 1);
+    assert_eq!(warnings(&format!("{VALID},")), 0);
+}

@@ -77,6 +77,7 @@ pub fn page(input: &Input<'_>) -> String {
     unexplained(&mut body, report, &items);
     ignored(&mut body, report);
     warnings(&mut body, report);
+    disabled(&mut body, report);
     settings(&mut body, report);
     body += "</main>\n";
     format!(
@@ -521,6 +522,17 @@ fn warnings(body: &mut String, report: &Report) {
     let rows = report.warnings().iter();
     let rows = rows.map(|warning| [escaped(&warning.to_string())]);
     table(body, ["Warning"], rows);
+    body.push_str("</section>\n");
+}
+
+fn disabled(body: &mut String, report: &Report) {
+    if report.disabled().is_empty() {
+        return;
+    }
+    body.push_str("<section><h2>Disabled rules</h2>\n");
+    let rows = report.disabled().iter();
+    let rows = rows.map(|disabled| [escaped(disabled.rule()), disabled.version().to_string()]);
+    table(body, ["Rule", "Version"], rows);
     body.push_str("</section>\n");
 }
 

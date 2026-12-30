@@ -5,6 +5,7 @@ use std::ops::{ControlFlow, Range};
 
 use crate::budget::Budget;
 use crate::delay::Delays;
+use crate::rules::Period;
 use crate::select::Selection;
 use crate::{
     Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
@@ -218,7 +219,8 @@ pub(crate) struct SilentMatch {
 ///
 /// The time of a cause without an event is unknown. The search assumes the latest
 /// time at which the cause can explain the first event, which includes the largest
-/// number of later events.
+/// number of later events. The period of the rule applies to the first event that the cause
+/// explains.
 pub(crate) fn silent_matches(
     rule: &Rule,
     events: &[Event],
@@ -232,7 +234,12 @@ pub(crate) fn silent_matches(
         return Vec::new();
     };
     let mut covered: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
-    for of in found.iter().map(|found| &found.events) {
+    let outside = if rule.valid.is_limited() {
+        matches(&rule.without_period(), events, settings)
+    } else {
+        BTreeSet::new()
+    };
+    for of in found.iter().chain(&outside).map(|found| &found.events) {
         for &cause in &of[silent] {
             let of_entity = covered.entry(events[cause].entity()).or_default();
             of_entity.extend(of.iter().flatten().filter(|&&event| event != cause));
@@ -271,8 +278,12 @@ pub(crate) fn silent_matches(
         for Match { events: mut of, .. } in found {
             of[silent].clear();
             let (first, last) = possible_times(rule, silent, events, &of);
+            let start = of.iter().flatten().map(|&event| events[event].at()).min();
             let events: BTreeSet<usize> = of.into_iter().flatten().collect();
             covered.extend(&events);
+            if !start.is_some_and(|start| rule.valid.contains(start)) {
+                continue;
+            }
             silent_matches.push(SilentMatch {
                 kind: kind.clone(),
                 entity: entity.to_owned(),
@@ -535,9 +546,15 @@ impl<'a> Search<'a> {
             };
             let all = events.iter().copied();
             let selection = Selection::new(pattern, all, topology, delays, as_of);
+            let period = if is_assumed {
+                Period::default()
+            } else {
+                rule.period_of(pattern)
+            };
             let mut of_pattern = Vec::new();
             for (index, &event) in events.iter().enumerate() {
-                if (index >= real) != is_assumed || !selection.contains(event) {
+                let is_given = (index >= real) == is_assumed;
+                if !(is_given && period.contains(event.at()) && selection.contains(event)) {
                     continue;
                 }
                 let related: Option<Vec<Vec<usize>>> = rule

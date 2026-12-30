@@ -97,6 +97,7 @@ rules:
         "ignored": [{ "field": "value `account`", "value": "7", "events": 2 }],
         "settings": { "accounts": 1, "large": 1e300, "ratio": 2.5, "window": "5m" },
         "skipped": [],
+        "disabled": [],
         "invalid_events": [],
         "warnings": [],
     });

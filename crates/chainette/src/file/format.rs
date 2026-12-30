@@ -123,6 +123,16 @@ struct PeriodEntry {
     until: Option<Time>,
 }
 
+impl PeriodEntry {
+    const fn is_empty(&self) -> bool {
+        self.from.is_none() && self.until.is_none()
+    }
+}
+
+const fn enabled() -> bool {
+    true
+}
+
 /// Reads the value of a given key. A key without a value is an error.
 fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
@@ -137,8 +147,7 @@ impl ExceptionEntry {
         let values = self.values.as_ref();
         let no_value =
             values.is_some_and(|values| values.is_empty() || values.values().any(Vec::is_empty));
-        let valid = self.valid.as_ref();
-        let no_limit = valid.is_some_and(|valid| valid.from.is_none() && valid.until.is_none());
+        let no_limit = self.valid.as_ref().is_some_and(PeriodEntry::is_empty);
         let keys = [
             ("rules", is_empty(&self.rules)),
             ("entities", is_empty(&self.entities)),
@@ -181,6 +190,10 @@ pub(super) struct RuleEntry {
     version: Option<u32>,
     #[serde(default)]
     provisional: bool,
+    #[serde(default = "enabled")]
+    enabled: bool,
+    #[serde(default, deserialize_with = "present")]
+    valid: Option<PeriodEntry>,
     events: Vec<EventEntry>,
     #[serde(default)]
     relate: Vec<RelationEntry>,
@@ -398,6 +411,10 @@ impl RuleEntry {
                 min.into_iter().fold(limit, TimeLimit::min)
             })
             .collect();
+        if self.valid.as_ref().is_some_and(PeriodEntry::is_empty) {
+            let problem = FileProblem::PeriodWithoutLimit(self.id.clone());
+            context.found.push(problem);
+        }
         let found = context.found;
         let Some(outcome) = outcome.filter(|_| found.is_empty()) else {
             return Err(found);
@@ -408,6 +425,17 @@ impl RuleEntry {
         }
         if self.provisional {
             rule = rule.provisional();
+        }
+        if !self.enabled {
+            rule = rule.disabled();
+        }
+        let period = self.valid.map(|valid| (valid.from, valid.until));
+        let (from, until) = period.unwrap_or_default();
+        if let Some(Time(from)) = from {
+            rule = rule.valid_from(from);
+        }
+        if let Some(Time(until)) = until {
+            rule = rule.valid_until(until);
         }
         rule = patterns.into_iter().fold(rule, Rule::event);
         rule = relations.into_iter().fold(rule, Rule::relate);

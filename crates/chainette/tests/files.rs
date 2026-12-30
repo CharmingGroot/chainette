@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 26);
+    assert_eq!(rules, 27);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -712,7 +712,7 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
         messages.collect::<Vec<_>>()
     };
     let (a, b) = (rule("a"), rule("b"));
-    let known = "expected one of `id`, `version`, `provisional`, `events`, `relate`, `time`, `cause`, `emit`";
+    let known = "expected one of `id`, `version`, `provisional`, `enabled`, `valid`, `events`, `relate`, `time`, `cause`, `emit`";
     for (items, expected) in [
         (
             format!("  - first_match:\n    - {a}\n    - {a}\n"),
@@ -1255,4 +1255,70 @@ rules:
         let expected = format!("line 9: expected a number without quotes, found `{found}`");
         assert_eq!(errors, expected, "{notation}");
     }
+}
+
+#[test]
+fn errors_in_enabled_and_valid_have_a_line_and_a_reason() {
+    let rule = |keys: &str| {
+        format!(
+            "rules:\n  - {{ id: a, {keys}, events: [{{ as: j, kind: k }}], emit: {{ kind: o, entity: j }} }}\n"
+        )
+    };
+    let reversed = "line 2: rule `a`: the period in `valid` ends at or before its start";
+    for (keys, expected) in [
+        ("enabled: 1", "line 2: "),
+        ("enabled: ", "line 2: "),
+        ("valid: ", "line 2: "),
+        ("valid: { from: 2026-01-10 }", "line 2: "),
+        (
+            "valid: { to: 2026-01-10T01:00:00Z }",
+            "line 2: unknown key `to`",
+        ),
+        (
+            "valid: {}",
+            "line 2: rule `a`: `valid` has neither `from` nor `until`",
+        ),
+        (
+            "valid: { from: 2026-01-10T01:00:00Z, until: 2026-01-10T01:00:00Z }",
+            reversed,
+        ),
+        (
+            "enabled: false, valid: { from: 2026-01-10T02:00:00Z, until: 2026-01-10T01:00:00Z }",
+            reversed,
+        ),
+    ] {
+        let errors = RuleSet::from_yaml(&rule(keys)).unwrap_err().to_string();
+        assert!(errors.starts_with(expected), "{keys}: {errors}");
+        assert!(!errors.contains('\n'), "{errors}");
+    }
+}
+
+#[test]
+fn a_disabled_rule_is_validated() {
+    let rule = |id: &str, kind: &str, emit: &str| {
+        format!(
+            "  - {{ id: {id}, enabled: false, events: [{{ as: j, kind: {kind} }}], \
+             emit: {{ kind: {emit}, entity: j }} }}\n"
+        )
+    };
+    let cycle = format!("rules:\n{}{}", rule("a", "k", "l"), rule("b", "l", "k"));
+    let errors = RuleSet::from_yaml(&cycle).unwrap_err().to_string();
+    assert!(errors.contains("circular dependency"), "{errors}");
+    let twice = format!("rules:\n{}{}", rule("a", "k", "l"), rule("a", "k", "l"));
+    let errors = RuleSet::from_yaml(&twice).unwrap_err().to_string();
+    assert!(errors.starts_with("line 3: "), "{errors}");
+
+    let unused = "
+settings: { limit: 5m }
+exceptions: [{ rules: [b], entities: [x], reason: r }]
+rules:
+  - { id: b, enabled: false, events: [{ as: j, kind: k, count: { gte: 2 }, span: $limit }], emit: { kind: o, entity: j } }
+  - { id: a, enabled: false, events: [{ as: j, kind: k }], emit: { kind: o, entity: j } }
+";
+    let (rules, files) = RuleSet::from_yaml_files([("r.yaml", unused)], Functions::new()).unwrap();
+    assert!(rules.rules().is_empty());
+    let ids: Vec<&str> = rules.disabled().iter().map(|rule| rule.id()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(files[0].disabled(), ["b", "a"]);
+    assert_eq!(files[0].rules(), ["b", "a"]);
 }

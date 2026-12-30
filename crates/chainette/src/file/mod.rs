@@ -152,6 +152,7 @@ pub struct RuleFile {
     description: Option<String>,
     owner: Option<String>,
     rules: Vec<String>,
+    disabled: Vec<String>,
     exceptions: usize,
     settings: BTreeMap<String, Setting>,
 }
@@ -185,6 +186,12 @@ impl RuleFile {
     /// Returns the ids of the rules in the order of the file.
     pub fn rules(&self) -> &[String] {
         &self.rules
+    }
+
+    /// Returns the ids of the disabled rules in the order of the file. [`RuleFile::rules`] also
+    /// contains these ids.
+    pub fn disabled(&self) -> &[String] {
+        &self.disabled
     }
 
     /// Returns the number of exceptions.
@@ -319,6 +326,7 @@ fn read_rules(
             rules = rules.exception(exception);
         }
         let mut ids = Vec::new();
+        let mut disabled = Vec::new();
         let mut entries = Vec::new();
         let mut groups: Vec<Vec<Rule>> = Vec::new();
         for item in file.rules {
@@ -341,6 +349,9 @@ fn read_rules(
             let id = entry.id.clone();
             match entry.into_rule(&mut applied) {
                 Ok(rule) => {
+                    if !rule.is_enabled() {
+                        disabled.push(id.clone());
+                    }
                     let alone = RuleSet::builder().functions(functions.clone());
                     let alone = match group {
                         Some(_) => alone.first_match([rule.clone()]),
@@ -385,6 +396,7 @@ fn read_rules(
             description: file.meta.description,
             owner: file.meta.owner,
             rules: ids,
+            disabled,
             exceptions: of_file,
             settings: file
                 .settings
@@ -659,6 +671,8 @@ pub enum FileProblem {
     },
     /// The rule has neither `cause` nor `emit`.
     NoOutcome(String),
+    /// `valid` of the rule has neither `from` nor `until`.
+    PeriodWithoutLimit(String),
     /// A relation has an invalid combination of keys.
     RelationForm(String),
     /// An entry has `span` without `count` and `sum`.
@@ -747,6 +761,9 @@ impl fmt::Display for FileProblem {
             ),
             Self::NoOutcome(rule) => {
                 write!(f, "rule `{rule}`: neither `cause` nor `emit` is given")
+            }
+            Self::PeriodWithoutLimit(rule) => {
+                write!(f, "rule `{rule}`: `valid` has neither `from` nor `until`")
             }
             Self::RelationForm(rule) => write!(
                 f,

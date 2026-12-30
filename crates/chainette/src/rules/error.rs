@@ -110,6 +110,8 @@ pub enum RuleProblem {
         /// The pattern at the end of the time limit.
         to: String,
     },
+    /// The period of the rule ends at or before its start.
+    ReversedPeriod,
     /// The minimum count is zero. Use [`Pattern::none`](crate::Pattern::none) for
     /// an absent event.
     ZeroCount(String),
@@ -326,6 +328,9 @@ impl fmt::Display for RuleProblem {
                 f,
                 "`ignore` contains a number for the {field}, which requires a text in quotes"
             ),
+            Self::ReversedPeriod => {
+                f.write_str("the period in `valid` ends at or before its start")
+            }
             Self::NoReason => f.write_str("the reason of an exception is empty"),
             Self::NoCondition(reason) => write!(
                 f,

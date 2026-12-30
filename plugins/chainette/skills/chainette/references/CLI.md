@@ -111,8 +111,8 @@ error and evaluates the other events. The exit status is 0.
 `check` validates the rules, the topology and the settings. Errors include the file and the line.
 Without `--topology`, link kinds and group kinds are not verified.
 
-The output lists each rule file with its number of rules, its [metadata](RULES.md#meta) and its
-[settings](RULES.md#settings):
+The output lists each rule file with its number of rules, its [metadata](RULES.md#meta), its
+[disabled rules](RULES.md#enabled-and-valid) and its [settings](RULES.md#settings):
 
 ```text
 rules/context.yaml: 0 rules
@@ -132,8 +132,8 @@ rules: 1 rule in 2 files
 `run` prints the [skipped rules](RULES.md#skipped-rules), the [warnings](RULES.md#warnings), the
 incidents with the [impact](RULES.md#impact) of their causes, the findings, the
 [provisional results](RULES.md#provisional), the pending rules, the
-[excluded results](RULES.md#exceptions), the unexplained events, the ignored values and the
-applied values of the [settings](RULES.md#settings). `--json` prints an object with the following keys:
+[excluded results](RULES.md#exceptions), the unexplained events, the ignored values, the
+[disabled rules](RULES.md#enabled-and-valid) and the applied values of the [settings](RULES.md#settings). `--json` prints an object with the following keys:
 
 | Key | Content |
 |---|---|
@@ -160,6 +160,7 @@ applied values of the [settings](RULES.md#settings). `--json` prints an object w
 | `skipped[].max_comparisons` | exceeded limit, or `null` if the rule depends on a skipped rule |
 | `skipped[].required_comparisons` | minimum for the number of comparisons that the rule requires, or `null` if the rule depends on a skipped rule |
 | `skipped[].skipped_rules` | ids of the skipped rules that create events for the rule |
+| `disabled` | rules with `enabled: false`, with `rule` and `version`, sorted by `rule` |
 | `invalid_events` | events excluded by `--skip-invalid`, with `id` and `error`. `id` is `null` if it is empty. Lines that cannot be read are only printed to the standard error |
 | `warnings` | possible errors, with `rule`, `version`, `entry`, `kind`, `events`, `first_event` and `warning` |
 | `warnings[].entry` | name of the entry, or `null` if the warning refers to a relation between entries or to `keep` |
@@ -275,6 +276,8 @@ rule fault-cuts-off does not match
 - For an entry without a given event, a satisfied condition lists the events of one combination
   that satisfies the conditions. Counts and sums include all events of this combination.
 - [Skipped rules](RULES.md#skipped-rules) have no explanation and are listed as skipped.
+- [Disabled rules](RULES.md#enabled-and-valid) have no explanation and are listed as disabled if
+  `--rule` and `--result` are not given. `--rule` with a disabled rule is an error.
 
 A rule that matches does not always determine the cause of an incident. If several
 causes explain the same event, `run` lists all of them by rank.
@@ -319,6 +322,7 @@ rule repeated-failure matches
 | `explanations[].from` | ids of the matched events for each entry of the rule, empty if the rule does not match |
 | `explanations[].conditions` | conditions in the order of evaluation, with `type`, `entries`, `state`, `expected`, `found` and `text` |
 | `skipped` | skipped rules, as in the output of `run` |
+| `disabled` | disabled rules, as in the output of `run`. The list is empty with `--rule` or `--result` |
 
 ```json
 {
@@ -354,6 +358,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 | `absent` | entry with `count: 0` | `kinds`, `tags`, `values` | `events` or `until` if failed |
 | `first_match` | no previous rule has a result | | `rule` and `result`, or `until` if failed |
 | `unexplained` | no event at the entity of `--silent` explains the given events | `entity` | `events` if failed |
+| `valid` | the event in `entity` or `cause` is within the period of the rule, listed only for a rule with `valid` | `from`, `until` | `values` |
 | `exceptions` | no exception applies | | `reason` if failed |
 | `given` | the entries select all given events, listed only if failed | | `not_selected` |
 | `source` | the entries match events with different sources, listed only if failed | | |
@@ -362,7 +367,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
   `{ "group": "line" }` or `{ "value": "job" }`.
 - In `found`, `values`, `ignored` and `not_selected` are objects with the id of each event.
   `ignored` contains the values excluded by [`ignore`](RULES.md#ignore).
-- `values` of `count` lists the distinct values.
+- `values` of `count` lists the distinct values, and `values` of `valid` contains the times.
 - `missing` lists for each entity at `from` the entities at `to` without a path, or the
   entities that a failure does not cut off.
 - `count` and `sum` of a failed condition are the largest numbers that a combination reaches.
@@ -466,9 +471,11 @@ and the new result in `added`.
 | `missing_events` | the current report does not contain all input events of the result |
 | `excluded` | an [exception](RULES.md#exceptions) applies |
 | `skipped` | the rule was [skipped](RULES.md#skipped-rules) in the current evaluation |
+| `disabled` | the rule is [disabled](RULES.md#enabled-and-valid) in the current evaluation |
 
-If several types apply, the first one in the order `skipped`, `excluded`, `missing_events` is
-listed. An incident has the type `skipped` if one of its rules was skipped.
+If several types apply, the first one in the order `disabled`, `skipped`, `excluded`,
+`missing_events` is listed. An incident has the type `disabled` or `skipped` if this applies to
+one of its rules.
 
 Only `not_matched` indicates that the result is no longer valid. A result with `missing_events`
 can still be valid if the application passes only the events of the last hours.

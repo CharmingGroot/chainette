@@ -29,6 +29,7 @@ These words have a fixed meaning in the documentation, in messages and in names:
 | cause | an event or an entity that explains other events | reasons of errors |
 | comparison | the evaluation of two events by a rule, or of a value with a limit | the differences between two reports, which are a diff |
 | decided | later events cannot change the result | |
+| disabled | a rule with `enabled: false`, which is not evaluated | rules that were skipped |
 | entry | an item of `events` in a rule, which is `Pattern` in the library | rules, or links of the topology |
 | excluded | an exception applies to the result, or an event is invalid | rules |
 | group | the entities of a group in the topology | the events of a result |
@@ -74,9 +75,11 @@ the parameter of this name.
 | `description` | rule file | description of a rule file |
 | `diff` | command, path | determines the differences between two reports |
 | `different` | explain, rule file | relation: the events have different values of a field |
+| `disabled` | diff, explain, report | rules with `enabled: false` |
 | `distinct` | explain, rule file | field whose distinct values are counted |
 | `effect` | report | event that a cause explains |
 | `emit` | rule file | event that the rule creates |
+| `enabled` | rule file | `false` disables a rule |
 | `entities` | rule file | entities of an exception |
 | `entity` | diff, event file, explain, report, rule file | object to which an event refers |
 | `entries` | explain | names of the entries to which a condition applies |
@@ -195,7 +198,7 @@ the parameter of this name.
 | `unknown_entity` | report | warning: the topology does not contain the entity |
 | `until` | diff, explain, report, rule file | time of a decision, or the end of a period |
 | `used` | diff, report | `true` if another rule uses the created event |
-| `valid` | rule file | period of an exception |
+| `valid` | explain, rule file | period of a rule or of an exception |
 | `value` | explain, report, rule file | numeric limit, or the field with a value of an event |
 | `values` | diff, event file, explain, report, rule file | named values of an event |
 | `version` | diff, explain, option, report, rule file, service option | version of a rule, or of the program |
@@ -209,7 +212,7 @@ the parameter of this name.
 The [documentation of the library](https://docs.rs/chainette) describes the public types:
 
 `Cause`, `Changed`, `ChangedPart`, `Condition`, `ConditionState`, `ConditionType`,
-`ConditionValue`, `Correlator`, `Count`, `Diff`, `DiffError`, `Differences`, `Errors`,
+`ConditionValue`, `Correlator`, `Count`, `Diff`, `DiffError`, `Differences`, `Disabled`, `Errors`,
 `Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`, `Exception`,
 `Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`, `FileProblem`,
 `Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`, `Link`, `LinkEnd`,
@@ -225,8 +228,6 @@ These names are defined in open issues and are also reserved:
 
 | Name | Place | Issue |
 |---|---|---|
-| `enabled` | rule file | [Disable a rule or limit its period of validity](https://github.com/CharmingGroot/chainette/issues/62) |
 | `impact` | command | [Command for the impact of a failure](https://github.com/CharmingGroot/chainette/issues/57) |
 | `once` | rule file | [Use an event for only one match of a rule](https://github.com/CharmingGroot/chainette/issues/63) |
 | `unique_match` | rule file | [Report rules that unexpectedly match the same event](https://github.com/CharmingGroot/chainette/issues/64) |
-| `valid` | rule file | [Disable a rule or limit its period of validity](https://github.com/CharmingGroot/chainette/issues/62) |

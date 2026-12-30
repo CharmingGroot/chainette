@@ -166,6 +166,8 @@ pub enum ConditionType {
     Sum,
     /// No event matches an entry with `count: 0`.
     Absent,
+    /// The event occurred in the period of the rule.
+    Valid,
     /// No previous rule of `first_match` has a result.
     FirstMatch,
     /// No event at the entity explains the given events. The condition applies to a cause
@@ -192,6 +194,7 @@ impl fmt::Display for ConditionType {
             Self::Count => "count",
             Self::Sum => "sum",
             Self::Absent => "absent",
+            Self::Valid => "valid",
             Self::FirstMatch => "first_match",
             Self::Unexplained => "unexplained",
             Self::Exceptions => "exceptions",
