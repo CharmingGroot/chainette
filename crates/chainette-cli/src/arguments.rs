@@ -40,6 +40,9 @@ Options:
                       is 1000000
   --skip-invalid      Exclude invalid lines and events from `run` and `explain`,
                       and print them to the standard error
+  --fail-on-skipped-rules
+                      Return the exit status 4 if `run` or `explain` skips a rule.
+                      The result is printed as without the option
   --json              Print the result of `run`, `explain` or `diff` as JSON
   --html <file>       Write the result of `run` to an HTML file
   --rule <id>         Explain only this rule. The default is every rule that
@@ -54,6 +57,7 @@ Exit status:
   1  error in a file or in the input
   2  invalid command line
   3  `test` found a difference
+  4  a rule was skipped, with `--fail-on-skipped-rules`
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,7 @@ pub struct Arguments {
     pub as_of: Option<Timestamp>,
     pub max_comparisons: Option<u64>,
     pub skip_invalid: bool,
+    pub fail_on_skipped_rules: bool,
     pub json: bool,
     pub html: Option<String>,
     pub rule: Option<String>,
@@ -95,6 +100,7 @@ impl Arguments {
             as_of: None,
             max_comparisons: None,
             skip_invalid: false,
+            fail_on_skipped_rules: false,
             json: false,
             html: None,
             rule: None,
@@ -139,13 +145,17 @@ impl Arguments {
             if !read.command.accepts(name) {
                 return Err(format!("`{first}` does not accept the option `{name}`"));
             }
-            if matches!(name, "--json" | "--skip-invalid") {
+            if matches!(
+                name,
+                "--json" | "--skip-invalid" | "--fail-on-skipped-rules"
+            ) {
                 if joined.is_some() {
                     return Err(format!("`{name}` does not accept a value"));
                 }
                 match name {
                     "--json" => read.json = true,
-                    _ => read.skip_invalid = true,
+                    "--skip-invalid" => read.skip_invalid = true,
+                    _ => read.fail_on_skipped_rules = true,
                 }
                 continue;
             }
@@ -238,7 +248,9 @@ impl Command {
             "--as-of" | "--max-comparisons" => !matches!(self, Self::Check | Self::Diff),
             "--html" => self == Self::Run,
             "--json" => matches!(self, Self::Run | Self::Explain | Self::Diff),
-            "--skip-invalid" => matches!(self, Self::Run | Self::Explain),
+            "--skip-invalid" | "--fail-on-skipped-rules" => {
+                matches!(self, Self::Run | Self::Explain)
+            }
             "--rule" | "--silent" | "--result" => self == Self::Explain,
             _ => false,
         }

@@ -26,6 +26,15 @@ pub(crate) struct Settings<'a> {
     pub(crate) budget: &'a Budget,
 }
 
+impl Settings<'_> {
+    fn at_end_of_time(self) -> Self {
+        Self {
+            as_of: Timestamp::from_millis(i64::MAX),
+            ..self
+        }
+    }
+}
+
 /// A set of events that satisfies a rule.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Match {
@@ -72,20 +81,53 @@ pub(crate) fn undecided_matches(
     found: &BTreeSet<Match>,
     settings: Settings<'_>,
 ) -> BTreeSet<Match> {
-    let is_undecided = |pattern: &Pattern| {
-        pattern.quantity == Quantity::None
-            || pattern.limits.iter().any(|limit| limit.peers.is_some())
-    };
-    if !rule.patterns.iter().any(is_undecided) {
+    if !can_be_undecided(rule) {
         return BTreeSet::new();
     }
-    let end_of_time = Settings {
-        as_of: Timestamp::from_millis(i64::MAX),
-        ..settings
-    };
-    let mut all = matches(rule, events, end_of_time);
+    let mut all = matches(rule, events, settings.at_end_of_time());
     all.retain(|one| !found.contains(one));
     all
+}
+
+/// Returns `true` if later events can change the matches of the rule.
+fn can_be_undecided(rule: &Rule) -> bool {
+    rule.patterns.iter().any(|pattern| {
+        pattern.quantity == Quantity::None
+            || pattern.limits.iter().any(|limit| limit.peers.is_some())
+    })
+}
+
+/// Returns a minimum for the number of comparisons that [`matches`] and
+/// [`undecided_matches`] require.
+///
+/// The comparisons for the last event of a match are only counted, which requires less time
+/// than an evaluation. For each of the two functions, at most `limit` other comparisons are
+/// evaluated.
+pub(crate) fn required_comparisons(
+    rule: &Rule,
+    events: &[Event],
+    settings: Settings<'_>,
+    limit: u64,
+) -> u64 {
+    let events: Vec<&Event> = events.iter().collect();
+    let required = |settings: Settings<'_>| {
+        let budget = Budget::new(limit);
+        let settings = Settings {
+            budget: &budget,
+            ..settings
+        };
+        let search = Search::new(rule, &events, events.len(), settings);
+        if !search.is_possible() {
+            return 0;
+        }
+        search.required(0, &mut vec![None; rule.patterns.len()])
+    };
+    let decided = required(settings);
+    if can_be_undecided(rule) {
+        decided.saturating_add(required(settings.at_end_of_time()))
+    } else {
+        decided
+    }
 }
 
 /// The events and the settings for [`first_match`].
@@ -725,13 +767,7 @@ impl<'a> Search<'a> {
             if !self.budget.take(1) {
                 return ControlFlow::Break(());
             }
-            if self.is_other_record(candidate, bound)
-                && self.is_linked(pattern, candidate, bound)
-                && self.agrees(pattern, candidate, bound)
-                && self.differs(pattern, candidate, bound)
-                && self.has_common(pattern, candidate, bound)
-                && self.is_accepted(pattern, candidate, bound)
-            {
+            if self.fits(pattern, candidate, bound) {
                 bound[pattern] = Some(candidate);
                 self.bind(depth + 1, bound, found)?;
                 bound[pattern] = None;
@@ -740,12 +776,53 @@ impl<'a> Search<'a> {
         ControlFlow::Continue(())
     }
 
-    /// Evaluates the counted and the absent events for the assigned events.
-    fn complete<'s>(&'s self, bound: &Bound<'s>, found: &mut OnMatch<'_>) -> ControlFlow<()> {
-        let patterns = || self.rule.patterns.iter().enumerate();
-        let choices: Vec<Vec<Option<usize>>> = (0..self.rule.relations.len())
+    /// Returns a minimum for the number of comparisons that [`Search::bind`] requires.
+    fn required<'s>(&'s self, depth: usize, bound: &mut Bound<'s>) -> u64 {
+        let Some(&pattern) = self.singles.get(depth) else {
+            return self.required_to_complete(bound);
+        };
+        let related = self.related(pattern, bound, &[]);
+        let mut required = related.at_least();
+        if depth + 1 == self.rule.patterns.len() {
+            return required;
+        }
+        for candidate in related {
+            if !self.budget.take(1) {
+                break;
+            }
+            if self.fits(pattern, candidate, bound) {
+                bound[pattern] = Some(candidate);
+                required = required.saturating_add(self.required(depth + 1, bound));
+                bound[pattern] = None;
+            }
+        }
+        required
+    }
+
+    /// Returns a minimum for the number of comparisons that [`Search::complete`] requires.
+    fn required_to_complete(&self, bound: &Bound<'_>) -> u64 {
+        let before = self.budget.used();
+        let mut counted: u64 = 0;
+        for chosen in self.product(&self.choices(bound)) {
+            if self.absent(bound, &chosen).is_none() {
+                continue;
+            }
+            for (pattern, of) in self.rule.patterns.iter().enumerate() {
+                if matches!(of.quantity, Quantity::Many(_)) {
+                    let related = self.related(pattern, bound, &chosen);
+                    counted = counted.saturating_add(related.at_least());
+                }
+            }
+        }
+        counted.saturating_add(self.budget.used() - before)
+    }
+
+    /// Returns the values of each relation for which counted events are selected.
+    fn choices(&self, bound: &Bound<'_>) -> Vec<Vec<Option<usize>>> {
+        let patterns = self.rule.patterns.iter().enumerate();
+        (0..self.rule.relations.len())
             .map(|relation| {
-                let has_several = patterns().any(|(pattern, of)| {
+                let has_several = patterns.clone().any(|(pattern, of)| {
                     matches!(of.quantity, Quantity::Many(_)) && self.compares(relation, pattern)
                 });
                 match self.agreed(relation, bound) {
@@ -753,13 +830,26 @@ impl<'a> Search<'a> {
                     _ => vec![None],
                 }
             })
-            .collect();
-        for chosen in self.product(&choices) {
-            let absent: Option<Vec<Timestamp>> = patterns()
-                .filter(|(_, of)| of.quantity == Quantity::None)
-                .map(|(pattern, _)| self.absent_until(pattern, bound, &chosen))
-                .collect();
-            let Some(absent) = absent else { continue };
+            .collect()
+    }
+
+    /// Returns the times at which the absence of the events is confirmed, or `None` if one of
+    /// them is not confirmed.
+    fn absent(&self, bound: &Bound<'_>, chosen: &[Option<usize>]) -> Option<Vec<Timestamp>> {
+        let patterns = self.rule.patterns.iter().enumerate();
+        patterns
+            .filter(|(_, of)| of.quantity == Quantity::None)
+            .map(|(pattern, _)| self.absent_until(pattern, bound, chosen))
+            .collect()
+    }
+
+    /// Evaluates the counted and the absent events for the assigned events.
+    fn complete<'s>(&'s self, bound: &Bound<'s>, found: &mut OnMatch<'_>) -> ControlFlow<()> {
+        let patterns = || self.rule.patterns.iter().enumerate();
+        for chosen in self.product(&self.choices(bound)) {
+            let Some(absent) = self.absent(bound, &chosen) else {
+                continue;
+            };
             let runs: Vec<Vec<Run>> = patterns()
                 .map(|(pattern, of)| match (&of.quantity, bound[pattern]) {
                     (Quantity::Many(count), _) => self.several(pattern, count, bound, &chosen),
@@ -855,16 +945,21 @@ impl<'a> Search<'a> {
         bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> bool {
+        let has_chosen = chosen.iter().enumerate().all(|(relation, value)| {
+            value.is_none_or(|value| {
+                !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
+            })
+        });
+        has_chosen && self.fits(pattern, candidate, bound)
+    }
+
+    /// Returns `true` if the relations accept the event together with the assigned events.
+    fn fits(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
         self.is_other_record(candidate, bound)
             && self.is_linked(pattern, candidate, bound)
             && self.agrees(pattern, candidate, bound)
             && self.differs(pattern, candidate, bound)
             && self.has_common(pattern, candidate, bound)
-            && chosen.iter().enumerate().all(|(relation, value)| {
-                value.is_none_or(|value| {
-                    !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
-                })
-            })
             && self.is_accepted(pattern, candidate, bound)
     }
 
@@ -1179,6 +1274,19 @@ struct Related<'s> {
     lists: Vec<&'s [usize]>,
     /// The first position of each list, with the number of the list.
     next: BinaryHeap<Reverse<(usize, usize)>>,
+}
+
+impl Related<'_> {
+    /// Returns a minimum for the number of candidates. It is exact if the relation has at most
+    /// one value.
+    fn at_least(&self) -> u64 {
+        let selected = self.selection.as_ref().map_or(0, |(values, positions)| {
+            let lists = values.iter().filter_map(|value| positions.get(&value));
+            let sizes = lists.map(|positions| within(positions, self.selected.clone()).len());
+            sizes.max().unwrap_or(0)
+        });
+        (self.unselected.len() + selected) as u64
+    }
 }
 
 impl<'s> Iterator for Related<'s> {

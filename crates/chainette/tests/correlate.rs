@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chainette::{
     Cause, Correlator, Event, EventError, Excluded, Finding, Functions, Incident, Number,
-    Provisional, Report, RuleSet, SkipReason, Timestamp, Topology, Value,
+    Provisional, Report, RuleSet, SkipReason, Skipped, Timestamp, Topology, Value,
 };
 
 fn minute(minute: i64) -> Timestamp {
@@ -2365,6 +2365,9 @@ rules:
     let report = run(3 + 5);
     let expected = ["burst: 8", "quiet: burst", "quiet-day: quiet"];
     assert_eq!(skipped(&report), expected);
+    let required = |skipped: &Skipped| skipped.required_comparisons();
+    let of_report: Vec<Option<u64>> = report.skipped().iter().map(required).collect();
+    assert_eq!(of_report, [Some(9), None, None]);
     assert_eq!((report.created(), report.pending()), (&[][..], &[][..]));
     assert_eq!(report.incidents()[0].events(), ["1", "2", "3"]);
     assert_eq!(
@@ -2378,7 +2381,7 @@ rules:
     let error = explainer.explain("burst", &["1", "2"]).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "rule `burst` requires more than 8 comparisons"
+        "rule `burst` requires at least 9 comparisons, but the limit is 8"
     );
     assert!(
         explainer
@@ -2386,6 +2389,64 @@ rules:
             .unwrap()
             .is_match()
     );
+}
+
+#[test]
+fn the_last_comparisons_are_counted_without_an_evaluation() {
+    let count = |rule: &str, events: &[Event]| {
+        let rules = RuleSet::from_yaml(&format!("rules: [{rule}]")).unwrap();
+        let correlator = Correlator::new(rules, Topology::default()).unwrap();
+        let run = |limit| {
+            let correlator = correlator.clone().with_max_comparisons(limit);
+            let report = correlator.run(events.to_vec(), minute(1000)).unwrap();
+            report
+                .skipped()
+                .first()
+                .and_then(Skipped::required_comparisons)
+        };
+        let required = run(200).unwrap();
+        (required, run(required - 1).is_some(), run(required))
+    };
+    let events: Vec<Event> = (0..100)
+        .map(|i| {
+            let kind = ["a", "b"][i % 2];
+            event(&format!("e{i} {} {kind} e #x #y", i / 10))
+        })
+        .collect();
+    // 50 events `a`, each with the 50 events `b`.
+    let two = "{ id: r, events: [{ as: a, kind: a }, { as: b, kind: b }],
+        time: [{ from: a, to: b, min: -1h, max: 1h }], emit: { kind: o, entity: a } }";
+    assert_eq!(count(two, &events), (50 + 50 * 50, true, None));
+    let several = two.replace("kind: b }", "kind: b, count: { gte: 2 } }");
+    assert_eq!(count(&several, &events), (50 + 50 * 50, true, None));
+
+    // Each `a` has 2 tags in common with `b`, and the events are counted for each tag.
+    let tags = several.replace("time:", "relate: [{ same: tag, of: [a, b] }], time:");
+    assert_eq!(count(&tags, &events), (50 + 50 * (1 + 2 * 50), true, None));
+
+    // Each `a` has at least 1 tag in common with `b`, and each `b` is compared once.
+    let pairs = two.replace("time:", "relate: [{ same: tag, of: [a, b] }], time:");
+    let mut tagged = events.clone();
+    tagged.extend((0..30).map(|i| event(&format!("g{i} 0 b e #x"))));
+    assert_eq!(count(&pairs, &tagged), (50 + 50 * 80, true, None));
+
+    // The first `b` is sufficient, and the rule is evaluated twice.
+    let absent = two.replace("kind: b }", "kind: b, count: 0 }");
+    let mut many = events;
+    many.extend((0..40).map(|i| event(&format!("f{i} 0 a e"))));
+    assert_eq!(count(&absent, &many), (2 * (90 + 90), true, None));
+    let further = "count: 0 }, { as: c, kind: b, count: { gte: 1 } }";
+    let absent = absent.replace("count: 0 }", further);
+    let absent = absent.replace("time: [", "time: [{ from: a, to: c, max: 1h }, ");
+    assert_eq!(count(&absent, &many), (2 * (90 + 90), true, None));
+
+    // The rule has further comparisons, because only 200 combinations of `a` and `b` are
+    // evaluated.
+    let three = "{ id: r, events: [{ as: a, kind: a }, { as: b, kind: b }, { as: c, kind: a }],
+        time: [{ from: a, to: b, min: -1h, max: 1h }, { from: b, to: c, min: -1h, max: 1h }],
+        emit: { kind: o, entity: a } }";
+    let (required, is_skipped, next) = count(three, &many[..100]);
+    assert!(required > 50 * 100 && is_skipped && next > Some(required));
 }
 
 /// Returns the lowest limit at which the rule is not skipped.
@@ -2502,6 +2563,7 @@ links: [[a, on, b], [b, on, c], [c, on, d]]
         (seed >> 33) as usize % limit
     };
     let mut counts: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+    let mut exact: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     for _ in 0..25 {
         let events: Vec<Event> = (0..14)
             .map(|i| {
@@ -2523,6 +2585,22 @@ links: [[a, on, b], [b, on, c], [c, on, d]]
             let skipped = report.skipped().iter().map(|one| one.rule().to_owned());
             let skipped: BTreeSet<String> = skipped.collect();
             assert!(before.is_none_or(|before| skipped.is_subset(&before)));
+            for one in report.skipped().iter().filter(|_| limit % 5 == 0) {
+                let Some(required) = one.required_comparisons() else {
+                    continue;
+                };
+                assert!(required > limit, "{one}");
+                let has_result = |limit| {
+                    let report = run(&|_| true, limit);
+                    report
+                        .skipped()
+                        .iter()
+                        .all(|other| other.rule() != one.rule())
+                };
+                assert!(!has_result(required - 1), "{one}");
+                let of_rule = exact.entry(one.rule().to_owned()).or_default();
+                of_rule[usize::from(has_result(required))] += 1;
+            }
 
             let complete = run(&|id| !skipped.contains(id), u64::MAX);
             assert!(complete.skipped().is_empty());
@@ -2538,6 +2616,10 @@ links: [[a, on, b], [b, on, c], [c, on, d]]
         assert_eq!(before, Some(BTreeSet::new()));
     }
     assert!(counts.len() >= 8, "{counts:?}");
+    assert!(
+        exact.len() == 4 && exact.values().all(|[_, exact]| *exact > 3),
+        "{exact:?}"
+    );
 }
 
 #[test]

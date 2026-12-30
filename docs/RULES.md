@@ -1007,6 +1007,11 @@ If several relations refer to an entry, the relation with the fewest values is u
 tags, groups and links with several values, some of the other events within the time limits
 are compared as well.
 
+The report contains a minimum for the number of comparisons that a skipped rule requires. With a
+lower value of `--max-comparisons`, the rule is skipped again. For most rules with one or two
+entries, the number is exact. For rules with three or more entries, with `count: 0` or with
+`silent`, the actual number can be several times higher.
+
 If a rule relates `n` events of one entity to each other, the number of comparisons
 grows with the square of `n`. A shorter time limit, a relation with a more specific
 field or an additional `value` limit reduces the number. Rules with `count: 0` or

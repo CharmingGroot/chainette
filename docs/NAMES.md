@@ -89,6 +89,7 @@ the parameter of this name.
 | `expected` | explain | values that a condition requires |
 | `explain` | command, path | explains why rules match or do not match |
 | `explanations` | explain | list of explained rules |
+| `fail_on_skipped_rules` | option | returns a separate exit status if a rule is skipped |
 | `failed` | explain | the condition is not satisfied |
 | `field` | explain, report | entity, kind, tag, group or value of an event |
 | `first_event` | report | first event to which a warning applies |
@@ -158,6 +159,7 @@ the parameter of this name.
 | `relate` | rule file | relations of a rule |
 | `reload` | service option | interval at which files are read again |
 | `removed` | diff | previous results without a current result |
+| `required_comparisons` | report | minimum for the number of comparisons that a skipped rule requires |
 | `rerouted` | report | entities that remain connected through another path |
 | `result` | explain, option, parameter | id of a created or provisional result |
 | `results` | diff | created and provisional events |

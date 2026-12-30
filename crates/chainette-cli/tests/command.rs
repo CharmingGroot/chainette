@@ -456,6 +456,14 @@ fn an_invalid_command_line_is_rejected() {
             "`--max-comparisons 1e6`: expected a whole number",
         ),
         (
+            &["test", "--rules=a", "--fail-on-skipped-rules"],
+            "`test` does not accept the option `--fail-on-skipped-rules`",
+        ),
+        (
+            &["run", "--rules=a", "--fail-on-skipped-rules=1"],
+            "`--fail-on-skipped-rules` does not accept a value",
+        ),
+        (
             &["check", "--rules=a", "--max-comparisons=1"],
             "`check` does not accept the option `--max-comparisons`",
         ),
@@ -610,18 +618,21 @@ rules:
 
     let (code, text, error) = run("run", &[limit], &[]);
     assert_eq!((code, error.as_str()), (0, ""));
-    let lines = "skipped: rule `burst` requires more than 1 comparisons
+    let lines = "skipped: rule `burst` requires at least 2 comparisons, but the limit is 1
 skipped: rule `quiet` depends on skipped rules: `burst`
 ";
-    assert!(text.ends_with(lines) && !text.contains("finding"), "{text}");
+    assert!(
+        text.starts_with(lines) && !text.contains("finding"),
+        "{text}"
+    );
     let (_, text, _) = run("run", &["--max-comparisons", "4"], &[]);
     assert!(text.contains("finding: burst#1") && !text.contains("skipped"));
 
     let (_, text, _) = run("run", &[limit, "--json"], &[]);
     let found: Value = serde_json::from_str(&text).unwrap();
     let expected = serde_json::json!([
-        { "rule": "burst", "version": 3, "max_comparisons": 1, "skipped_rules": [] },
-        { "rule": "quiet", "version": 1, "max_comparisons": null, "skipped_rules": ["burst"] },
+        { "rule": "burst", "version": 3, "max_comparisons": 1, "required_comparisons": 2, "skipped_rules": [] },
+        { "rule": "quiet", "version": 1, "max_comparisons": null, "required_comparisons": null, "skipped_rules": ["burst"] },
     ]);
     assert_eq!(found["skipped"], expected);
 
@@ -640,11 +651,23 @@ skipped: rule `quiet` depends on skipped rules: `burst`
     assert_eq!(code, 0);
 
     let (code, text, _) = run("explain", &[limit], &["-", "1"]);
-    let expected = format!("no rule selects all given events\n{lines}");
+    let expected = format!("{lines}no rule selects all given events\n");
     assert_eq!((code, text), (0, expected));
     let (code, _, error) = run("explain", &[limit, "--rule=burst"], &["-", "1"]);
-    let expected = "rule `burst` requires more than 1 comparisons\n";
+    let expected = "rule `burst` requires at least 2 comparisons, but the limit is 1\n";
     assert_eq!((code, error.as_str()), (1, expected));
+
+    let option = "--fail-on-skipped-rules";
+    for (command, files) in [("run", &["-"][..]), ("explain", &["-", "1"])] {
+        for options in [&[][..], &["--json"]] {
+            let (_, expected, _) = run(command, &[&[limit], options].concat(), files);
+            let options = [&[limit, option], options].concat();
+            let found = run(command, &options, files);
+            assert_eq!(found, (4, expected, String::new()), "{command}");
+        }
+        let (code, _, _) = run(command, &[option], files);
+        assert_eq!(code, 0, "{command}");
+    }
 }
 
 #[test]
@@ -1137,7 +1160,7 @@ rules:
     let (code, text, errors) = run(&[&html]);
     assert_eq!((code, errors), (0, String::new()));
     let expected = format!("warning: {unknown}\nwarning: {text_value}\n");
-    assert!(text.ends_with(&expected), "{text}");
+    assert!(text.starts_with(&expected), "{text}");
     let page = fs::read_to_string(page).unwrap();
     assert!(page.contains("<a href=\"#warnings\">2 warnings</a>"));
     assert!(page.contains("the entity `&lt;DB&gt;`"));
@@ -1684,4 +1707,34 @@ fn errors_in_settings_have_a_position() {
             .unwrap()
             .starts_with("job_limit")
     );
+}
+
+#[test]
+fn an_explanation_starts_with_the_skipped_rules() {
+    let rules = file(
+        "explain-skipped.yaml",
+        "rules:
+  - id: started
+    events: [{ as: s, kind: start }]
+    emit: { kind: started, entity: s }
+  - id: twice
+    events: [{ as: s, kind: start }, { as: t, kind: start }]
+    time: [{ from: s, to: t, max: 1h }]
+    emit: { kind: twice, entity: s }
+",
+    );
+    let events = r#"{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "start", "entity": "e"}"#;
+    let arguments = [
+        "explain",
+        "--rules",
+        &rules,
+        "--max-comparisons=1",
+        "-",
+        "1",
+    ];
+    let (code, text, _) = result(&run_with_input(&arguments, events));
+    assert_eq!(code, 0);
+    let expected = "skipped: rule `twice` requires at least 2 comparisons, but the limit is 1
+rule started matches";
+    assert!(text.starts_with(expected), "{text}");
 }

@@ -11,6 +11,12 @@ const MAX_ENTITIES: usize = 10;
 pub fn report_text(report: &Report, events: &[Event]) -> String {
     let events: BTreeMap<&str, &Event> = events.iter().map(|event| (event.id(), event)).collect();
     let mut lines = Vec::new();
+    for skipped in report.skipped() {
+        lines.push(format!("skipped: {skipped}"));
+    }
+    for warning in report.warnings() {
+        lines.push(format!("warning: {warning}"));
+    }
     for (number, incident) in (1..).zip(report.incidents()) {
         lines.push(format!(
             "incident {number}: {}",
@@ -79,12 +85,6 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
     for ignored in report.ignored() {
         let (field, value, events) = (ignored.field(), ignored.value(), ignored.events());
         lines.push(format!("ignored: {field} = {value}, {events} events"));
-    }
-    for skipped in report.skipped() {
-        lines.push(format!("skipped: {skipped}"));
-    }
-    for warning in report.warnings() {
-        lines.push(format!("warning: {warning}"));
     }
     if lines.is_empty() {
         lines.push("no results".to_owned());

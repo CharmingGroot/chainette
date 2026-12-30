@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use arguments::{Arguments, Command};
 use chainette::{
-    Correlator, Diff, EventError, Explanation, Report, ReportFile, RuleFile, Timestamp,
+    Correlator, Diff, EventError, Explanation, Report, ReportFile, RuleFile, Skipped, Timestamp,
 };
 use chainette_cli::evaluation::{self, Question};
 use chainette_cli::files;
@@ -23,6 +23,7 @@ use serde::Serialize;
 const FAILED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
 const DIFFERENT: u8 = 3;
+const SKIPPED: u8 = 4;
 
 /// The text for the standard output and the exit status.
 type Result = std::result::Result<(String, ExitCode), String>;
@@ -106,7 +107,7 @@ fn run(arguments: &Arguments) -> Result {
     } else {
         output::report_text(&report, input.events())
     };
-    Ok((text, ExitCode::SUCCESS))
+    Ok((text, completed(arguments, report.skipped())))
 }
 
 fn test(arguments: &Arguments) -> Result {
@@ -149,8 +150,9 @@ fn explain(arguments: &Arguments) -> Result {
     };
     let explained = evaluation::explain(&correlator, &explainer, as_of, &question)
         .map_err(|error| error.to_string())?;
+    let code = completed(arguments, &explained.skipped);
     if arguments.json {
-        return Ok((json(&explained)?, ExitCode::SUCCESS));
+        return Ok((json(&explained)?, code));
     }
     let can_be_silent = |explanation: &Explanation| {
         let mut rules = correlator.rules().rules().iter();
@@ -162,14 +164,22 @@ fn explain(arguments: &Arguments) -> Result {
         .explanations
         .iter()
         .map(|explanation| output::explanation_text(explanation, can_be_silent(explanation)));
-    let mut text: String = texts.collect();
-    if text.is_empty() {
+    let texts: String = texts.collect();
+    let skipped = explained.skipped.iter();
+    let mut text: String = skipped.map(|rule| format!("skipped: {rule}\n")).collect();
+    if texts.is_empty() {
         text.push_str("no rule selects all given events\n");
     }
-    for rule in explained.skipped {
-        text.push_str(&format!("skipped: {rule}\n"));
+    Ok((text + &texts, code))
+}
+
+/// Returns the exit status of a completed evaluation.
+fn completed(arguments: &Arguments, skipped: &[Skipped]) -> ExitCode {
+    if arguments.fail_on_skipped_rules && !skipped.is_empty() {
+        ExitCode::from(SKIPPED)
+    } else {
+        ExitCode::SUCCESS
     }
-    Ok((text, ExitCode::SUCCESS))
 }
 
 fn diff(arguments: &Arguments) -> Result {
