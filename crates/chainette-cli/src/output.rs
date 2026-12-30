@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use chainette::{
-    Cause, ChangedPart, Diff, Disabled, Event, Explanation, Impact, Report, RuleFile, Setting,
+    Cause, ChangedPart, Diff, Disabled, Event, Explanation, Impact, Preference, Report, RuleFile,
+    Setting,
 };
 use chainette_cli::files::printable;
 use serde::Serialize;
@@ -47,6 +48,9 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
                     impact_text(impact, MAX_ENTITIES)
                 ));
             }
+        }
+        if let Some(preference) = incident.prefer_largest() {
+            lines.push(format!("  selected by the {}", preference_text(preference)));
         }
         for link in incident.links() {
             let (cause, effect, rule) = (link.cause(), link.effect(), link.rule());
@@ -210,6 +214,17 @@ fn ids_text(events: &BTreeMap<String, Vec<String>>) -> String {
 fn event_text(event: &Event) -> String {
     let (id, kind, entity, at) = (event.id(), event.kind(), event.entity(), event.at());
     format!("{id} ({kind} at {entity}, {at})")
+}
+
+/// Returns the compared value and the number of each cause, in descending order.
+fn preference_text(preference: &Preference) -> String {
+    let mut causes: Vec<_> = preference.causes().iter().collect();
+    causes.sort_by(|(a, one), (b, other)| (other, a).cmp(&(one, b)));
+    let causes = causes.into_iter();
+    let causes: Vec<String> = causes
+        .map(|(id, number)| format!("{} ({id})", number.get()))
+        .collect();
+    format!("largest {}: {}", preference.value(), causes.join(", "))
 }
 
 fn cause_text(cause: &Cause) -> String {

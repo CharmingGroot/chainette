@@ -65,6 +65,7 @@ rules:
                 { "cause": "p", "effect": "s1", "rule": "overload", "version": 1 },
                 { "cause": "p", "effect": "s2", "rule": "overload", "version": 1 },
             ],
+            "prefer_largest": null,
         }],
         "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [{

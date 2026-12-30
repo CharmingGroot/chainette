@@ -278,6 +278,25 @@ fn incident_section<'a>(
             " The cause has no event."
         });
     }
+    if let Some(preference) = incident.prefer_largest() {
+        let numbers: BTreeSet<_> = preference.causes().values().collect();
+        let mut numbers = numbers.into_iter().rev();
+        if let (Some(largest), Some(next)) = (numbers.next(), numbers.next()) {
+            let _ = write!(
+                body,
+                " Of {} equal causes, {} the largest {}: {}, followed by {}.",
+                preference.causes().len(),
+                if incident.is_tied() {
+                    "they have"
+                } else {
+                    "it has"
+                },
+                escaped(preference.value()),
+                largest.get(),
+                next.get(),
+            );
+        }
+    }
     body.push_str("</p>\n");
 
     timeline::write(body, &causes, &wires);

@@ -383,3 +383,25 @@ fn a_comparison_of_values_without_numbers_is_reported() {
         ],
     );
 }
+
+#[test]
+fn a_preferred_value_without_numbers_is_reported() {
+    let rule = "
+    events: [{ as: a, kind: hot }, { as: b, kind: stop, count: { gte: 1 } }]
+    time: [{ from: a, to: b, max: 10m }]
+    cause: a
+    prefer_largest: degrees
+";
+    let stop = "3 2 stop a";
+    assert_warnings(rule, &["1 0 hot a degrees=3", "2 1 hot b", stop], &[]);
+    assert_warnings(
+        rule,
+        &["1 0 hot a", "2 1 hot b", stop],
+        &["rule `r`, entry `a`: no event has the value `degrees` (2 events, first `1`)"],
+    );
+    assert_warnings(
+        rule,
+        &["1 0 hot a degrees=\"3\"", "2 1 hot b degrees=3", stop],
+        &["rule `r`, entry `a`: the value `degrees` is a text instead of a number (event `1`)"],
+    );
+}

@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 37);
+    assert_eq!(rules, 38);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -843,7 +843,7 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
         messages.collect::<Vec<_>>()
     };
     let (a, b) = (rule("a"), rule("b"));
-    let known = "expected one of `id`, `version`, `provisional`, `enabled`, `valid`, `events`, `relate`, `time`, `cause`, `emit`";
+    let known = "expected one of `id`, `version`, `provisional`, `enabled`, `valid`, `events`, `relate`, `time`, `cause`, `prefer_largest`, `emit`";
     for (items, expected) in [
         (
             format!("  - first_match:\n    - {a}\n    - {a}\n"),

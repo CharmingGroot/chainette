@@ -164,6 +164,9 @@ pub enum RuleProblem {
     BaseNotSingle(String),
     /// A rule with [`Rule::provisional`](crate::Rule::provisional) defines a cause.
     ProvisionalCause,
+    /// A rule with [`Rule::prefer_largest`](crate::Rule::prefer_largest) does not define a
+    /// cause.
+    PreferLargestWithoutCause,
     /// A pattern accepts entities without an event but is not the cause.
     SilentNotCause(String),
     /// A pattern that accepts entities without an event does not have exactly
@@ -299,6 +302,9 @@ impl fmt::Display for RuleProblem {
             ),
             Self::ProvisionalCause => {
                 f.write_str("`provisional` requires `emit` instead of `cause`")
+            }
+            Self::PreferLargestWithoutCause => {
+                f.write_str("`prefer_largest` requires `cause` instead of `emit`")
             }
             Self::SilentNotCause(name) => {
                 write!(f, "event `{name}` is not the cause and cannot be silent")

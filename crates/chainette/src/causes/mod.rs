@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::Number;
+
 mod explained;
 
 /// The causal links between events, which are represented by their indices. The
@@ -11,6 +13,8 @@ pub(crate) struct Graph {
     pub(crate) created: Vec<BTreeSet<usize>>,
     /// The effects of each cause.
     pub(crate) effects: BTreeMap<usize, BTreeSet<usize>>,
+    /// The name and the number of the value that is compared if causes are equal.
+    pub(crate) preferences: BTreeMap<usize, (String, Number)>,
 }
 
 /// The events explained by one cause, or by several tied causes.
@@ -22,6 +26,14 @@ pub(crate) struct Group {
     pub(crate) tied: usize,
     pub(crate) events: BTreeSet<usize>,
     pub(crate) created: BTreeSet<usize>,
+    pub(crate) compared: Option<Compared>,
+}
+
+/// The equal causes of which those with the largest value were selected.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Compared {
+    pub(crate) value: String,
+    pub(crate) causes: BTreeMap<usize, Number>,
 }
 
 type Explained = BTreeMap<usize, BTreeSet<usize>>;
@@ -38,6 +50,24 @@ impl Graph {
             .into_iter()
             .flatten()
             .copied()
+    }
+
+    /// Compares the values of equal causes. The result is `None` if a cause has no value, if the
+    /// values have different names or if all numbers are equal.
+    fn compared(&self, causes: &Explained) -> Option<Compared> {
+        let mut numbers = BTreeMap::new();
+        let mut names = BTreeSet::new();
+        for cause in causes.keys() {
+            let (name, number) = self.preferences.get(cause)?;
+            names.insert(name);
+            numbers.insert(*cause, *number);
+        }
+        let value = names.pop_first().filter(|_| names.is_empty())?;
+        let is_decisive = numbers.values().min() < numbers.values().max();
+        is_decisive.then(|| Compared {
+            value: value.clone(),
+            causes: numbers,
+        })
     }
 
     /// Divides all explained events into groups. Each event belongs to one group.
@@ -78,9 +108,20 @@ impl Graph {
                 .filter(|&(&cause, events)| rank(cause, events) == best)
                 .map(|(&cause, events)| (cause, events.clone()))
                 .collect();
-            let Some(selected) = connected(equal).into_iter().next() else {
+            let Some(mut selected) = connected(equal).into_iter().next() else {
                 break;
             };
+            let compared = self.compared(&selected);
+            if let Some(compared) = &compared {
+                let largest = compared.causes.values().max();
+                selected.retain(|cause, _| compared.causes.get(cause) == largest);
+                selected = connected(selected).into_iter().next().unwrap_or_default();
+                if let [only] = selected.keys().copied().collect::<Vec<_>>()[..] {
+                    for events in left.values_mut().chain(selected.values_mut()) {
+                        events.remove(&only);
+                    }
+                }
+            }
             let all: BTreeSet<usize> = selected.values().flatten().copied().collect();
             for events in left.values_mut() {
                 events.retain(|event| !all.contains(event));
@@ -100,6 +141,7 @@ impl Graph {
                 tied: selected.len(),
                 events,
                 created,
+                compared,
             });
         }
         for event in left.into_values().flatten().collect::<BTreeSet<_>>() {

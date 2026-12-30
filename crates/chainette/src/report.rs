@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::{Event, EventError, Field, Impact, Setting, Timestamp, Topology, Value};
+use crate::{Event, EventError, Field, Impact, Number, Setting, Timestamp, Topology, Value};
 
 /// The result of a run.
 ///
@@ -361,6 +361,7 @@ pub struct Incident {
     pub(crate) tied: usize,
     pub(crate) events: Vec<String>,
     pub(crate) links: Vec<Link>,
+    pub(crate) prefer_largest: Option<Preference>,
 }
 
 impl Incident {
@@ -369,7 +370,8 @@ impl Incident {
     /// The first cause is the selected cause. The rank is the number of explained
     /// input events that do not belong to a higher-ranked incident. Of two causes
     /// with the same number, a cause with an event ranks higher than a cause
-    /// without an event.
+    /// without an event. If causes are still equal, the largest value of
+    /// [`Rule::prefer_largest`](crate::Rule::prefer_largest) decides.
     pub fn causes(&self) -> &[Cause] {
         &self.causes
     }
@@ -396,6 +398,33 @@ impl Incident {
     /// them.
     pub fn links(&self) -> &[Link] {
         &self.links
+    }
+
+    /// Returns the comparison that decided between equal causes, or `None` if no values were
+    /// compared or all numbers were equal.
+    pub fn prefer_largest(&self) -> Option<&Preference> {
+        self.prefer_largest.as_ref()
+    }
+}
+
+/// The comparison that decided between equal causes, see
+/// [`Rule::prefer_largest`](crate::Rule::prefer_largest).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preference {
+    pub(crate) value: String,
+    pub(crate) causes: BTreeMap<String, Number>,
+}
+
+impl Preference {
+    /// Returns the name of the compared value.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Returns the number of each compared cause by the id of the cause. The selected causes
+    /// have the largest number.
+    pub fn causes(&self) -> &BTreeMap<String, Number> {
+        &self.causes
     }
 }
 
