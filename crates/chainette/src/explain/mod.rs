@@ -12,8 +12,8 @@ use crate::once::Used;
 use crate::rules::{Period, Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
-    Correlator, Count, Disabled, Errors, Event, EventError, Exception, Field, Outcome, Pattern,
-    Provisional, Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan, Timestamp, Value,
+    Correlator, Count, Disabled, Errors, Event, EventError, EventValue, Exception, Field, Outcome,
+    Pattern, Provisional, Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan, Timestamp, Value,
 };
 
 pub use condition::{Condition, ConditionState, ConditionType, ConditionValue, Explanation};
@@ -462,7 +462,7 @@ impl<'a> Case<'a> {
             Relation::Shared { of, .. } | Relation::Function { of, .. } => {
                 self.has_absent(&of.iter().collect::<Vec<_>>())
             }
-            Relation::Same { .. } | Relation::Different { .. } => false,
+            Relation::Same { .. } | Relation::Different { .. } | Relation::Value { .. } => false,
         }
     }
 
@@ -904,6 +904,9 @@ impl<'a> Case<'a> {
                     }
                     found
                 }
+                Relation::Value { first, second, .. } => {
+                    self.compared_values([first, second], |name| of(name).to_vec())
+                }
                 Relation::Function { .. } => Found::default(),
             },
             Step::Count(pattern, count) => {
@@ -1228,6 +1231,30 @@ impl<'a> Case<'a> {
         found.with("values", ConditionValue::Map(by_event))
     }
 
+    /// Describes the values that [`Relation::Value`] compares.
+    fn compared_values(
+        &self,
+        numbers: [&EventValue; 2],
+        of: impl Fn(&String) -> Vec<usize>,
+    ) -> Found {
+        let real = self.explainer.applied.events.len();
+        let (mut described, mut by_event) = (Vec::new(), Values::new());
+        for number in numbers {
+            for event in of(&number.of).into_iter().filter(|&event| event < real) {
+                let event = self.events[event];
+                let value = event.value(&number.value);
+                let text = value.map_or("none".to_owned(), |value| format!("`{value}`"));
+                described.push(format!("{}: {text}", event.id()));
+                by_event.insert(event.id().to_owned(), ConditionValue::from_iter(value));
+            }
+        }
+        let found = Found::text(described.join(", "));
+        if by_event.is_empty() {
+            return found;
+        }
+        found.with("values", ConditionValue::Map(by_event))
+    }
+
     /// Returns the values used for a comparison and the excluded values.
     fn values(&self, field: &Field, event: usize) -> (BTreeSet<Value>, BTreeSet<Value>) {
         let ignored = self.explainer.applied.ignored.get(field);
@@ -1326,6 +1353,26 @@ impl<'a> Case<'a> {
                 (!failed.is_empty()).then(|| {
                     Found::text(failed.join(", ")).with("missing", ConditionValue::Map(unreachable))
                 })
+            }
+            Relation::Value {
+                first,
+                operator,
+                second,
+            } => {
+                let numbers = |number: &EventValue| -> Vec<Option<f64>> {
+                    let events = of(&number.of).into_iter();
+                    events
+                        .map(|event| number.number(self.events[event]))
+                        .collect()
+                };
+                let (left, right) = (numbers(first), numbers(second));
+                let is_accepted = |a: &f64| {
+                    let mut right = right.iter().flatten();
+                    right.all(|b| operator.accepts(*a, *b))
+                };
+                let has_numbers = left.iter().chain(&right).all(Option::is_some);
+                let is_satisfied = has_numbers && left.iter().flatten().all(is_accepted);
+                (!is_satisfied).then(|| self.compared_values([first, second], of))
             }
             Relation::Function { name, of: names } => {
                 let mut given: Vec<Vec<&Event>> = vec![Vec::new()];
@@ -1516,6 +1563,22 @@ fn related(relation: &Relation) -> (ConditionType, Vec<&String>, Values) {
             let expected = values([("link", Some(kind.into()))]);
             (ConditionType::CutOff, vec![from, to], expected)
         }
+        Relation::Value {
+            first,
+            operator,
+            second,
+        } => {
+            let value = |number: &EventValue| {
+                [
+                    ("value", Some((&number.value).into())),
+                    ("of", Some((&number.of).into())),
+                ]
+            };
+            let mut expected = values(value(first));
+            let second_value = ConditionValue::Map(values(value(second)));
+            expected.insert(operator.to_string(), second_value);
+            (ConditionType::Value, vec![&first.of, &second.of], expected)
+        }
         Relation::Function { name, of } => {
             let expected = values([("name", Some(name.into()))]);
             (ConditionType::Function, of.iter().collect(), expected)
@@ -1589,6 +1652,14 @@ fn describe(relation: &Relation) -> String {
         } => format!("a path of at most {hops} links `{kind}` leads from `{from}` to `{to}`"),
         Relation::CutOff { kind, from, to } => {
             format!("a failure of `{from}` cuts off `{to}` over links `{kind}`")
+        }
+        Relation::Value {
+            first,
+            operator,
+            second,
+        } => {
+            let text = |number: &EventValue| format!("`{}` of `{}`", number.value, number.of);
+            format!("{} {} {}", text(first), operator.sign(), text(second))
         }
         Relation::Function { name, of } => {
             let of: Vec<String> = of.iter().map(|name| format!("`{name}`")).collect();

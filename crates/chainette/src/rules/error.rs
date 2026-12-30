@@ -183,6 +183,9 @@ pub enum RuleProblem {
         /// The pattern.
         event: String,
     },
+    /// [`Relation::Value`](crate::Relation::Value) refers to a pattern that accepts entities
+    /// without an event.
+    SilentInValue(String),
     /// The topology does not contain a link of this kind.
     UnknownLinkKind(String),
     /// No origin has an outgoing link of this kind.
@@ -316,6 +319,9 @@ impl fmt::Display for RuleProblem {
             ),
             Self::SilentInFunction { function, event } => {
                 write!(f, "function `{function}` refers to silent event `{event}`")
+            }
+            Self::SilentInValue(name) => {
+                write!(f, "a relation compares a value of silent event `{name}`")
             }
             Self::UnknownLinkKind(kind) => {
                 write!(f, "the topology does not contain a `{kind}` link")

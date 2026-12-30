@@ -357,6 +357,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 | `shared` | relation `shared` | `field` | `values`, and `ignored` if failed |
 | `linked` | relation `linked` | `link`, `hops` | `from` and `to`, or `missing` if failed |
 | `cut_off` | relation `cut_off` | `link` | `from` and `to`, or `missing` if failed |
+| `value` | relation `value` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of` | `values` |
 | `function` | relation `function` | `name` | `rejected` if failed |
 | `count` | number of events or of distinct values | `gte`, `distinct`, `within_ms` | `count`, `values` |
 | `sum` | sum of a value | `value`, `gte`, `within_ms` | `sum` |

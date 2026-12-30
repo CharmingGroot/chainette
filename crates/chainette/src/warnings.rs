@@ -50,6 +50,17 @@ pub(crate) fn warnings(
                 add(missing(&selected, &Field::group(&peers.group), topology));
             }
         }
+        for relation in &rule.relations {
+            let Relation::Value { first, second, .. } = relation else {
+                continue;
+            };
+            for number in [first, second] {
+                if number.of == pattern.name {
+                    add(text_value(&selected, &number.value));
+                    add(missing(&selected, &Field::value(&number.value), topology));
+                }
+            }
+        }
         for field in fields(rule, pattern) {
             add(missing(&selected, field, topology));
         }

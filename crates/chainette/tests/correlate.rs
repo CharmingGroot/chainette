@@ -2245,14 +2245,103 @@ fn a_function_agrees_with_the_same_condition() {
             let is_new = |(i, value): (usize, _)| !values[..i].contains(value);
             values.iter().all(Option::is_some) && values.iter().enumerate().all(is_new)
         });
-    agree(&functions, "function: same_v", "same: v");
-    agree(&functions, "function: different_v", "different: v");
+    for (function, relation) in [("same_v", "same"), ("different_v", "different")] {
+        agree(
+            &functions,
+            &["", " v=1", " v=2", " v=x"],
+            |of| format!("{{ function: {function}, of: [{}] }}", of.join(", ")),
+            |of| format!("{{ {relation}: v, of: [{}] }}", of.join(", ")),
+        );
+    }
 }
 
-/// Compares the results of two relations for random events.
-fn agree(functions: &Functions, first: &str, second: &str) {
-    let rules = |relation: &str| {
-        let of = |names: &str| format!("{{ {relation}, of: [{names}] }}");
+/// `value` also requires the number if no other event occurs, which is a second function
+/// here.
+#[test]
+fn a_function_agrees_with_a_comparison_of_values() {
+    type Comparison = fn(f64, f64) -> bool;
+    let operators: [(&str, Comparison); 4] = [
+        ("gt", |first, second| first > second),
+        ("gte", |first, second| first >= second),
+        ("lt", |first, second| first < second),
+        ("lte", |first, second| first <= second),
+    ];
+    for (key, is_met) in operators {
+        let functions = Functions::new().with("ordered", move |events| {
+            let numbers = events
+                .iter()
+                .map(|event| event.value("v").and_then(|value| value.as_number()));
+            let numbers: Option<Vec<f64>> = numbers.collect();
+            numbers.is_some_and(|numbers| numbers.windows(2).all(|two| is_met(two[0], two[1])))
+        });
+        agree(
+            &functions,
+            &["", " v=1", " v=2", " v=2", " v=3", " v=4", " v=x"],
+            |of| {
+                let first = of[0];
+                let all = of.join(", ");
+                format!(
+                    "{{ function: ordered, of: [{all}] }}, {{ function: ordered, of: [{first}] }}"
+                )
+            },
+            |of| {
+                let two = of.windows(2).map(|two| {
+                    let (first, second) = (two[0], two[1]);
+                    format!("{{ value: v, of: {first}, {key}: {{ value: v, of: {second} }} }}")
+                });
+                two.collect::<Vec<_>>().join(", ")
+            },
+        );
+    }
+}
+
+#[test]
+fn a_value_is_compared_with_another_value_of_another_event() {
+    let run = |relation: &str, entry: &str, events: &[&str]| {
+        let rules = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b{entry} }}]
+    relate: [{relation}]
+    time: [{{ from: a, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: a }}
+"
+        );
+        found(&run_in("{}", &rules, events, 100))
+    };
+    let used = "{ value: used, of: b, gte: { value: capacity, of: a } }";
+    let events = [
+        "1 0 a x capacity=5 used=9",
+        "2 1 b y used=4 capacity=1",
+        "3 2 b y used=5",
+        "4 3 b y used=7",
+        "5 4 b y used=text",
+        "6 5 b y capacity=1",
+    ];
+    let none: [&str; 0] = [];
+    assert_eq!(run(used, "", &events), ["x@2: 1 3", "x@3: 1 4"]);
+    assert_eq!(run(used, "", &events[1..]), none);
+    assert_eq!(run(used, ", count: { gte: 2 }", &events), ["x@3: 1 3 4"]);
+    assert_eq!(run(used, ", count: { gte: 3 }", &events), none);
+    assert_eq!(run(used, ", count: 0", &events), none);
+    let below = [events[0], events[1], events[4], events[5]];
+    assert_eq!(run(used, ", count: 0", &below), ["x@60: 1"]);
+    let without_number = ["1 0 a x capacity=text"];
+    assert_eq!(run(used, ", count: 0", &without_number), none);
+    let between = format!("{used}, {{ value: used, of: b, lt: {{ value: used, of: a }} }}");
+    assert_eq!(run(&between, "", &[events[0], "2 1 b y used=9"]), none);
+    assert_eq!(run(&between, "", &events), ["x@2: 1 3", "x@3: 1 4"]);
+}
+
+/// Compares the results of two relations for random events, each with one of the values.
+fn agree(
+    functions: &Functions,
+    values: &[&str],
+    first: impl Fn(&[&str]) -> String,
+    second: impl Fn(&[&str]) -> String,
+) {
+    let rules = |of: &dyn Fn(&[&str]) -> String| {
         format!(
             "
 rules:
@@ -2272,12 +2361,12 @@ rules:
     time: [{{ from: a, to: b, min: -2m, max: 5m }}]
     emit: {{ kind: missing, entity: a }}
 ",
-            of("a, b, c"),
-            of("b, a"),
-            [of("a, b"), "{ same: v, of: [a] }".to_owned()].join(", ")
+            of(&["a", "b", "c"]),
+            of(&["b", "a"]),
+            [of(&["a", "b"]), "{ same: v, of: [a] }".to_owned()].join(", ")
         )
     };
-    let (first, second) = (rules(first), rules(second));
+    let (first, second) = (rules(&first), rules(&second));
     let mut seed: u64 = 5;
     let mut random = |limit: i64| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -2289,7 +2378,7 @@ rules:
         let events: Vec<String> = (0..10)
             .map(|i| {
                 let (at, kind) = (random(16), ["a", "b"][random(2) as usize]);
-                let value = ["", " v=1", " v=2", " v=x"][random(4) as usize];
+                let value = values[random(values.len() as i64) as usize];
                 format!("e{i} {at} {kind} n{}{value}", random(3))
             })
             .collect();

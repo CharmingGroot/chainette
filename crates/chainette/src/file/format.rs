@@ -3,7 +3,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use serde::Deserialize;
-use serde::de::value::MapAccessDeserializer;
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{
     DeserializeSeed, Deserializer, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor,
 };
@@ -11,8 +11,9 @@ use serde_saphyr::Spanned;
 
 use super::{FileProblem, Position};
 use crate::{
-    Count, Exception, Field, Limit, LinkEnd, Number, Outcome, Pattern, Peers, Relation, Rule,
-    RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, TopologyBuilder, TopologyError, Value,
+    Count, EventValue, Exception, Field, Limit, LinkEnd, Number, Operator, Outcome, Pattern, Peers,
+    Relation, Rule, RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, TopologyBuilder,
+    TopologyError, Value,
 };
 
 #[derive(Deserialize)]
@@ -276,12 +277,25 @@ struct RelationEntry {
     different: Option<FieldEntry>,
     shared: Option<FieldEntry>,
     function: Option<String>,
-    of: Option<Vec<String>>,
+    of: Option<Names>,
+    value: Option<String>,
+    gt: Option<EventValueEntry>,
+    gte: Option<EventValueEntry>,
+    lt: Option<EventValueEntry>,
+    lte: Option<EventValueEntry>,
     linked: Option<String>,
     hops: Option<Given<u32>>,
     cut_off: Option<String>,
     from: Option<String>,
     to: Option<String>,
+}
+
+/// `{ value: amount, of: paid }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventValueEntry {
+    value: String,
+    of: String,
 }
 
 #[derive(Deserialize)]
@@ -586,84 +600,57 @@ impl Bounds {
 }
 
 impl RelationEntry {
-    fn into_relation(mut self, context: &mut Context<'_>) -> Option<Relation> {
-        let given = self.hops.take().map(|hops| context.value(hops));
-        if given.is_some() && self.linked.is_none() {
+    /// Returns `None` if the keys are not one of the accepted combinations.
+    fn into_relation(self, context: &mut Context<'_>) -> Option<Relation> {
+        let types = [
+            self.same.is_some(),
+            self.different.is_some(),
+            self.shared.is_some(),
+            self.function.is_some(),
+            self.value.is_some(),
+            self.linked.is_some(),
+            self.cut_off.is_some(),
+        ];
+        let hops = self.hops.map(|hops| context.value(hops));
+        if types.into_iter().filter(|&is_given| is_given).count() != 1
+            || (hops.is_some() && self.linked.is_none())
+        {
             return None;
         }
-        match self {
-            Self {
-                same: Some(FieldEntry(field)),
-                different: None,
-                shared: None,
-                function: None,
-                of: Some(of),
-                linked: None,
-                hops: None,
-                cut_off: None,
-                from: None,
-                to: None,
-            } => Some(Relation::same(field, of)),
-            Self {
-                same: None,
-                different: Some(FieldEntry(field)),
-                shared: None,
-                function: None,
-                of: Some(of),
-                linked: None,
-                hops: None,
-                cut_off: None,
-                from: None,
-                to: None,
-            } => Some(Relation::different(field, of)),
-            Self {
-                same: None,
-                different: None,
-                shared: Some(FieldEntry(field)),
-                function: None,
-                of: Some(of),
-                linked: None,
-                hops: None,
-                cut_off: None,
-                from: None,
-                to: None,
-            } => Some(Relation::shared(field, of)),
-            Self {
-                same: None,
-                different: None,
-                shared: None,
-                function: Some(name),
-                of: Some(of),
-                linked: None,
-                hops: None,
-                cut_off: None,
-                from: None,
-                to: None,
-            } => Some(Relation::function(name, of)),
-            Self {
-                same: None,
-                different: None,
-                shared: None,
-                function: None,
-                of: None,
-                linked: Some(kind),
-                hops: None,
-                cut_off: None,
-                from: Some(from),
-                to: Some(to),
-            } => Some(Relation::linked_within(kind, from, to, given.unwrap_or(1))),
-            Self {
-                same: None,
-                different: None,
-                shared: None,
-                function: None,
-                of: None,
-                linked: None,
-                hops: None,
-                cut_off: Some(kind),
-                from: Some(from),
-                to: Some(to),
-            } => Some(Relation::cut_off(kind, from, to)),
+        let bounds = [
+            (Operator::Gt, self.gt),
+            (Operator::Gte, self.gte),
+            (Operator::Lt, self.lt),
+            (Operator::Lte, self.lte),
+        ];
+        let mut bounds = bounds
+            .into_iter()
+            .filter_map(|(operator, value)| Some((operator, value?)));
+        let bound = bounds.next();
+        if bounds.next().is_some() {
+            return None;
+        }
+        match (self.of, bound, self.from, self.to) {
+            (Some(Names::Several(of)), None, None, None) => {
+                if let Some(FieldEntry(field)) = self.same {
+                    Some(Relation::same(field, of))
+                } else if let Some(FieldEntry(field)) = self.different {
+                    Some(Relation::different(field, of))
+                } else if let Some(FieldEntry(field)) = self.shared {
+                    Some(Relation::shared(field, of))
+                } else {
+                    self.function.map(|name| Relation::function(name, of))
+                }
+            }
+            (Some(Names::One(of)), Some((operator, other)), None, None) => {
+                let other = EventValue::new(other.value, other.of);
+                let first = EventValue::new(self.value?, of);
+                Some(first.compared(operator, other))
+            }
+            (None, None, Some(from), Some(to)) => match (self.linked, self.cut_off) {
+                (Some(kind), _) => Some(Relation::linked_within(kind, from, to, hops.unwrap_or(1))),
+                (None, kind) => Some(Relation::cut_off(kind?, from, to)),
+            },
             _ => None,
         }
     }
@@ -1028,6 +1015,36 @@ impl<'de> Deserialize<'de> for FieldEntry {
         }
 
         deserializer.deserialize_any(FieldVisitor)
+    }
+}
+
+/// The name of an entry, or a list of names.
+enum Names {
+    One(String),
+    Several(Vec<String>),
+}
+
+impl<'de> Deserialize<'de> for Names {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NamesVisitor;
+
+        impl<'de> Visitor<'de> for NamesVisitor {
+            type Value = Names;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the name of an event, or a list of names")
+            }
+
+            fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(Names::One(name.to_owned()))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, names: A) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(names)).map(Names::Several)
+            }
+        }
+
+        deserializer.deserialize_any(NamesVisitor)
     }
 }
 

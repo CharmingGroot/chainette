@@ -1,7 +1,8 @@
 #![cfg(feature = "yaml")]
 
 use chainette::{
-    ConditionState, Correlator, Event, ExplainError, Explanation, RuleSet, Timestamp, Topology,
+    ConditionState, ConditionType, Correlator, Event, ExplainError, Explanation, RuleSet,
+    Timestamp, Topology,
 };
 
 const RULES: &str = "
@@ -1608,4 +1609,103 @@ rules:
     assert_eq!(found(&["t", "d"]), used);
     assert_eq!(found(&["d"]), used);
     assert_eq!(found(&["s", "d"]), "rule `first` has the result first#s");
+}
+
+#[test]
+fn an_explanation_contains_both_compared_values() {
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: p, kind: paid }, { as: b, kind: refund, count: { gte: 1 } }]
+    relate: [{ value: load, of: b, gt: { value: cost, of: p } }]
+    time: [{ from: p, to: b, max: 10m }]
+    emit: { kind: z, entity: p }
+  - id: absent
+    events: [{ as: p, kind: paid }, { as: b, kind: refund, count: 0 }]
+    relate: [{ value: load, of: b, gt: { value: cost, of: p } }]
+    time: [{ from: p, to: b, max: 10m }]
+    emit: { kind: y, entity: p }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let lines = [
+        "1 0 paid x cost=5",
+        "2 1 refund x load=5",
+        "3 2 refund x load=8",
+        "4 3 refund x load=1",
+        "5 4 refund x",
+        "6 50 paid x",
+        "7 80 paid x cost=5",
+        "8 81 refund x load=2",
+    ];
+    let as_of = Timestamp::from_millis(200 * 60_000);
+    let explainer = correlator.explainer(lines.map(event), as_of).unwrap();
+    let explain = |rule: &str, events: &[&str]| {
+        let explanation = explainer.explain(rule, events).unwrap();
+        let mut conditions = explanation.conditions().iter();
+        let condition = conditions
+            .find(|condition| condition.condition_type() == ConditionType::Value)
+            .unwrap();
+        assert_eq!(condition.requirement(), "`load` of `b` > `cost` of `p`");
+        assert_eq!(condition.patterns(), ["b", "p"]);
+        let found = condition.found().unwrap_or_default().to_owned();
+        (explanation.is_match(), condition.state(), found)
+    };
+    use ConditionState::{Failed, Satisfied};
+    let text = str::to_owned;
+    assert_eq!(
+        explain("r", &["1", "3"]),
+        (true, Satisfied, text("3: `8`, 1: `5`"))
+    );
+    assert_eq!(
+        explain("r", &["1", "2"]),
+        (false, Failed, text("2: `5`, 1: `5`"))
+    );
+    assert_eq!(
+        explain("r", &["1", "2", "3"]),
+        (false, Failed, text("2: `5`, 3: `8`, 1: `5`"))
+    );
+    assert_eq!(
+        explain("r", &["1", "3", "4", "5"]),
+        (false, Failed, text("3: `8`, 4: `1`, 5: none, 1: `5`"))
+    );
+    assert_eq!(explain("absent", &["6"]), (false, Failed, text("6: none")));
+    assert_eq!(explain("absent", &["7"]), (true, Satisfied, text("7: `5`")));
+    let explanation = explainer.explain("absent", &["1"]).unwrap();
+    let failed = explanation.failed().unwrap();
+    assert_eq!(failed.condition_type(), ConditionType::Absent);
+    assert_eq!(failed.found(), Some("3"));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_values_of_a_comparison_have_the_form_of_the_rule() {
+    use serde_json::json;
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: p, kind: paid }, { as: b, kind: refund }]
+    relate: [{ value: load, of: b, lte: { value: cost, of: p } }]
+    time: [{ from: p, to: b, max: 10m }]
+    emit: { kind: z, entity: p }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let lines = ["1 0 paid x cost=5", "2 1 refund x load=8", "3 1 refund x"];
+    let as_of = Timestamp::from_millis(200 * 60_000);
+    let explainer = correlator.explainer(lines.map(event), as_of).unwrap();
+    for (events, values) in [
+        (["1", "2"], json!({ "1": [5.0], "2": [8.0] })),
+        (["1", "3"], json!({ "1": [5.0], "3": [] })),
+    ] {
+        let explanation = explainer.explain("r", &events).unwrap();
+        let failed = serde_json::to_value(explanation.failed().unwrap()).unwrap();
+        assert_eq!(failed["type"], "value");
+        assert_eq!(failed["entries"], json!(["b", "p"]));
+        let expected = json!({
+            "value": "load", "of": "b", "lte": { "value": "cost", "of": "p" }
+        });
+        assert_eq!(failed["expected"], expected);
+        assert_eq!(failed["found"], json!({ "values": values }));
+    }
 }

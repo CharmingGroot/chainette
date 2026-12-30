@@ -293,6 +293,7 @@ at 10:01. Without `once`, it also has a result with the start at 10:00.
 | `{ same: order_id, of: [a, b] }` | the values of `order_id` are equal |
 | `{ different: entity, of: [a, b] }` | the events occurred at different entities |
 | `{ shared: { group: site }, of: [a, b] }` | the entities have at least one group of kind `site` in common |
+| `{ value: amount, of: a, gt: { value: amount, of: b } }` | the number `amount` of `a` is greater than the number `amount` of `b` |
 | `{ linked: uses, from: a, to: b }` | one `uses` link leads from the entity of `a` to the entity of `b` |
 | `{ linked: uses, from: a, to: b, hops: 3 }` | at most 3 `uses` links lead from the entity of `a` to the entity of `b` |
 | `{ cut_off: connected, from: a, to: b }` | no origin reaches the entity of `b` if the entity of `a` fails |
@@ -390,11 +391,10 @@ rules:
 - `shared` is also suitable for tags. For fields with a single value, such as `entity`, it
   is equivalent to `same` between events with a value.
 
-### function
+### value of two events
 
-A condition that the other relations do not support can be implemented as a Rust
-function. The rule refers to the function by name. The following rule matches if
-a refund exceeds the payment:
+`value` compares the numbers of two events. The following rule matches if a refund exceeds
+the payment:
 
 ```yaml
 rules:
@@ -404,7 +404,48 @@ rules:
       - { as: refund, kind: refund }
     relate:
       - { same: order_id, of: [paid, refund] }
-      - { function: exceeds, of: [refund, paid] }
+      - { value: amount, of: refund, gt: { value: amount, of: paid } }
+    time:
+      - { from: paid, to: refund, max: 30d }
+    emit: { kind: wrong_refund, entity: refund, keep: [order_id] }
+```
+
+| Key | Condition |
+|---|---|
+| `gt` | the first number is greater than the second |
+| `gte` | the first number is greater than or equal to the second |
+| `lt` | the first number is less than the second |
+| `lte` | the first number is less than or equal to the second |
+
+- Each relation has exactly one of the four keys. A lower and an upper limit require two
+  relations. A constant limit is part of the [entry](#value).
+- The two values can have different names, for example
+  `{ value: used, of: a, gte: { value: capacity, of: b } }`.
+- `of` contains one name. The two names must be different.
+- An event without the value, or with a text instead of a number, does not match. With
+  `count: 0`, such an event does not prevent the result.
+- At most one of the two entries can have `count` or `sum`, including `count: 0`. Each event
+  of this entry is compared separately, and only events that satisfy the comparison are
+  counted.
+- An entry with `silent: allowed` is not accepted, because its event can be missing.
+- Calculations, such as a difference or a ratio of two values, require a
+  [function](#function).
+
+### function
+
+A condition that the other relations do not support can be implemented as a Rust
+function. The rule refers to the function by name. The following rule matches if
+a refund exceeds the payment by more than 10 percent:
+
+```yaml
+rules:
+  - id: refund-exceeds-tolerance
+    events:
+      - { as: paid, kind: paid }
+      - { as: refund, kind: refund }
+    relate:
+      - { same: order_id, of: [paid, refund] }
+      - { function: exceeds_tolerance, of: [refund, paid] }
     time:
       - { from: paid, to: refund, max: 30d }
     emit: { kind: wrong_refund, entity: refund, keep: [order_id] }
@@ -413,10 +454,10 @@ rules:
 The application registers the function before it reads the rules:
 
 ```rust
-let functions = Functions::new().with("exceeds", |events| {
+let functions = Functions::new().with("exceeds_tolerance", |events| {
     let amount = |event: &Event| event.value("amount").and_then(|value| value.as_number());
     match (amount(events[0]), amount(events[1])) {
-        (Some(first), Some(second)) => first > second,
+        (Some(first), Some(second)) => first > second * 1.1,
         _ => false,
     }
 });
@@ -1193,7 +1234,7 @@ The time limits and the relations determine the events that are compared:
 | `same`, `shared` | only events with a common value are compared |
 | `linked`, `cut_off` | only events at entities that the topology relates to each other are compared |
 | `kind`, `tag` and `value` limits | only events that an entry selects are compared |
-| `different`, `function` | no effect, because each event is compared |
+| `different`, `value` of two events, `function` | no effect, because each event is compared |
 
 If several relations refer to an entry, the relation with the fewest values is used. For
 tags, groups and links with several values, some of the other events within the time limits
@@ -1255,11 +1296,11 @@ Reading stops at an unknown key or a value of an invalid type.
 
 The following conditions have no key in the rule format:
 
-- the comparison of values between two events
+- calculations with the values of two events, such as a difference or a ratio
 - the time between two events as a value, for example to compare two durations
 - the selection of the previous or next event of a kind
 - the simultaneous failure of several entities in `cut_off`
 
-A [function](#function) can compare the values or the times of the events of a
-rule. The other conditions can be computed before the events are passed to
+A [function](#function) can calculate with the values and compare the times of the events
+of a rule. The other conditions can be computed before the events are passed to
 chainette and represented by a separate event kind.

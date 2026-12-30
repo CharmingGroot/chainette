@@ -63,7 +63,7 @@ pub use report::{
     SkipReason, Skipped, Warning, WarningKind,
 };
 pub use rules::{
-    Count, Exception, Field, Functions, Limit, Outcome, Pattern, Peers, Quantity, Relation, Rule,
-    RuleError, RuleProblem, RuleSet, RuleSetBuilder, Setting, TimeLimit,
+    Count, EventValue, Exception, Field, Functions, Limit, Operator, Outcome, Pattern, Peers,
+    Quantity, Relation, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder, Setting, TimeLimit,
 };
 pub use topology::{LinkEnd, Topology, TopologyBuilder, TopologyError};
