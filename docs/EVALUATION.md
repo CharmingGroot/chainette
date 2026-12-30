@@ -1,7 +1,9 @@
 # Evaluation
 
 This document describes how often the rules for one domain find the correct cause, compared with
-two simple methods. The tool, the rules and the definitions of the metrics are in
+two simple methods. On synthetic networks, the rules find the correct cause more often than both
+methods. On recordings of a Kubernetes cluster, they find it less often than the method that
+selects the first event of the same incident. The tool, the rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
 ## Synthetic networks (2026-12-30)
@@ -107,8 +109,6 @@ reports first.
 - The rules, the network and the times of the events differ in each application. The numbers do
   not apply to other rules.
 
-An evaluation with data from another domain follows.
-
 ### Reproduction
 
 ```sh
@@ -119,3 +119,130 @@ cargo run --release -p chainette-eval -- network \
 
 The options `--single-path` and `--unknown-cables 10` create the incomplete topologies. The
 hashes in the output identify the datasets and the rules.
+
+## Recorded clusters (2026-12-30)
+
+### Data
+
+The 35 scenarios for site reliability engineering in
+[`ibm-research/ITBench-Lite`](https://huggingface.co/datasets/ibm-research/ITBench-Lite)
+(revision `d0916b0`, Apache-2.0). Each scenario is a recording of a Kubernetes cluster in which
+one fault was created, with a description of the known cause by the authors of the dataset.
+
+| Scenarios | Number | Use |
+|---|---|---|
+| 18, 20, 24, 80, 81 | 5 | writing the rules and the conversion. The SHA-256 hashes of their names are the smallest |
+| 11 | 1 | excluded, because it contains no alerts |
+| 38 | 1 | excluded, because the known cause does not describe an entity with an event |
+| others | 28 | evaluation |
+
+The topology is created from the recorded objects. The known causes are used only for the
+metrics.
+
+### Procedure
+
+1. The rules and the conversion were merged before the evaluation (commit `7e22cf9`, hash of the
+   rules `1b3bd6681625fa46`). The threshold below was also defined before the evaluation.
+2. Before the evaluation, only the readability of the input files was checked, with a known cause
+   of another scenario and without the output. This check found an error in the reader for
+   Scenario-38, which was corrected before the merge.
+3. The first run stopped without a result, because the file with the known cause of one scenario
+   contains a repeated key. The reader now accepts repeated keys in these files.
+4. The second run had a result, but the tool did not read all known causes. It ignored the names
+   of the entities in 9 files, which use `name` instead of `filter`, and it interpreted patterns
+   such as `.*name` as the end of a name in 2 other files. Both errors were corrected after the
+   result was known.
+5. The third run is the result below. The rules, the conversion of the events and the topology
+   are the same in all runs.
+
+### Result
+
+A cause is correct if it is the entity of the known cause. A tie and a fault without an incident
+are counted as incorrect.
+
+| Method | First cause correct | Among the first three | Second run, first cause correct |
+|---|---|---|---|
+| rules | 13 of 28 (46.4%) | 22 of 28 (78.6%) | 10 of 28 (35.7%) |
+| first event of the same incident | 21 of 28 (75.0%) | | 11 of 28 (39.3%) |
+| groups by time, first event | 15 of 28 (53.6%) | | 9 of 28 (32.1%) |
+
+| Metric | Threshold | Result | |
+|---|---|---|---|
+| first cause correct | more often than the first event of the same incident | 13 and 21 of 28 | not reached |
+
+The threshold was not reached in the second run either. The known causes do not contain the events
+of a fault, so that the F1 value of the pairs is not calculated.
+
+### Incorrect results
+
+| Scenarios | Number | Reason |
+|---|---|---|
+| 2, 4, 6, 7, 8, 9, 13, 14 | 8 | tie between the changed configuration and a service that was changed at most 2 seconds later |
+| 33 | 1 | tie between two services that were changed within 8 seconds |
+| 1, 12 | 2 | no incident for the fault. The entity of the unexplained event is correct |
+| 34 | 1 | the failed service has no event. The rules select the service that uses it |
+| 91 | 1 | the only event of the affected service occurred before the fault |
+| 29 | 1 | the known cause has a name that does not occur in the recording. The selected cause is the injected fault for the same service |
+| 102 | 1 | the known cause is the namespace. The selected cause is a resource quota of this namespace |
+
+- In 9 of the 15 scenarios, the correct cause is one of two tied causes. The rules do not contain
+  the relation that a change of the configuration causes the change of a service, and the library
+  does not use the order of the events to resolve a tie.
+- The first event of the incident is correct for all of these 9 scenarios, because the recordings
+  contain the change that caused the fault as an event. In Scenario-13, both changes have the same
+  time, and the order of the names determines the first event.
+- Scenario-23 is the only scenario in which the rules are correct and the first event is not.
+
+### Limits
+
+- The faults were created on purpose in a test environment. They are not failures of a production
+  system.
+- With 28 scenarios, one scenario corresponds to 3.6 percentage points.
+- For 9 of the 28 scenarios, the known cause is an object of the tool for fault injection, and the
+  recording contains the events of this tool. For most others, the recording contains the change
+  itself. The cause is therefore easier to find than in an environment without this information.
+- All scenarios use the same application.
+- The rules were written with five scenarios, none of which contains a changed configuration object.
+- The known causes of the scenarios were read after the evaluation to describe the incorrect
+  results. The scenarios are not used to evaluate changed rules.
+
+### Datasets
+
+| Dataset | Events | Hash |
+|---|---|---|
+| Scenario-1 | 3 | `ee22bbe259a53bc7` |
+| Scenario-2 | 10 | `145a85259de3c04c` |
+| Scenario-4 | 5 | `8597b97753cfff00` |
+| Scenario-5 | 11 | `0af6d0670836e775` |
+| Scenario-6 | 7 | `79fb7f9c1c070f3f` |
+| Scenario-7 | 11 | `bf97eed1d3a6433c` |
+| Scenario-8 | 4 | `6129d347063a2207` |
+| Scenario-9 | 5 | `f04c8f8ffc1bf905` |
+| Scenario-12 | 4 | `c4aa7bfac2f30063` |
+| Scenario-13 | 11 | `ddf7b75d9ecec523` |
+| Scenario-14 | 7 | `68c20464b522d559` |
+| Scenario-15 | 16 | `a81fdd1868e23b88` |
+| Scenario-16 | 13 | `d538e7a22b9f2f39` |
+| Scenario-17 | 11 | `a27fc77ccf1679e2` |
+| Scenario-19 | 11 | `5a6c0e861c32231b` |
+| Scenario-21 | 15 | `ae263ba1d54427b1` |
+| Scenario-22 | 6 | `3d6e401982b657fc` |
+| Scenario-23 | 17 | `dde81dd02bee41ec` |
+| Scenario-25 | 7 | `d5b86014b4bdb9ed` |
+| Scenario-29 | 8 | `837be6f687498db8` |
+| Scenario-31 | 5 | `fb2f07c70efc523d` |
+| Scenario-33 | 7 | `0e50cc82c874fd33` |
+| Scenario-34 | 20 | `a74f1fc14cc2ee91` |
+| Scenario-35 | 5 | `ad0c8a45cb6128a8` |
+| Scenario-38 | 7 | `497ee843b6892bf0` |
+| Scenario-83 | 6 | `4f0e4a9ddb7e12cf` |
+| Scenario-91 | 6 | `f1b2d3e7203d55bc` |
+| Scenario-102 | 8 | `183bc58692207e08` |
+| Scenario-105 | 15 | `b13887f29ef19838` |
+
+### Reproduction
+
+```sh
+cargo run --release -p chainette-eval -- cluster \
+  --rules crates/chainette-eval/rules/cluster.yaml <dataset>...
+```
