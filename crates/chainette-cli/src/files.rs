@@ -167,7 +167,7 @@ fn settings(path: &str) -> Result<(Settings, String), String> {
 }
 
 /// Reads a topology file, or all topology files of a directory, with the texts of the files.
-fn topology(path: &str) -> Result<(Topology, Vec<String>), String> {
+pub fn topology(path: &str) -> Result<(Topology, Vec<String>), String> {
     let texts = yaml_texts(path)?;
     let named = texts.iter().map(|(path, text)| (path, text));
     let topology = Topology::from_yaml_files(named).map_err(|errors| {

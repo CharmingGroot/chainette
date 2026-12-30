@@ -112,7 +112,8 @@ the parameter of this name.
 | `id` | diff, event file, report, rule file | id of a rule, an event or a cause |
 | `ignore` | rule file | values that do not connect events |
 | `ignored` | explain, report | values that `ignore` has excluded |
-| `impacts` | report | entities that the failure of a cause affects |
+| `impact` | command | prints the entities that a failure of the given entities affects |
+| `impacts` | report | entities that the failure of a cause affects. The command `impact` uses the same key |
 | `incidents` | diff, report | events with a common cause |
 | `invalid_events` | report | errors of the events that `skip_invalid` excluded |
 | `json` | option | prints JSON |
@@ -228,8 +229,5 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 
 ## Planned names
 
-These names are defined in open issues and are also reserved:
-
-| Name | Place | Issue |
-|---|---|---|
-| `impact` | command | [Command for the impact of a failure](https://github.com/CharmingGroot/chainette/issues/57) |
+Names that are defined in open issues are also reserved and are listed here with their place and
+the issue. There are currently no planned names.

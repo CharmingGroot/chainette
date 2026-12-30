@@ -20,6 +20,8 @@ chainette is at version 0.x.
 
 - `chainette`: the relation `value` in rule files and `EventValue` compare the numbers of two
   events with `gt`, `gte`, `lt` or `lte`. `explain` contains both numbers (#86)
+- `chainette-cli`: `chainette impact` prints the entities that a failure of a given entity affects,
+  with the topology only (#57)
 
 ## 0.5.0 (2026-12-30)
 

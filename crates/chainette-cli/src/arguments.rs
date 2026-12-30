@@ -10,6 +10,7 @@ Usage: chainette check --rules <path> [--topology <path>] [--settings <file>]
        chainette explain --rules <path> [options] <events> [id]...
        chainette explain --rules <path> [options] --result <id> <events>
        chainette diff [--json] <previous> <current>
+       chainette impact --topology <path> [--json] <entity>...
 
 Commands:
   check    Validate the rules, the topology and the settings
@@ -18,6 +19,7 @@ Commands:
   explain  Print the conditions of the rules for the events with the given ids,
            up to the first failed condition, or the conditions of one result
   diff     Print the differences between the reports of two evaluations
+  impact   Print the entities that a failure of each given entity affects
 
 Files:
   events    One JSON object per line. `-` reads the standard input, which is the
@@ -44,7 +46,8 @@ Options:
   --fail-on-skipped-rules
                       Return the exit status 4 if `run` or `explain` skips a rule.
                       The result is printed as without the option
-  --json              Print the result of `run`, `explain` or `diff` as JSON
+  --json              Print the result of `run`, `explain`, `diff` or `impact`
+                      as JSON
   --html <file>       Write the result of `run` to an HTML file
   --rule <id>         Explain only this rule. The default is every rule that
                       selects all given events
@@ -70,6 +73,7 @@ pub enum Command {
     Test,
     Explain,
     Diff,
+    Impact,
 }
 
 #[derive(Debug)]
@@ -85,6 +89,7 @@ pub struct Arguments {
     pub rule: Option<String>,
     pub silent: Option<String>,
     pub result: Option<String>,
+    /// The files, the ids of events or the entities.
     pub files: Vec<String>,
 }
 
@@ -117,6 +122,7 @@ impl Arguments {
             "test" => Command::Test,
             "explain" => Command::Explain,
             "diff" => Command::Diff,
+            "impact" => Command::Impact,
             "help" | "--help" | "-h" => return Ok(read),
             "--version" | "-V" => {
                 read.command = Command::Version;
@@ -186,8 +192,13 @@ impl Arguments {
                 return Err(format!("`{name}` is given twice"));
             }
         }
-        if read.command != Command::Diff {
-            read.paths.rules = rules.ok_or("`--rules` is missing")?;
+        match read.command {
+            Command::Diff => {}
+            Command::Impact if read.paths.topology.is_none() => {
+                return Err("`--topology` is missing".to_owned());
+            }
+            Command::Impact => {}
+            _ => read.paths.rules = rules.ok_or("`--rules` is missing")?,
         }
         read.check_files(&first)?;
         read.check_result()?;
@@ -200,6 +211,7 @@ impl Arguments {
             Command::Test => (2, 2, "an event file and a file with the expected result"),
             Command::Explain => (1, usize::MAX, "an event file"),
             Command::Diff => (2, 2, "a previous and a current report"),
+            Command::Impact => (1, usize::MAX, "one or more entities"),
             _ => (0, 0, "no files other than the options"),
         };
         if !(least..=most).contains(&self.files.len()) {
@@ -211,13 +223,13 @@ impl Arguments {
             settings,
         } = &self.paths;
         let named = [Some(rules), topology.as_ref(), settings.as_ref()];
-        let events = self.files.iter().take(2);
-        let events = events.filter(|_| self.command != Command::Explain);
-        let first = self
-            .files
-            .first()
-            .filter(|_| self.command == Command::Explain);
-        let inputs = named.into_iter().flatten().chain(events).chain(first);
+        let paths = match self.command {
+            Command::Explain => 1,
+            Command::Impact => 0,
+            _ => self.files.len(),
+        };
+        let inputs = named.into_iter().flatten();
+        let inputs = inputs.chain(self.files.iter().take(paths));
         let default = usize::from(self.command == Command::Run && self.files.is_empty());
         if inputs.filter(|path| *path == "-").count() + default > 1 {
             return Err("only one file can be read from the standard input".to_owned());
@@ -245,10 +257,13 @@ impl Arguments {
 impl Command {
     fn accepts(self, option: &str) -> bool {
         match option {
-            "--rules" | "--topology" | "--settings" => self != Self::Diff,
-            "--as-of" | "--max-comparisons" => !matches!(self, Self::Check | Self::Diff),
+            "--topology" => self != Self::Diff,
+            "--rules" | "--settings" => !matches!(self, Self::Diff | Self::Impact),
+            "--as-of" | "--max-comparisons" => {
+                matches!(self, Self::Run | Self::Test | Self::Explain)
+            }
             "--html" => self == Self::Run,
-            "--json" => matches!(self, Self::Run | Self::Explain | Self::Diff),
+            "--json" => matches!(self, Self::Run | Self::Explain | Self::Diff | Self::Impact),
             "--skip-invalid" | "--fail-on-skipped-rules" => {
                 matches!(self, Self::Run | Self::Explain)
             }
