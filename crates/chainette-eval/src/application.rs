@@ -1,19 +1,32 @@
-//! Reader for recorded metrics of the services of an application with one fault.
+//! Reader for recorded metrics and calls of the services of an application with one fault.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chainette::{Event, LinkEnd, Timestamp, Topology};
+use chainette::{Event, LinkEnd, Number, Timestamp, Topology};
 
+use crate::calls::{calls, percentile};
 use crate::case::{Case, Fault, UNUSED};
 
 const METRICS: &str = "simple_metrics.csv";
 const INJECTION: &str = "inject_time.txt";
+/// The calls between the services. The file is optional.
+const TRACES: &str = "traces.csv";
+/// The machine of each container. The file is optional.
+const MACHINES: &str = "pod-node-1.csv";
 
 const CALLS: &str = "calls";
 /// Leads from a service to each service that no other service calls.
 const ONLY_CALLER: &str = "only_caller";
+/// The group of the services on the same machine.
+const MACHINE: &str = "machine";
+
+/// The value of an event that contains the size of the change: 1 is the limit, and 0 is the
+/// median of the usual values.
+const EXCESS: &str = "excess";
+/// The value of an event that contains the other service of a slow connection.
+const PEER: &str = "peer";
 
 /// Values are averaged over periods of this number of seconds.
 const PERIOD: i64 = 15;
@@ -50,6 +63,9 @@ const METRICS_USED: [Metric; 7] = [
     metric("socket", "connections_high", 1.8, 4.0),
 ];
 
+const DELAY: Metric = metric("delay", "connection_slow", 6.0, 0.015);
+const FAILURES: Metric = metric("failures", "calls_failed", 2.0, 1.0);
+
 const fn metric(name: &'static str, kind: &'static str, ratio: f64, difference: f64) -> Metric {
     Metric {
         name,
@@ -60,7 +76,10 @@ const fn metric(name: &'static str, kind: &'static str, ratio: f64, difference: 
 }
 
 pub fn files(directory: &Path) -> Vec<PathBuf> {
-    vec![directory.join(METRICS), directory.join(INJECTION)]
+    let mut files = vec![directory.join(METRICS), directory.join(INJECTION)];
+    let optional = [TRACES, MACHINES].map(|name| directory.join(name));
+    files.extend(optional.into_iter().filter(|path| path.exists()));
+    files
 }
 
 /// Returns the last three parts of the path, because the name of the directory is only the number
@@ -76,35 +95,53 @@ pub fn read(directory: &Path, topology: &Path) -> Result<Case, String> {
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let links = Topology::from_yaml(&text(topology)?).map_err(|errors| errors.to_string());
-    let links = links.and_then(|links| with_only_callers(&links));
+    let optional = |name: &str| {
+        let path = directory.join(name);
+        path.exists().then(|| text(&path)).transpose()
+    };
+    let machines = optional(MACHINES)?.unwrap_or_default();
+    let links = links.and_then(|links| complete(&links, &machines));
     let links = links.map_err(|error| format!("{}: {error}", topology.display()))?;
-    let metrics = text(&directory.join(METRICS))?;
-    let injection = text(&directory.join(INJECTION))?;
-    let case = known_fault(directory)
-        .and_then(|(service, kind)| case(links, &metrics, &injection, service, kind));
+    let traces = optional(TRACES)?;
+    let files = Files {
+        metrics: &text(&directory.join(METRICS))?,
+        traces: traces.as_deref(),
+        injection: &text(&directory.join(INJECTION))?,
+    };
+    let case =
+        known_fault(directory).and_then(|(service, kind)| case(links, &files, service, kind));
     case.map_err(|error| format!("{}: {error}", directory.display()))
 }
 
-fn case(
-    topology: Topology,
-    metrics: &str,
-    injection: &str,
-    service: String,
-    fault: String,
-) -> Result<Case, String> {
-    let (start, changes) = changes(metrics)?;
-    let injected = injection.trim().parse::<i64>();
+struct Files<'a> {
+    metrics: &'a str,
+    traces: Option<&'a str>,
+    injection: &'a str,
+}
+
+fn case(topology: Topology, files: &Files, service: String, fault: String) -> Result<Case, String> {
+    let (start, mut series) = metrics(files.metrics)?;
+    if let Some(traces) = files.traces {
+        series.extend(connections(traces, start, &topology)?);
+    }
+    let injected = files.injection.trim().parse::<i64>();
     let injected = injected.map_err(|_| format!("`{INJECTION}` does not contain a time"))?;
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    for (index, (at, kind, entity)) in changes.into_iter().enumerate() {
+    for (index, change) in changes(&series).into_iter().enumerate() {
         let id = format!("e{index:03}");
-        let at = start + at;
+        let at = start + change.at;
         if at + PERIOD > injected && at <= injected + EFFECTS {
             effects.push(id.clone());
         }
         let at = Timestamp::from_millis(at * 1000);
-        events.push(Event::new(id, kind, entity, at));
+        let event = Event::new(id, change.kind, change.entity, at);
+        let excess = Number::new(change.excess).ok_or("a change is not a number")?;
+        let event = event.with_value(EXCESS, excess);
+        events.push(match change.peer {
+            Some(peer) => event.with_value(PEER, peer),
+            None => event,
+        });
     }
     Ok(Case {
         topology,
@@ -134,7 +171,8 @@ fn known_fault(directory: &Path) -> Result<(String, String), String> {
     Ok((service.to_owned(), kind.to_owned()))
 }
 
-fn with_only_callers(links: &Topology) -> Result<Topology, String> {
+/// Adds the links `only_caller` and the machines, and removes the other links.
+fn complete(links: &Topology, machines: &str) -> Result<Topology, String> {
     let mut callers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut topology = Topology::builder().dependent(CALLS, LinkEnd::From);
     for (kind, from, to) in links.links().filter(|(kind, _, _)| *kind == CALLS) {
@@ -152,14 +190,50 @@ fn with_only_callers(links: &Topology) -> Result<Topology, String> {
     for kind in [CALLS, ONLY_CALLER] {
         topology = topology.link(UNUSED[0], kind, UNUSED[1]);
     }
+    topology = topology.member(MACHINE, UNUSED[0], UNUSED[0]);
+    for (service, machine) in placements(machines, links) {
+        topology = topology.member(MACHINE, machine, service);
+    }
     topology.build().map_err(|errors| errors.to_string())
 }
 
-/// The seconds since the start of the recording, the kind and the entity of an event.
-type Change = (i64, &'static str, String);
+/// Returns the service and the machine of each container. The name of a container consists of the
+/// service and an identifier, such as `cart-5d8f-x2x`.
+fn placements<'a>(machines: &'a str, topology: &'a Topology) -> Vec<(&'a str, &'a str)> {
+    let rows = machines
+        .lines()
+        .skip(1)
+        .filter_map(|row| row.split_once(','));
+    let placements = rows.filter_map(|(container, machine)| {
+        let services = topology.entities().filter(|service| {
+            let identifier = container.strip_prefix(service);
+            identifier.is_some_and(|identifier| identifier.starts_with('-'))
+        });
+        Some((services.max_by_key(|service| service.len())?, machine))
+    });
+    placements.collect()
+}
 
-/// Returns the start of the recording and the changes to high values in the order of their times.
-fn changes(text: &str) -> Result<(i64, Vec<Change>), String> {
+/// The averages of a metric for each period.
+struct Series {
+    metric: &'static Metric,
+    entity: String,
+    peer: Option<String>,
+    averages: Vec<Option<f64>>,
+}
+
+/// A change of a metric to high values.
+struct Change {
+    /// The seconds since the start of the recording.
+    at: i64,
+    kind: &'static str,
+    entity: String,
+    peer: Option<String>,
+    excess: f64,
+}
+
+/// Returns the start of the recording and the metrics that are used.
+fn metrics(text: &str) -> Result<(i64, Vec<Series>), String> {
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
     let time = header.iter().position(|name| *name == "time");
@@ -178,7 +252,7 @@ fn changes(text: &str) -> Result<(i64, Vec<Change>), String> {
     }
     let start = rows.first().map(|(at, _)| *at).ok_or("no rows")?;
 
-    let mut found = BTreeSet::new();
+    let mut series = Vec::new();
     for (column, name) in header.iter().enumerate() {
         let Some((entity, name)) = name.rsplit_once('_') else {
             continue;
@@ -190,16 +264,77 @@ fn changes(text: &str) -> Result<(i64, Vec<Change>), String> {
             let value = row[column].filter(|value| value.is_finite())?;
             Some((at - start, value))
         });
-        for at in high_periods(&averages(values), metric) {
-            found.insert((at, metric.kind, entity.to_owned()));
+        series.push(Series {
+            metric,
+            entity: entity.to_owned(),
+            peer: None,
+            averages: averages(values),
+        });
+    }
+    Ok((start, series))
+}
+
+/// Returns the delays and the failures of the calls to and from the services of the topology.
+/// A delay belongs to both services of the connection.
+fn connections(traces: &str, start: i64, topology: &Topology) -> Result<Vec<Series>, String> {
+    let services: BTreeMap<String, &str> = topology
+        .entities()
+        .map(|service| (service.to_ascii_lowercase(), service))
+        .collect();
+    let service = |name: &str| services.get(&name.to_ascii_lowercase()).copied();
+    let calls = calls(traces, start, PERIOD)?;
+    let mut series = Vec::new();
+    for ((caller, called), delays) in calls.delays {
+        for (entity, peer) in [(&caller, &called), (&called, &caller)] {
+            let Some(entity) = service(entity) else {
+                continue;
+            };
+            for averages in [&delays.medians, &delays.percentiles] {
+                series.push(Series {
+                    metric: &DELAY,
+                    entity: entity.to_owned(),
+                    peer: Some(peer.clone()),
+                    averages: averages.clone(),
+                });
+            }
+        }
+    }
+    for (name, averages) in calls.failures {
+        if let Some(entity) = service(&name) {
+            series.push(Series {
+                metric: &FAILURES,
+                entity: entity.to_owned(),
+                peer: None,
+                averages,
+            });
+        }
+    }
+    Ok(series)
+}
+
+/// Returns the changes to high values in the order of their times.
+fn changes(series: &[Series]) -> Vec<Change> {
+    let mut found = BTreeMap::new();
+    for series in series {
+        for (at, excess) in high_periods(&series.averages, series.metric) {
+            let key = (at, series.metric.kind, &series.entity, &series.peer);
+            let largest: &mut f64 = found.entry(key).or_default();
+            *largest = largest.max(excess);
         }
     }
     let mut previous = BTreeMap::new();
-    let changes = found.into_iter().filter(|(at, kind, entity)| {
-        let last = previous.insert((*kind, entity.clone()), *at);
+    let changes = found.into_iter().filter(|((at, kind, entity, peer), _)| {
+        let last = previous.insert((*kind, *entity, *peer), *at);
         last.is_none_or(|last| at - last > REPETITION)
     });
-    Ok((start, changes.collect()))
+    let changes = changes.map(|((at, kind, entity, peer), excess)| Change {
+        at,
+        kind,
+        entity: entity.clone(),
+        peer: peer.clone(),
+        excess,
+    });
+    changes.collect()
 }
 
 /// Returns the average value of each period, or `None` for a period without values.
@@ -219,8 +354,8 @@ fn averages(values: impl Iterator<Item = (i64, f64)>) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// Returns the seconds at which the metric changes to high values.
-fn high_periods(averages: &[Option<f64>], metric: &Metric) -> Vec<i64> {
+/// Returns the seconds at which the metric changes to high values, and the size of the change.
+fn high_periods(averages: &[Option<f64>], metric: &Metric) -> Vec<(i64, f64)> {
     let (usual, others) = averages.split_at(USUAL_PERIODS.min(averages.len()));
     let mut usual: Vec<f64> = usual.iter().copied().flatten().collect();
     if usual.len() < MIN_USUAL_VALUES {
@@ -228,23 +363,27 @@ fn high_periods(averages: &[Option<f64>], metric: &Metric) -> Vec<i64> {
     }
     usual.sort_by(f64::total_cmp);
     let median = f64::midpoint(usual[(usual.len() - 1) / 2], usual[usual.len() / 2]);
-    let percentile = usual[(usual.len() - 1) * 95 / 100];
+    let highest = percentile(&usual, 95).unwrap_or(median);
     let limit = (median * metric.ratio)
         .max(median + metric.difference)
-        .max(percentile * ABOVE_USUAL);
+        .max(highest * ABOVE_USUAL);
 
     let mut found = Vec::new();
     let mut high = 0;
+    let mut largest = 0.0_f64;
     let mut starts = (USUAL_PERIODS as i64..).map(|period| period * PERIOD);
     for average in others {
         let end = starts.next().unwrap_or_default();
-        high = if average.is_some_and(|value| value > limit) {
-            high + 1
-        } else {
-            0
-        };
+        match average.filter(|value| *value > limit) {
+            Some(value) => {
+                high += 1;
+                largest = largest.max(value);
+            }
+            None => (high, largest) = (0, 0.0),
+        }
         if high == HIGH_PERIODS {
-            found.push(end - (HIGH_PERIODS as i64 - 1) * PERIOD);
+            let excess = (largest - median) / (limit - median);
+            found.push((end - (HIGH_PERIODS as i64 - 1) * PERIOD, excess));
         }
     }
     found
@@ -284,18 +423,35 @@ mod tests {
         text
     }
 
-    fn found(metrics: &str) -> Vec<(i64, &'static str, String)> {
-        changes(metrics).unwrap().1
+    fn found(text: &str) -> Vec<(i64, &'static str, String)> {
+        let changes = changes(&super::metrics(text).unwrap().1);
+        let changes = changes.into_iter();
+        changes
+            .map(|change| (change.at, change.kind, change.entity))
+            .collect()
     }
 
     fn links() -> Topology {
-        with_only_callers(&Topology::from_yaml(LINKS).unwrap()).unwrap()
+        complete(&Topology::from_yaml(LINKS).unwrap(), "").unwrap()
     }
 
     /// Returns whether the rules and the baseline `first event` find the cause.
     fn is_found(service: &str, metrics: &str) -> [bool; 2] {
-        let injection = (START + INJECTED).to_string();
-        let case = case(links(), metrics, &injection, service.into(), "delay".into()).unwrap();
+        is_found_with(links(), service, metrics, None)
+    }
+
+    fn is_found_with(
+        links: Topology,
+        service: &str,
+        metrics: &str,
+        traces: Option<&str>,
+    ) -> [bool; 2] {
+        let files = Files {
+            metrics,
+            traces,
+            injection: &(START + INJECTED).to_string(),
+        };
+        let case = case(links, &files, service.into(), "delay".into()).unwrap();
         let rules = RuleSet::from_yaml(RULES).unwrap();
         let correlator = Correlator::new(rules, case.topology.clone()).unwrap();
         let as_of = Timestamp::from_millis((START + 10 * END) * 1000);
@@ -412,6 +568,98 @@ mod tests {
         }
     }
 
+    /// Returns one call for each second and connection. The delay in milliseconds and the status
+    /// code change at 720 seconds.
+    fn traces(connections: &[(&str, &str, i64, &str)]) -> String {
+        let mut text = "time,traceID,spanID,serviceName,methodName,operationName,startTimeMillis,\
+                        startTime,duration,statusCode,parentSpanID\n"
+            .to_owned();
+        for at in 0..END {
+            let ms = (START + at) * 1000;
+            for (index, (caller, called, delay, status)) in connections.iter().enumerate() {
+                let (delay, status) = if at < INJECTED {
+                    (1, "200")
+                } else {
+                    (*delay, *status)
+                };
+                let (id, us) = (format!("{at}-{index}"), (delay + 5) * 1000);
+                text += &format!(",,{id},{caller},,get,{ms},,{us},200,\n");
+                text += &format!(",,{id}-called,{called},,get,{ms},,5000,{status},{id}\n");
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn a_large_change_of_a_resource_explains_the_services_on_the_same_machine() {
+        let metrics = metrics(&[
+            ("mail_latency-90", 0.1, 0.25, 720..END),
+            ("bank_latency-90", 0.1, 0.25, 720..END),
+            ("stock_cpu", 5.0, 90.0, 735..END),
+        ]);
+        let topology =
+            |machines: &str| complete(&Topology::from_yaml(LINKS).unwrap(), machines).unwrap();
+        let same = "POD,NODE_NAME\nstock-1-a,m1\nmail-1-a,m1\nbank-1-a,m1\nother-1-a,m1\n";
+        let found = |machines: &str| is_found_with(topology(machines), "stock", &metrics, None);
+        assert_eq!(found(same), [true, false]);
+        assert_eq!(
+            found(&same.replace("mail-1-a,m1", "mail-1-a,m2")),
+            [true, false]
+        );
+        assert_eq!(
+            found(&same.replace("stock-1-a,m1", "stock-1-a,m2")),
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn a_container_belongs_to_the_service_with_the_longest_name() {
+        let links = Topology::from_yaml("links: [[order, calls, order-other]]").unwrap();
+        let machines = "POD,NODE_NAME\norder-other-5d-x2,m1\norder-7c-b1,m2\norders-1-a,m3\n";
+        let expected = [("order-other", "m1"), ("order", "m2")];
+        assert_eq!(placements(machines, &links), expected);
+    }
+
+    #[test]
+    fn slow_connections_identify_the_service_with_the_slow_network() {
+        let metrics = metrics(&[
+            ("stock_latency-90", 0.005, 0.2, 720..END),
+            ("web_latency-90", 0.1, 2.0, 720..END),
+            ("shop_latency-90", 0.05, 1.0, 735..END),
+        ]);
+        let slow = traces(&[
+            ("web", "Shop", 200, "200"),
+            ("shop", "stock", 200, "200"),
+            ("search", "stock", 1, "200"),
+        ]);
+        let found = |traces| is_found_with(links(), "shop", &metrics, traces)[0];
+        assert!(!found(None));
+        assert!(found(Some(&slow)));
+    }
+
+    #[test]
+    fn failed_calls_identify_the_failed_service() {
+        let metrics = metrics(&[
+            ("web_error", 0.0, 9.0, 720..END),
+            ("shop_error", 0.0, 9.0, 720..END),
+        ]);
+        let failed = traces(&[("shop", "Bank", 1, "500"), ("web", "unknown", 1, "500")]);
+        let found = |traces| is_found_with(links(), "bank", &metrics, traces)[0];
+        assert!(!found(None));
+        assert!(found(Some(&failed)));
+    }
+
+    #[test]
+    fn the_excess_is_the_change_relative_to_the_limit() {
+        let text = metrics(&[
+            ("a_cpu", 10.0, 22.0, 750..END),
+            ("a_mem", 1e8, 4e8, 750..765),
+        ]);
+        let changes = changes(&super::metrics(&text).unwrap().1);
+        let changes: Vec<_> = changes.iter().map(|c| (c.kind, c.excess)).collect();
+        assert_eq!(changes, [("cpu_high", 3.0)]);
+    }
+
     #[test]
     fn only_events_after_the_injection_belong_to_the_fault() {
         let times = [630, 705, 720, 1020, 1035];
@@ -423,8 +671,12 @@ mod tests {
             .collect();
         let injection = format!("{}\n", START + INJECTED);
         let case = |injection| {
-            let metrics = metrics(&columns);
-            case(links(), &metrics, injection, "shop".into(), "cpu".into())
+            let files = Files {
+                metrics: &metrics(&columns),
+                traces: None,
+                injection,
+            };
+            case(links(), &files, "shop".into(), "cpu".into())
         };
         let known = case(&injection).unwrap();
         assert_eq!(known.events.len(), 5);
@@ -446,9 +698,9 @@ mod tests {
         ];
         assert_eq!(BTreeSet::from_iter(only), BTreeSet::from(expected));
         let other = Topology::from_yaml("links: [[a, uses, b]]").unwrap();
-        assert!(with_only_callers(&other).is_err());
+        assert!(complete(&other, "").is_err());
         for text in TOPOLOGIES {
-            let topology = with_only_callers(&Topology::from_yaml(text).unwrap()).unwrap();
+            let topology = complete(&Topology::from_yaml(text).unwrap(), "").unwrap();
             let rules = RuleSet::from_yaml(RULES).unwrap();
             Correlator::new(rules, topology).unwrap();
         }
@@ -474,7 +726,7 @@ mod tests {
             "time,a_cpu\n1\n",
             "time,a_cpu\nx,1\n",
         ] {
-            assert!(changes(text).is_err(), "{text}");
+            assert!(super::metrics(text).is_err(), "{text}");
         }
     }
 }

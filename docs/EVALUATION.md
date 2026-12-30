@@ -289,6 +289,10 @@ three times. Events were created from the metrics. The recordings are not part o
    the result below. The rules, the limits and the topologies are the same in both runs. The events
    and the selected causes of RE2-TT, RE3-OB and RE3-TT are also the same.
 
+The rules were changed after the evaluation, and the 197 recordings were used for the changes. The
+result applies only to the commit `03b027b`, which contains the rules of the evaluation and both
+corrections.
+
 ### Result
 
 A tie, a fault without an incident and a fault without an event are counted as incorrect.
@@ -364,6 +368,7 @@ faults, and only the first event for 3 faults.
 ### Reproduction
 
 ```sh
+git checkout 03b027b
 cargo run --release -p chainette-eval -- application \
   --rules crates/chainette-eval/rules/application.yaml \
   --topology crates/chainette-eval/topologies/online-boutique.yaml <dataset>...

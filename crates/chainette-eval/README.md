@@ -77,8 +77,15 @@ The output lists the selected and the correct causes for each scenario.
 The parts RE2 and RE3 of [RCAEval](https://doi.org/10.5281/zenodo.14590730) by Luan Pham
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) are recordings of applications in
 which one fault was created. Two of the applications are used, Online Boutique and Train Ticket.
-A dataset is the directory of one recording with `simple_metrics.csv` and `inject_time.txt`. The
-name of its parent directory is `<service>_<fault>`, in one case followed by a number.
+A dataset is the directory of one recording. The name of its parent directory is
+`<service>_<fault>`, in one case followed by a number.
+
+| File | Content |
+|---|---|
+| `simple_metrics.csv` | metrics of the services |
+| `inject_time.txt` | time of the injection |
+| `traces.csv`, optional | calls between the services |
+| `pod-node-1.csv`, optional | machine of each container |
 
 ```sh
 cargo run --release -p chainette-eval -- application \
@@ -86,9 +93,10 @@ cargo run --release -p chainette-eval -- application \
   --topology crates/chainette-eval/topologies/online-boutique.yaml <dataset>...
 ```
 
-The rules, the limits and the topologies were written with 43 recordings: all recordings of the
-five pairs of service and fault in RE2 and the two pairs in RE3 for which the SHA-256 hash of
-`<service>_<fault>` is smallest, for each application. They are not part of the evaluation.
+The rules and the limits were written with all 240 recordings of the two applications in RE2 and
+RE3, so that their results for these recordings do not show how often they are correct for others.
+The first version was written with 43 of the recordings and evaluated on the other 197. The
+[result](../../docs/EVALUATION.md) contains the commit of this version.
 
 | Kind | Metric | Factor | Difference |
 |---|---|---|---|
@@ -99,20 +107,32 @@ five pairs of service and fault in RE2 and the two pairs in RE3 for which the SH
 | `memory_high` | `mem` | 1.3 | 30 MB |
 | `disk_busy` | `diskio` | 5 | 10 MB/s |
 | `connections_high` | `socket` | 1.8 | 4 |
+| `connection_slow` | delay between two services | 6 | 15 ms |
+| `calls_failed` | failed calls | 2 | 1 |
 
 - The metrics are averaged over periods of 15 seconds. The first 10 minutes of a recording
   define the usual values. The fault starts later in each recording.
 - An event is created if two consecutive periods exceed three limits: the median of the usual
   values multiplied by the factor, the median plus the difference, and 1.2 times the 95th
   percentile of the usual values. The time of the event is the start of the first period.
+- The value `excess` of an event is the size of the change. It is the difference between the
+  larger value of the two periods and the median, divided by the difference between the limit and
+  the median.
+- The delay between two services is the time that the caller measured minus the time that the
+  called service measured. The median and the 90th percentile of each period are used. The event
+  occurs at both services, and its value `peer` contains the other service.
+- A failed call has a status code of gRPC from 1 to 16 or a status code of HTTP from 500. If a
+  failed call leads to further failures, only the call that failed first is counted.
+- The names of the services in the calls are compared with the topology without regard to upper
+  and lower case. Services that the topology does not contain have no events from calls.
 - An event is not used if the previous event of the same kind and entity occurred at most 10
   minutes before. Rows without a time are not used.
 - The links `calls` are the calls in the traces of the 43 recordings. Calls to services without
   traces were added from the architecture of the application, databases are linked to the
   service with the same name, and `ts-ui-dashboard` is linked to the services that have calls
   without a caller. The [topologies](topologies/README.md) contain their source and license. The
-  link `only_caller` is created for a service that only one
-  other service calls.
+  link `only_caller` is created for a service that only one other service calls.
+- The services on the same machine belong to a group of the kind `machine`.
 - The name of the parent directory is used only to count the correct causes. `inject_time.txt`
   is used only to find the incident of the fault: the events up to 5 minutes after the injection
   belong to the fault.
