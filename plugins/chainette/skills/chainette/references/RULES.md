@@ -104,6 +104,7 @@ defined in [`settings`](#settings).
 | `value` | numeric limits, and the comparison with the other members of a group |
 | `count`, `sum`, `span` | required number of events, required sum of a value, and the time in which they must be reached |
 | `silent` | `allowed` includes entities without the event |
+| `once` | `true` uses each event for at most one match of the rule |
 
 Each entry requires a kind or a tag. If both are given, an event must match
 both.
@@ -244,6 +245,39 @@ rules:
 - Several rules with the same kind refer to the same cause if a common time
   satisfies the time limits of all rules.
 - If the entity sent the event, the event is used for all events that it explains.
+
+### once
+
+If several events match the same event of another entry, each combination has a result. With
+`once: true`, each event of the entry is part of at most one match of the rule:
+
+```yaml
+rules:
+  - id: job-run
+    events:
+      - { as: start, kind: job_started }
+      - { as: end, kind: job_completed, once: true }
+    relate: [{ same: job, of: [start, end] }]
+    time: [{ from: start, to: end, max: 1h }]
+    emit: { kind: job_run, entity: start }
+```
+
+For starts at 10:00 and 10:01 and a completion at 10:02, the rule has one result with the start
+at 10:01. Without `once`, it also has a result with the start at 10:00.
+
+- The match that is decided first has priority. If several matches are decided at the same time,
+  the match with the shortest time between its events has priority, followed by the match with
+  the earlier events. The additional events of an entry with `count` are not considered.
+- A match that is decided later does not change an existing result.
+- An event of an entry without `once` can be part of several matches. If each start and each
+  completion belong together, both entries require the key.
+- The key applies to one rule. Other rules can use the same event.
+- An event of an [excluded result](#exceptions) is also used. In [`first_match`](#first_match),
+  the next rule applies to an event if its match has no result because of `once`.
+- Undecided matches with the same event are all listed as [pending](#pending-rules). Only the
+  first of them is listed as a [provisional result](#provisional).
+- An entry with `count` or `sum` does not accept the key, and neither does a rule with
+  `silent: allowed`.
 
 ## relate
 

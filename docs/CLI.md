@@ -357,6 +357,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 | `sum` | sum of a value | `value`, `gte`, `within_ms` | `sum` |
 | `absent` | entry with `count: 0` | `kinds`, `tags`, `values` | `events` or `until` if failed |
 | `first_match` | no previous rule has a result | | `rule` and `result`, or `until` if failed |
+| `once` | no other match of the rule contains the event of an entry with `once` | | `events` of the other match, and its `result`, if failed |
 | `unexplained` | no event at the entity of `--silent` explains the given events | `entity` | `events` if failed |
 | `valid` | the event in `entity` or `cause` is within the period of the rule, listed only for a rule with `valid` | `from`, `until` | `values` |
 | `exceptions` | no exception applies | | `reason` if failed |
@@ -372,6 +373,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
   entities that a failure does not cut off.
 - `count` and `sum` of a failed condition are the largest numbers that a combination reaches.
 - `until` is the time at which the condition can be confirmed if no further events occur.
+- `once` has no `result` if the other match is a cause or if an exception excludes its result.
 - `first_match` has no `result` if an exception excludes the result of the previous rule.
 - `not_selected` contains the `kind` of the event. If only a comparison with
   [`peers`](RULES.md#value) excludes the event, it contains the name of the `value`, with

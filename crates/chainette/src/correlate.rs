@@ -6,6 +6,7 @@ use crate::causes::{Graph, Group};
 use crate::delay::Delays;
 use crate::ids::{self, Ids};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
+use crate::once::{self, Once};
 use crate::rules::{Base, Period};
 use crate::select::contains_alone;
 use crate::{
@@ -76,6 +77,7 @@ pub(crate) struct Applied {
     ids: Ids,
     pub(crate) delays: Delays,
     pub(crate) results: Results,
+    pub(crate) once: BTreeMap<String, Once>,
 }
 
 impl Correlator {
@@ -229,6 +231,7 @@ impl Correlator {
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
         let mut delays = Delays::default();
         let mut results = Results::new();
+        let mut once_by_rule: BTreeMap<String, Once> = BTreeMap::new();
         let mut provisional_bases: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
         for (position, rule) in self.rules.rules().iter().enumerate() {
             let sources_skipped = self.skipped_sources(rule, &skipped);
@@ -264,8 +267,9 @@ impl Correlator {
                 skip(SkipReason::MaxComparisons(limit), Some(required));
                 continue;
             }
+            let mut once = Once::default();
+            let mut found: Vec<Match> = found.into_iter().collect();
             if matches!(rule.outcome, Outcome::Cause(_)) {
-                pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
                 for found in without_event {
                     let Some(exception) = self.silent_exception(rule, &found, &events) else {
                         silent.insert((found, position));
@@ -277,7 +281,12 @@ impl Correlator {
                     excluded.push(excluded_result(rule, exception, base, &of, &events));
                     in_excluded.extend(of);
                 }
+                once::sort(rule, &mut found, |found| found, &events);
                 for Match { events: of, .. } in found {
+                    if once.conflict(rule, &of).is_some() {
+                        continue;
+                    }
+                    once.add(rule, &of, None);
                     if let Some(exception) = self.exception(rule, &of, &events)
                         && let Some((place, all)) = placed(rule, &of, &events)
                     {
@@ -288,6 +297,10 @@ impl Correlator {
                     }
                     links.extend(causal_links(rule, &of).map(|(from, to)| (from, to, position)));
                 }
+                let mut undecided: Vec<Match> = undecided.into_iter().collect();
+                undecided.retain(|found| once.conflict(rule, &found.events).is_none());
+                pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
+                once_by_rule.insert(rule.id.clone(), once);
                 warnings.extend(warnings::warnings(rule, &events, &[], &self.topology));
                 continue;
             }
@@ -300,7 +313,18 @@ impl Correlator {
             let mut of_rule: BTreeMap<usize, Option<usize>> = BTreeMap::new();
             let longest = previous.iter().map(|previous| previous.longest).max();
             delays.add_rule(rule, longest.unwrap_or(TimeSpan::ZERO));
-            let mut waits_for_previous: Vec<Match> = Vec::new();
+            let mut undecided: Vec<(bool, Match)> = undecided
+                .into_iter()
+                .map(|found| (rule.is_provisional, found))
+                .collect();
+            let all = undecided.iter_mut().map(|(_, found)| found);
+            for found in all.chain(&mut found) {
+                if let Some((place, _)) = placed(rule, &found.events, &events) {
+                    found.at = found.at.max(decision(&previous, &events[place]));
+                }
+            }
+            once::sort(rule, &mut found, |found| found, &events);
+            let mut waits_for_previous: Vec<(bool, Match)> = Vec::new();
             for Match {
                 at: decided_at,
                 events: of,
@@ -309,13 +333,9 @@ impl Correlator {
                 let Some((place, all)) = placed(rule, &of, &events) else {
                     continue;
                 };
-                let previous_end = decision(&previous, &events[place]);
-                let decided_at = decided_at.max(previous_end);
-                if previous_end > as_of {
-                    waits_for_previous.push(Match {
-                        at: decided_at,
-                        events: of,
-                    });
+                if decision(&previous, &events[place]) > as_of {
+                    let at = decided_at;
+                    waits_for_previous.push((true, Match { at, events: of }));
                     continue;
                 }
                 if first_result(&previous, &results, place).is_some() {
@@ -326,9 +346,13 @@ impl Correlator {
                     of_rule.entry(place).or_insert(known);
                     continue;
                 }
+                if once.conflict(rule, &of).is_some() {
+                    continue;
+                }
                 let exception = self.exception(rule, &of, &events);
                 let result = exception.is_none().then_some(events.len());
                 seen.insert(key, result);
+                once.add(rule, &of, result);
                 of_rule.entry(place).or_insert(result);
                 for used in all.iter().filter_map(|event| event.checked_sub(given)) {
                     created[used].is_used = true;
@@ -354,24 +378,32 @@ impl Correlator {
             }
             results.insert(rule.id.clone(), of_rule);
             let mut bases: BTreeSet<usize> = BTreeSet::new();
-            let waits_for_previous = waits_for_previous.into_iter().map(|found| (true, found));
-            let undecided = undecided.into_iter();
-            let undecided = undecided.map(|found| (rule.is_provisional, found));
-            for (is_provisional, mut found) in waits_for_previous.chain(undecided) {
+            let mut expected = once.clone();
+            let mut undecided: Vec<_> = waits_for_previous.into_iter().chain(undecided).collect();
+            once::sort(rule, &mut undecided, |(_, found)| found, &events);
+            for (is_provisional, found) in undecided {
                 let Some((place, all)) = placed(rule, &found.events, &events) else {
                     continue;
                 };
                 let key = key(place, &all, &found.events, &events);
-                if first_result(&previous, &results, place).is_some() || seen.contains_key(&key) {
+                if first_result(&previous, &results, place).is_some()
+                    || seen.contains_key(&key)
+                    || once.conflict(rule, &found.events).is_some()
+                {
                     continue;
                 }
                 seen.insert(key, None);
-                found.at = found.at.max(decision(&previous, &events[place]));
                 pending.push(waiting(rule, &found, &events));
                 let mut previous_bases = previous
                     .iter()
                     .filter_map(|one| provisional_bases.get(one.rule));
-                if !is_provisional || previous_bases.any(|bases| bases.contains(&place)) {
+                if previous_bases.any(|bases| bases.contains(&place))
+                    || expected.conflict(rule, &found.events).is_some()
+                {
+                    continue;
+                }
+                expected.add(rule, &found.events, None);
+                if !is_provisional {
                     continue;
                 }
                 bases.insert(place);
@@ -380,6 +412,7 @@ impl Correlator {
                 }
             }
             provisional_bases.insert(&rule.id, bases);
+            once_by_rule.insert(rule.id.clone(), once);
             let (events, created) = events.split_at(applied_to);
             warnings.extend(warnings::warnings(rule, events, created, &self.topology));
         }
@@ -404,6 +437,7 @@ impl Correlator {
             ids,
             delays,
             results,
+            once: once_by_rule,
         })
     }
 

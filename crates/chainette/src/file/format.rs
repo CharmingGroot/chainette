@@ -219,6 +219,8 @@ struct EventEntry {
     sum: BTreeMap<String, Minimum>,
     span: Option<Given<TimeSpan>>,
     silent: Option<Silent>,
+    #[serde(default)]
+    once: bool,
 }
 
 #[derive(Deserialize)]
@@ -497,6 +499,9 @@ impl EventEntry {
         }
         for (value, limit) in self.value {
             pattern = pattern.limit(limit.into_limit(value, context));
+        }
+        if self.once {
+            pattern = pattern.once();
         }
         match self.silent {
             Some(Silent::Allowed) => pattern.or_silent(),

@@ -4168,3 +4168,326 @@ fn events_outside_of_the_period_have_no_warning() {
     assert_eq!(warnings(""), 1);
     assert_eq!(warnings(&format!("{VALID},")), 0);
 }
+
+/// The ids of the created events.
+fn created_ids(report: &Report) -> Vec<&str> {
+    let created = report.created().iter();
+    created.map(|one| one.event().id()).collect()
+}
+
+#[test]
+fn an_event_is_used_once() {
+    let rules = |start: &str, end: &str| {
+        format!(
+            "
+rules:
+  - id: run
+    events: [{{ as: s, kind: started{start} }}, {{ as: e, kind: completed{end} }}]
+    relate: [{{ same: entity, of: [s, e] }}]
+    time: [{{ from: s, to: e, max: 1h }}]
+    emit: {{ kind: job_run, entity: s }}
+"
+        )
+    };
+    let once = ", once: true";
+    let run = |rules: String, events: &[&str]| {
+        let report = run_in("{}", &rules, events, 200);
+        created_ids(&report).join(" ")
+    };
+    let events = ["a 0 started x", "b 1 started x", "c 2 completed x"];
+    assert_eq!(run(rules("", ""), &events), "run#a+c run#b+c");
+    assert_eq!(run(rules("", ", once: false"), &events), "run#a+c run#b+c");
+    assert_eq!(run(rules("", once), &events), "run#b+c");
+    assert_eq!(run(rules(once, ""), &events), "run#b+c run#a+c");
+
+    let events = [
+        "a 0 started x",
+        "b 1 started x",
+        "c 2 completed x",
+        "d 3 completed x",
+        "e 4 completed x",
+        "f 4 completed y",
+    ];
+    assert_eq!(run(rules("", once), &events), "run#b+c run#b+d run#b+e");
+    assert_eq!(run(rules(once, ""), &events), "run#b+c run#a+c");
+    assert_eq!(run(rules(once, once), &events), "run#b+c run#a+d");
+
+    let equal_times = [
+        "b 0 started x",
+        "d 2 started x",
+        "c 1 completed x",
+        "a 3 completed x",
+    ];
+    let equal = rules(once, once).replace("max: 1h", "min: -1h, max: 1h");
+    assert_eq!(run(equal, &equal_times), "run#b+c run#d+a");
+    let same_time = ["b 0 started x", "a 0 started x", "c 2 completed x"];
+    assert_eq!(run(rules("", once), &same_time), "run#a+c");
+}
+
+/// `late` is decided at minute 12, and `c` is part of the match that is decided first.
+#[test]
+fn the_match_that_is_decided_first_has_priority() {
+    let rules = "
+rules:
+  - id: r
+    events:
+      - { as: a, kind: a }
+      - { as: b, kind: b, once: true }
+      - { as: n, kind: n, count: 0 }
+    time: [{ from: a, to: b, max: 9m }, { from: a, to: n, max: 9m }]
+    emit: { kind: o, entity: a }
+";
+    let events = ["early 0 a x", "late 3 a x", "c 4 b x"];
+    let created = |events: &[&str], as_of| {
+        let report = run_in("{}", rules, events, as_of);
+        let created = created_ids(&report).join(" ");
+        (created, report.pending().len())
+    };
+    assert_eq!(created(&events, 8), (String::new(), 2));
+    assert_eq!(created(&events, 9), ("r#early+c".to_owned(), 0));
+    assert_eq!(created(&events, 60), ("r#early+c".to_owned(), 0));
+    let events = ["early 0 a x", "late 3 a x", "c 4 b x", "n 5 n x"];
+    assert_eq!(created(&events, 60), (String::new(), 0));
+    let events = ["early 0 a x", "late 3 a x", "c 4 b x", "n 2 n x"];
+    assert_eq!(created(&events, 60), ("r#late+c".to_owned(), 0));
+}
+
+/// Compares the rules with a selection from all matches, at each time of the evaluation.
+#[test]
+fn once_agrees_with_a_selection_of_all_matches() {
+    let rules = |a: &str, b: &str| {
+        format!(
+            "
+rules:
+  - id: r
+    events:
+      - {{ as: a, kind: a{a} }}
+      - {{ as: b, kind: b{b} }}
+      - {{ as: n, kind: n, count: 0 }}
+    relate: [{{ same: entity, of: [a, b, n] }}]
+    time: [{{ from: a, to: b, min: -5m, max: 5m }}, {{ from: b, to: n, max: 3m }}]
+    emit: {{ kind: o, entity: a }}
+"
+        )
+    };
+    let mut seed: u64 = 23;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut counts = [0; 2];
+    for _ in 0..80 {
+        let mut events: Vec<(i64, String)> = (0..12)
+            .map(|i| {
+                let kind = ["a", "a", "a", "b", "b", "b", "n"][random(7) as usize];
+                let (at, entity) = (random(20) as i64, random(2));
+                (at, format!("e{i:02} {at} {kind} x{entity}"))
+            })
+            .collect();
+        events.sort();
+        for (once_a, once_b) in [(false, true), (true, false), (true, true)] {
+            let key = |is_once: bool| if is_once { ", once: true" } else { "" };
+            let mut earlier: Vec<String> = Vec::new();
+            for as_of in (0..30).step_by(3) {
+                let known = events.iter().filter(|(at, _)| *at <= as_of);
+                let known: Vec<&str> = known.map(|(_, line)| line.as_str()).collect();
+                let all = run_in("{}", &rules("", ""), &known, as_of);
+                let mut all: Vec<_> = all
+                    .created()
+                    .iter()
+                    .map(|one| {
+                        let of = |name: &str| {
+                            let id = one.events()[name][0].clone();
+                            let line = known.iter().find(|line| line.starts_with(&id)).unwrap();
+                            (event(line).at(), id)
+                        };
+                        let (a, b) = (of("a"), of("b"));
+                        let between = (a.0.as_millis() - b.0.as_millis()).abs();
+                        (one.decided_at(), between, a, b)
+                    })
+                    .collect();
+                all.sort();
+                let (mut used_a, mut used_b) = (BTreeSet::new(), BTreeSet::new());
+                let mut expected: Vec<String> = Vec::new();
+                for (_, _, a, b) in &all {
+                    if (once_a && used_a.contains(a)) || (once_b && used_b.contains(b)) {
+                        continue;
+                    }
+                    used_a.insert(a);
+                    used_b.insert(b);
+                    expected.push(format!("r#{}+{}", a.1, b.1));
+                }
+                let found = run_in("{}", &rules(key(once_a), key(once_b)), &known, as_of);
+                assert_eq!(created_ids(&found), expected, "{as_of} {known:?}");
+                assert!(expected.starts_with(&earlier), "{as_of} {known:?}");
+                counts[0] += expected.len();
+                counts[1] += all.len() - expected.len();
+                earlier = expected;
+            }
+        }
+    }
+    assert!(counts.iter().all(|&count| count > 300), "{counts:?}");
+}
+
+/// Later events extend the counts, which must not change the priority of the matches.
+#[test]
+fn later_evaluations_keep_the_results_with_once() {
+    let rules = "
+rules:
+  - first_match:
+      - id: first
+        provisional: true
+        events:
+          - { as: a, kind: a }
+          - { as: b, kind: b, once: true }
+          - { as: c, kind: c, count: { gte: 1 } }
+        relate: [{ same: entity, of: [a, b] }]
+        time: [{ from: a, to: b, max: 6m }, { from: b, to: c, min: -4m, max: 6m }]
+        emit: { kind: m, entity: a, at: a }
+      - id: second
+        events: [{ as: a, kind: a, once: true }, { as: b, kinds: [b, c], once: true }]
+        time: [{ from: a, to: b, max: 4m }]
+        emit: { kind: n, entity: a }
+  - id: third
+    events: [{ as: m, kinds: [m, n], once: true }, { as: d, kind: d }]
+    time: [{ from: m, to: d, min: -6m, max: 6m }]
+    emit: { kind: p, entity: d, at: d }
+";
+    let mut seed: u64 = 29;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..60 {
+        let lines: Vec<String> = (0..12)
+            .map(|i| {
+                let kind = ["a", "a", "b", "b", "c", "c", "d"][random(7) as usize];
+                format!("e{i} {} {kind} x{}", random(18), random(2))
+            })
+            .collect();
+        let mut earlier: BTreeSet<(String, Timestamp)> = BTreeSet::new();
+        for as_of in 0..36 {
+            let known = lines.iter().map(String::as_str);
+            let known: Vec<&str> = known
+                .filter(|line| event(line).at() <= minute(as_of))
+                .collect();
+            let report = run_in("{}", rules, &known, as_of);
+            let mut used = BTreeSet::new();
+            let provisional = report.provisional().iter();
+            let created = report.created().iter();
+            let all = created
+                .map(|one| (one.rule(), one.events()))
+                .chain(provisional.map(|one| (one.rule(), one.events())));
+            for (rule, events) in all {
+                for name in match rule {
+                    "first" => &["b"][..],
+                    "second" => &["a", "b"],
+                    _ => &["m"],
+                } {
+                    let key = (rule.to_owned(), *name, events[*name].clone());
+                    assert!(used.insert(key), "{as_of} {rule} {known:?}");
+                }
+            }
+            let created = report.created().iter().map(Finding::event);
+            let created: BTreeSet<_> = created
+                .map(|event| (event.id().to_owned(), event.at()))
+                .collect();
+            let lost: Vec<_> = earlier.difference(&created).collect();
+            assert!(lost.is_empty(), "{as_of}: {lost:?} in {lines:?}");
+            earlier = created;
+        }
+        for (id, _) in earlier {
+            let (rule, _) = id.split_once('#').unwrap();
+            *kinds.entry(rule.to_owned()).or_default() += 1;
+        }
+    }
+    assert!(
+        kinds.len() == 3 && kinds.values().all(|&count| count > 20),
+        "{kinds:?}"
+    );
+}
+
+/// Without further events, the match that is decided first has a result. The other match remains
+/// pending, because a later event can prevent the first one.
+#[test]
+fn only_one_provisional_result_contains_the_event() {
+    let rules = |provisional: &str| {
+        format!(
+            "
+rules:
+  - id: r
+    provisional: {provisional}
+    events:
+      - {{ as: a, kind: a }}
+      - {{ as: b, kind: b, once: true }}
+      - {{ as: n, kind: n, count: 0 }}
+    relate: [{{ same: entity, of: [a, n] }}]
+    time: [{{ from: a, to: b, max: 9m }}, {{ from: a, to: n, max: 9m }}]
+    emit: {{ kind: o, entity: a }}
+"
+        )
+    };
+    let events = ["s 0 a x", "t 3 a y", "c 4 b x"];
+    let report = run_in("{}", &rules("true"), &events, 5);
+    assert_eq!(provisional(&report), ["r at x@9, until 9: s c"]);
+    assert_eq!(report.pending().len(), 2);
+    let report = run_in("{}", &rules("true"), &events, 9);
+    assert_eq!((provisional(&report).len(), report.pending().len()), (0, 0));
+    assert!(
+        run_in("{}", &rules("false"), &events, 5)
+            .provisional()
+            .is_empty()
+    );
+}
+
+/// An excluded result uses the event. A match without a result does not prevent the next rule.
+#[test]
+fn once_with_exceptions_and_first_match() {
+    let excluded_by = |entity: &str| {
+        format!(
+            "
+exceptions: [{{ entities: [{entity}], reason: test }}]
+rules:
+  - first_match:
+      - id: first
+        events: [{{ as: a, kind: a }}, {{ as: b, kind: b, once: true }}]
+        time: [{{ from: a, to: b, max: 9m }}]
+        emit: {{ kind: o, entity: a }}
+      - {{ id: second, events: [{{ as: a, kind: a }}], emit: {{ kind: p, entity: a }} }}
+"
+        )
+    };
+    let events = ["s 0 a x", "t 1 a y", "c 2 b z"];
+    let report = run_in("{}", &excluded_by("none"), &events, 60);
+    assert_eq!(created_ids(&report), ["first#t+c", "second#s"]);
+    let report = run_in("{}", &excluded_by("y"), &events, 60);
+    assert_eq!(created_ids(&report), ["second#s"]);
+    assert_eq!(excluded(&report), ["first at y@1: t c (test)"]);
+}
+
+#[test]
+fn an_effect_is_used_for_one_cause() {
+    let rules = |once: &str| {
+        format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: c, kind: peak }}, {{ as: e, kind: slow{once} }}]
+    time: [{{ from: c, to: e, max: 9m }}]
+    cause: c
+"
+        )
+    };
+    let events = ["p 0 peak x", "q 3 peak y", "e 4 slow z"];
+    let links = |once: &str, as_of| -> Vec<String> {
+        let report = run_in("{}", &rules(once), &events, as_of);
+        let links = report.incidents().iter().flat_map(Incident::links);
+        links
+            .map(|link| format!("{} {}", link.cause(), link.effect()))
+            .collect()
+    };
+    assert_eq!(links("", 60), ["p e", "q e"]);
+    assert_eq!(links(", once: true", 4), ["q e"]);
+    assert_eq!(links(", once: true", 60), ["q e"]);
+}
