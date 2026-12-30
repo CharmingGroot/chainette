@@ -28,9 +28,10 @@ struct Span<'a> {
 }
 
 impl Span<'_> {
-    /// Numbers up to 16 are status codes of gRPC, and larger numbers are status codes of HTTP.
+    /// Numbers up to 16 are status codes of gRPC, and larger numbers are status codes of HTTP. A
+    /// rejected request, such as 404, is a failure, because only an increase becomes an event.
     fn has_failed(&self) -> bool {
-        matches!(self.status, 1..=16 | 500..)
+        matches!(self.status, 1..=16 | 400..)
     }
 
     /// The span of a failed gRPC call can be the span of the caller. The name of the operation,
@@ -187,6 +188,7 @@ mod tests {
             ("c", "bank", "pay", 16, 9, "503", "d"),
             ("d", "shop", "order", 16, 9, "500", ""),
             ("e", "shop", "order", 16, 9, "404", ""),
+            ("g", "shop", "order", 16, 9, "302", ""),
             ("f", "shop", "order", 31, 9, "", ""),
         ]);
         let expected = [
@@ -195,6 +197,7 @@ mod tests {
                 "mailservice".to_owned(),
                 vec![Some(1.0), Some(0.0), Some(0.0)],
             ),
+            ("shop".to_owned(), vec![Some(0.0), Some(1.0), Some(0.0)]),
         ];
         assert_eq!(calls.failures, BTreeMap::from(expected));
     }

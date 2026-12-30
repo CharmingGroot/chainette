@@ -3,11 +3,31 @@ meta:
   description: Causes of slow and failing services in the recorded applications of the evaluation
 
 rules:
-  # A service waits for the services that it calls.
+  # A service waits for the services that it calls. `added` contains the additional seconds, and
+  # `added_tenth` a tenth of them. A much shorter delay does not explain the slow caller.
   - id: slow-service-slows-callers
     events:
-      - { as: cause, kinds: [slow, errors] }
+      - { as: cause, kind: slow }
+      - { as: effect, kind: slow, count: { gte: 1 } }
+    relate:
+      - { linked: calls, from: effect, to: cause, hops: 4 }
+      - { value: added_tenth, of: effect, lte: { value: added, of: cause } }
+    time: [{ from: cause, to: effect, min: -45s, max: 2m }]
+    cause: cause
+
+  - id: errors-affect-callers
+    events:
+      - { as: cause, kind: errors }
       - { as: effect, kinds: [slow, errors], count: { gte: 1 } }
+    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -45s, max: 2m }]
+    cause: cause
+
+  # A caller stops waiting if the answer takes too long.
+  - id: slow-service-causes-errors
+    events:
+      - { as: cause, kind: slow, value: { added: { gte: 1 } } }
+      - { as: effect, kind: errors, count: { gte: 1 } }
     relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
     time: [{ from: cause, to: effect, min: -45s, max: 2m }]
     cause: cause
@@ -132,6 +152,7 @@ rules:
     events:
       - as: connection
         kind: connection_slow
+        value: { excess: { gte: 3 } }
         count: { gte: 2, distinct: peer }
         span: 1m
     relate: [{ same: entity, of: [connection] }]
@@ -187,7 +208,52 @@ rules:
   - id: failure-affects-callers
     events:
       - { as: cause, kind: service_failed }
-      - { as: effect, kinds: [slow, errors, connections_high, calls_failed], count: { gte: 1 } }
+      - as: effect
+        kinds: [slow, errors, connections_high, calls_failed, connection_slow]
+        count: { gte: 1 }
     relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
     time: [{ from: cause, to: effect, min: -1m, max: 3m }]
+    cause: cause
+
+  # A service does not answer while it starts, and starting uses the processor.
+  - id: restart-affects-itself
+    events:
+      - { as: cause, kind: restarted }
+      - as: effect
+        kinds: [cpu_high, memory_high, disk_busy, connections_high, slow, errors, calls_failed]
+        count: { gte: 1 }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -1m, max: 3m }]
+    cause: cause
+
+  - id: restart-affects-callers
+    events:
+      - { as: cause, kind: restarted }
+      - as: effect
+        kinds: [slow, errors, connections_high, calls_failed, connection_slow]
+        count: { gte: 1 }
+    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -1m, max: 3m }]
+    cause: cause
+
+  # One slow connection slows the service that waits for the answer.
+  - id: slow-connection-affects-itself
+    events:
+      - { as: cause, kind: connection_slow, value: { excess: { gte: 3 } } }
+      - { as: effect, kinds: [slow, errors, calls_failed], count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -1m, max: 3m }]
+    cause: cause
+
+  - id: slow-connection-affects-callers
+    events:
+      - { as: cause, kind: connection_slow, value: { excess: { gte: 3 } } }
+      - { as: own, kinds: [slow, errors, calls_failed], count: { gte: 1 } }
+      - { as: effect, kinds: [slow, errors, calls_failed], count: { gte: 1 } }
+    relate:
+      - { same: entity, of: [cause, own] }
+      - { linked: calls, from: effect, to: cause, hops: 4 }
+    time:
+      - { from: cause, to: own, min: -1m, max: 3m }
+      - { from: cause, to: effect, min: -1m, max: 3m }
     cause: cause

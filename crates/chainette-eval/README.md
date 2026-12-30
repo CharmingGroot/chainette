@@ -79,7 +79,9 @@ The output lists the selected and the correct causes for each scenario.
 applications in which one fault was created: Online Boutique (OB), Sock Shop (SS) and Train Ticket
 (TT). The parts RE1, RE2 and RE3 contain different kinds of faults. A dataset is the directory of
 one recording. The name of its parent directory is
-`<service>_<fault>`, in one case followed by a number.
+`<service>_<fault>`, in one case followed by a number. If the fault is in the calls between two
+services, the name contains both, such as `<service>+<service>_<fault>`, and each of them is a
+correct cause.
 
 | File | Content |
 |---|---|
@@ -104,17 +106,21 @@ and for RE2-SS, and one pair for RE3-SS. The rules were evaluated on the other 4
 The first version was written with 43 of the recordings and evaluated on another 197. The
 [results](../../docs/EVALUATION.md) contain the commits of both versions.
 
+The current version was changed after both evaluations, with all of these recordings and with 140
+recordings of another dataset. It has not been evaluated on other recordings.
+
 | Kind | Metric | Factor | Difference |
 |---|---|---|---|
-| `slow` | `latency-50` | 2 | 5 ms |
-| `slow` | `latency-90` or `latency` | 2 | 10 ms |
+| `slow` | `latency-50`, `latency-90` or `latency` | 2 | 50 ms |
 | `errors` | `error` | 2 | 0.3 |
 | `cpu_high` | `cpu` | 1.3 | 4 |
+| `cpu_high` | `cpu-limit`, in percent of the limit of the container | 1.3 | 40 |
 | `memory_high` | `mem` | 1.3 | 30 MB |
 | `disk_busy` | `diskio` | 5 | 10 MB/s |
 | `connections_high` | `socket` | 1.8 | 4 |
-| `connection_slow` | delay between two services | 6 | 15 ms |
+| `connection_slow` | delay between two services | 6 | 50 ms |
 | `calls_failed` | failed calls | 2 | 1 |
+| `restarted` | `restarts` | 1 | 0.5 |
 
 - The metrics are averaged over periods of 15 seconds. The first 10 minutes of a recording
   define the usual values. The option `--usual-time` changes this time. It must end before the
@@ -124,11 +130,12 @@ The first version was written with 43 of the recordings and evaluated on another
   percentile of the usual values. The time of the event is the start of the first period.
 - The value `excess` of an event is the size of the change. It is the difference between the
   larger value of the two periods and the median, divided by the difference between the limit and
-  the median.
+  the median. For `slow` and `connection_slow`, `added` is the difference in seconds, and
+  `added_tenth` is a tenth of `added`.
 - The delay between two services is the time that the caller measured minus the time that the
   called service measured. The median and the 90th percentile of each period are used. The event
   occurs at both services, and its value `peer` contains the other service.
-- A failed call has a status code of gRPC from 1 to 16 or a status code of HTTP from 500. If a
+- A failed call has a status code of gRPC from 1 to 16 or a status code of HTTP from 400. If a
   failed call leads to further failures, only the call that failed first is counted.
 - Only services of the topology have events. The names of the services in the calls are compared
   without regard to upper and lower case.

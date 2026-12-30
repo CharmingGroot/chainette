@@ -26,6 +26,11 @@ const MACHINE: &str = "machine";
 /// The value of an event that contains the size of the change: 1 is the limit, and 0 is the
 /// median of the usual values.
 pub const EXCESS: &str = "excess";
+/// The value of an event that contains the seconds by which the largest value exceeds the median.
+const ADDED: &str = "added";
+/// The value of an event that contains a tenth of `added`. A service that waits longer for other
+/// reasons, such as several calls in sequence, can still have a smaller cause.
+const TENTH: &str = "added_tenth";
 /// The value of an event that contains the other service of a slow connection.
 const PEER: &str = "peer";
 
@@ -52,18 +57,20 @@ struct Metric {
     difference: f64,
 }
 
-const METRICS_USED: [Metric; 8] = [
-    metric("latency-50", "slow", 2.0, 0.005),
-    metric("latency-90", "slow", 2.0, 0.01),
-    metric("latency", "slow", 2.0, 0.01),
+const METRICS_USED: [Metric; 10] = [
+    metric("latency-50", "slow", 2.0, 0.05),
+    metric("latency-90", "slow", 2.0, 0.05),
+    metric("latency", "slow", 2.0, 0.05),
     metric("error", "errors", 2.0, 0.3),
     metric("cpu", "cpu_high", 1.3, 4.0),
+    metric("cpu-limit", "cpu_high", 1.3, 40.0),
     metric("mem", "memory_high", 1.3, 3e7),
     metric("diskio", "disk_busy", 5.0, 1e7),
     metric("socket", "connections_high", 1.8, 4.0),
+    metric("restarts", "restarted", 1.0, 0.5),
 ];
 
-const DELAY: Metric = metric("delay", "connection_slow", 6.0, 0.015);
+const DELAY: Metric = metric("delay", "connection_slow", 6.0, 0.05);
 const FAILURES: Metric = metric("failures", "calls_failed", 2.0, 1.0);
 
 const fn metric(name: &'static str, kind: &'static str, ratio: f64, difference: f64) -> Metric {
@@ -170,7 +177,12 @@ fn case(
         let at = Timestamp::from_millis(at * 1000);
         let event = Event::new(id, change.kind, change.entity, at);
         let excess = Number::new(change.excess).ok_or("a change is not a number")?;
-        let event = event.with_value(EXCESS, excess);
+        let mut event = event.with_value(EXCESS, excess);
+        if let Some(added) = change.added {
+            let tenth = Number::new(added / 10.0).ok_or("a change is not a number")?;
+            let added = Number::new(added).ok_or("a change is not a number")?;
+            event = event.with_value(ADDED, added).with_value(TENTH, tenth);
+        }
         events.push(match change.peer {
             Some(peer) => event.with_value(PEER, peer),
             None => event,
@@ -182,14 +194,15 @@ fn case(
         faults: vec![Fault {
             kind: fault,
             events: effects,
-            locations: BTreeSet::from([service]),
+            locations: service.split('+').map(str::to_owned).collect(),
         }],
         locations: BTreeMap::new(),
     })
 }
 
 /// Returns the service and the kind of the fault from a path such as `cart_delay/1`. A number at
-/// the end of the name, such as in `cart_delay_1`, belongs to neither.
+/// the end of the name, such as in `cart_delay_1`, belongs to neither. If the fault is in the calls
+/// between two services, the name contains both, such as `cart+shop_delay`.
 fn known_fault(directory: &Path) -> Result<(String, String), String> {
     let group = directory.parent().and_then(Path::file_name);
     let group = group.unwrap_or_default().to_string_lossy();
@@ -263,6 +276,8 @@ struct Change {
     entity: String,
     peer: Option<String>,
     excess: f64,
+    /// The additional seconds, if the metric is a duration.
+    added: Option<f64>,
 }
 
 /// Returns the start of the recording and the metrics that are used.
@@ -349,10 +364,13 @@ fn connections(traces: &str, start: i64, topology: &Topology) -> Result<Vec<Seri
 fn changes(series: &[Series], usual_periods: usize) -> Vec<Change> {
     let mut found = BTreeMap::new();
     for series in series {
-        for (at, excess) in high_periods(&series.averages, usual_periods, series.metric) {
+        for (at, excess, added) in high_periods(&series.averages, usual_periods, series.metric) {
             let key = (at, series.metric.kind, &series.entity, &series.peer);
-            let largest: &mut f64 = found.entry(key).or_default();
-            *largest = largest.max(excess);
+            let largest: &mut (f64, Option<f64>) = found.entry(key).or_default();
+            largest.0 = largest.0.max(excess);
+            if ["slow", "connection_slow"].contains(&series.metric.kind) {
+                largest.1 = Some(largest.1.unwrap_or(0.0).max(added));
+            }
         }
     }
     let mut previous = BTreeMap::new();
@@ -360,12 +378,13 @@ fn changes(series: &[Series], usual_periods: usize) -> Vec<Change> {
         let last = previous.insert((*kind, *entity, *peer), *at);
         last.is_none_or(|last| at - last > REPETITION)
     });
-    let changes = changes.map(|((at, kind, entity, peer), excess)| Change {
+    let changes = changes.map(|((at, kind, entity, peer), (excess, added))| Change {
         at,
         kind,
         entity: entity.clone(),
         peer: peer.clone(),
         excess,
+        added,
     });
     changes.collect()
 }
@@ -392,7 +411,7 @@ fn high_periods(
     averages: &[Option<f64>],
     usual_periods: usize,
     metric: &Metric,
-) -> Vec<(i64, f64)> {
+) -> Vec<(i64, f64, f64)> {
     let (usual, others) = averages.split_at(usual_periods.min(averages.len()));
     let mut usual: Vec<f64> = usual.iter().copied().flatten().collect();
     if usual.len() < MIN_USUAL_VALUES {
@@ -420,7 +439,8 @@ fn high_periods(
         }
         if high == HIGH_PERIODS {
             let excess = (largest - median) / (limit - median);
-            found.push((end - (HIGH_PERIODS as i64 - 1) * PERIOD, excess));
+            let start = end - (HIGH_PERIODS as i64 - 1) * PERIOD;
+            found.push((start, excess, largest - median));
         }
     }
     found
@@ -521,22 +541,24 @@ mod tests {
     fn the_limit_depends_on_the_usual_values() {
         let times = 750..END;
         let events = found(&metrics(&[
-            ("a_latency-90", 0.020, 0.029, times.clone()),
-            ("b_latency-90", 0.020, 0.039, times.clone()),
-            ("c_latency-90", 0.001, 0.010, times.clone()),
+            ("a_latency-90", 0.200, 0.290, times.clone()),
+            ("b_latency-90", 0.200, 0.390, times.clone()),
+            ("c_latency-90", 0.001, 0.050, times.clone()),
             ("d_cpu", 30.0, 38.0, times.clone()),
             ("e_cpu", 30.0, 40.0, times.clone()),
-            ("f_cpu", 1.0, 4.0, times),
+            ("f_cpu", 1.0, 4.0, times.clone()),
+            ("g_cpu-limit", 1.0, 40.0, times.clone()),
+            ("h_cpu-limit", 1.0, 42.0, times),
         ]));
         let entities: Vec<&str> = events.iter().map(|(.., entity)| entity.as_str()).collect();
-        assert_eq!(entities, ["e"]);
+        assert_eq!(entities, ["e", "h"]);
 
-        let mut text = metrics(&[("a_latency-90", 0.02, 0.05, 750..END)]);
+        let mut text = metrics(&[("a_latency-90", 0.2, 0.5, 750..END)]);
         assert_eq!(found(&text).len(), 1);
         let peak = 100..160;
         for at in peak {
-            let row = format!("{},0.02\n", START + at);
-            text = text.replace(&row, &row.replace("0.02", "0.045"));
+            let row = format!("{},0.2\n", START + at);
+            text = text.replace(&row, &row.replace("0.2", "0.45"));
         }
         assert_eq!(found(&text), []);
     }
@@ -684,6 +706,59 @@ mod tests {
     }
 
     #[test]
+    fn a_much_shorter_delay_does_not_explain_a_slow_caller() {
+        let found = |stock: f64| {
+            let metrics = metrics(&[
+                ("web_latency-90", 0.1, 5.1, 720..END),
+                ("shop_latency-90", 0.05, 5.05, 735..END),
+                ("stock_latency-90", 0.005, stock, 735..END),
+            ]);
+            ["shop", "stock"].map(|service| is_found(service, &metrics)[0])
+        };
+        assert_eq!(found(0.45), [true, false]);
+        assert_eq!(found(0.65), [false, true]);
+    }
+
+    #[test]
+    fn a_long_delay_causes_errors_of_the_callers() {
+        let found = |stock: f64| {
+            let metrics = metrics(&[
+                ("web_error", 0.0, 9.0, 735..END),
+                ("shop_error", 0.0, 9.0, 735..END),
+                ("stock_latency-90", 0.005, stock, 720..END),
+            ]);
+            is_found("stock", &metrics)[0]
+        };
+        assert!(found(1.1));
+        assert!(!found(0.9));
+    }
+
+    #[test]
+    fn a_restarted_service_is_the_cause_of_failures_of_its_callers() {
+        let text = |restarts: f64| {
+            metrics(&[
+                ("web_error", 0.0, 9.0, 720..END),
+                ("shop_error", 0.0, 9.0, 720..END),
+                ("stock_restarts", 3.0, restarts, 750..END),
+            ])
+        };
+        assert_eq!(is_found("stock", &text(4.0)), [true, false]);
+        assert_eq!(is_found("stock", &text(3.0)), [false, false]);
+    }
+
+    #[test]
+    fn one_slow_connection_identifies_one_of_its_services() {
+        let metrics = metrics(&[
+            ("web_latency-90", 0.1, 2.1, 735..END),
+            ("shop_latency-90", 0.05, 2.05, 720..END),
+        ]);
+        let slow = traces(&[("web", "shop", 1, "200"), ("shop", "stock", 2000, "200")]);
+        let found = |service| is_found_with(links(), service, &metrics, Some(&slow))[0];
+        assert!(found("shop+stock"));
+        assert!(!found("web+bank"));
+    }
+
+    #[test]
     fn slow_connections_identify_the_service_with_the_slow_network() {
         let metrics = metrics(&[
             ("stock_latency-90", 0.005, 0.2, 720..END),
@@ -721,6 +796,18 @@ mod tests {
         let changes = changes(&super::metrics(&text).unwrap().1, USUAL);
         let changes: Vec<_> = changes.iter().map(|c| (c.kind, c.excess)).collect();
         assert_eq!(changes, [("cpu_high", 3.0)]);
+    }
+
+    #[test]
+    fn a_slow_period_contains_the_additional_seconds() {
+        let text = metrics(&[
+            ("a_latency-50", 0.25, 1.25, 750..END),
+            ("a_latency-90", 0.5, 2.5, 750..END),
+            ("b_cpu", 10.0, 90.0, 750..END),
+        ]);
+        let changes = changes(&super::metrics(&text).unwrap().1, USUAL);
+        let changes: Vec<_> = changes.iter().map(|c| (c.kind, c.added)).collect();
+        assert_eq!(changes, [("cpu_high", None), ("slow", Some(2.0))]);
     }
 
     #[test]
