@@ -1,6 +1,6 @@
 #![cfg(feature = "yaml")]
 
-use chainette::{Correlator, Event, Number, RuleSet, Timestamp, Topology};
+use chainette::{Correlator, Event, Number, RuleSet, Timestamp, Topology, WarningKind};
 
 const TOPOLOGY: &str = "
 links: [[web, uses, db]]
@@ -187,4 +187,179 @@ fn a_kept_value_that_no_matched_event_has_is_reported() {
     ];
     assert_warnings(rule, &["1 0 a x order=7", "2 0 a x"], &expected);
     assert_warnings(rule, &["1 0 b x"], &[]);
+}
+
+/// Returns the warnings and the ids of the created events.
+fn run(rules: &str, events: &[&str]) -> (Vec<String>, Vec<String>) {
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let events = events.iter().map(|line| event(line));
+    let as_of = Timestamp::from_millis(100 * 60_000);
+    let report = correlator.unwrap().run(events, as_of).unwrap();
+    let created = report.created().iter();
+    (
+        report.warnings().iter().map(ToString::to_string).collect(),
+        created.map(|one| one.event().id().to_owned()).collect(),
+    )
+}
+
+#[test]
+fn several_rules_that_match_the_same_event_are_reported() {
+    let rules = |list: &str| {
+        format!(
+            "
+rules:
+  - {list}:
+      - {{ id: small, version: 3, events: [{{ as: o, kind: order, value: {{ amount: {{ lte: 100 }} }} }}], emit: {{ kind: small_order, entity: o }} }}
+      - {{ id: large, events: [{{ as: o, kind: order, value: {{ amount: {{ gte: 100 }} }} }}], emit: {{ kind: large_order, entity: o }} }}
+"
+        )
+    };
+    let events = [
+        "c 5 order s amount=100",
+        "a 1 order s amount=99",
+        "b 2 order s amount=101",
+    ];
+    let (warnings, created) = run(&rules("unique_match"), &events);
+    let text = "rules `small`, `large`: several rules of `unique_match` match the same event";
+    assert_eq!(warnings, [format!("{text} (event `c`)")]);
+    assert_eq!(created, ["large#b", "large#c", "small#a", "small#c"]);
+    let more = [&events[..], &["d 4 order s amount=100"]].concat();
+    let (warnings, _) = run(&rules("unique_match"), &more);
+    assert_eq!(warnings, [format!("{text} (2 events, first `d`)")]);
+    assert_eq!(run(&rules("unique_match"), &events[1..]).0, [""; 0]);
+    assert_eq!(run(&rules("first_match"), &events).0, [""; 0]);
+
+    let rules = RuleSet::from_yaml(&rules("unique_match")).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let report = correlator.run(events.map(event), Timestamp::from_millis(6_000_000));
+    let report = report.unwrap();
+    let warning = &report.warnings()[0];
+    assert_eq!((warning.rule(), warning.version()), ("small", 3));
+    assert_eq!(warning.pattern(), None);
+    let ids = vec!["small".to_owned(), "large".to_owned()];
+    assert_eq!(warning.kind(), &WarningKind::MultipleMatches(ids));
+}
+
+/// A result that an exception excludes is a match. A disabled rule and an undecided match are
+/// not.
+#[test]
+fn excluded_results_are_matches_of_unique_match() {
+    let rules = |more: &str, exception: &str| {
+        format!(
+            "
+exceptions: [{{ entities: [{exception}], reason: test, rules: [a] }}]
+rules:
+  - unique_match:
+      - {{ id: a, events: [{{ as: x, kind: k }}], emit: {{ kind: p, entity: x }} }}
+      - id: b
+        {more}
+        events: [{{ as: x, kind: k }}, {{ as: n, kind: n, count: 0 }}]
+        time: [{{ from: x, to: n, max: 9m }}]
+        emit: {{ kind: q, entity: x }}
+"
+        )
+    };
+    let events = ["1 0 k s"];
+    let (warnings, created) = run(&rules("version: 2", "none"), &events);
+    assert_eq!((warnings.len(), created.len()), (1, 2));
+    let (warnings, created) = run(&rules("version: 2", "s"), &events);
+    assert_eq!((warnings.len(), created), (1, vec!["b#1".to_owned()]));
+    let (warnings, created) = run(&rules("enabled: false", "none"), &events);
+    assert_eq!((warnings.len(), created.len()), (0, 1));
+    let (warnings, created) = run(&rules("version: 2", "none"), &["1 95 k s"]);
+    assert_eq!((warnings.len(), created.len()), (0, 1));
+}
+
+/// Compares the warnings with the results of separate rules. The events `m` are created by a
+/// rule and are also base events.
+#[test]
+fn unique_match_agrees_with_separate_rules() {
+    let items = [
+        "{ id: d, events: [{ as: x, kinds: [k, m], value: { v: { lt: 5 } } }], emit: { kind: o, entity: x } }",
+        "{ id: a, events: [{ as: x, kinds: [k, m], value: { v: { gt: 3 } } }], emit: { kind: o, entity: x } }",
+        "{ id: c, events: [{ as: x, kinds: [k, m] }, { as: y, kind: l }], relate: [{ same: entity, of: [x, y] }], time: [{ from: x, to: y, max: 3m }], emit: { kind: o, entity: x } }",
+    ];
+    let maker = "\n  - { id: maker, events: [{ as: z, kind: l }], emit: { kind: m, entity: z, keep: [v] } }\n";
+    let separate = format!("rules:\n  - {}{maker}", items.join("\n  - "));
+    let unique = format!(
+        "rules:\n  - unique_match:\n    - {}{maker}",
+        items.join("\n    - ")
+    );
+    let mut seed: u64 = 37;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut combinations = std::collections::BTreeSet::new();
+    for _ in 0..60 {
+        let lines: Vec<String> = (0..8)
+            .map(|i| {
+                let kind = ["k", "k", "l"][random(3) as usize];
+                format!("e{i} {} {kind} x{} v={}", random(12), random(3), random(8))
+            })
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let correlate = |rules: &str| {
+            let rules = RuleSet::from_yaml(rules).unwrap();
+            let correlator = Correlator::new(rules, Topology::default()).unwrap();
+            let events = lines.iter().map(|line| event(line));
+            let as_of = Timestamp::from_millis(100 * 60_000);
+            correlator.run(events, as_of).unwrap()
+        };
+        let (expected, found) = (correlate(&separate), correlate(&unique));
+        assert_eq!(found.created(), expected.created());
+        assert_eq!(found.incidents(), expected.incidents());
+        assert_eq!(found.unexplained(), expected.unexplained());
+
+        let mut counts = std::collections::BTreeMap::new();
+        let created = expected.created().iter();
+        let made = created.filter(|one| one.rule() == "maker");
+        let given: Vec<Event> = lines.iter().map(|line| event(line)).collect();
+        let bases = given.iter().chain(made.map(|one| one.event()));
+        for base in bases {
+            let has_result = |rule: &&str| {
+                let mut created = expected.created().iter();
+                created.any(|one| {
+                    let of = one.events().get("x");
+                    one.rule() == *rule && of.is_some_and(|of| of[0] == base.id())
+                })
+            };
+            let rules: Vec<&str> = ["d", "a", "c"]
+                .iter()
+                .filter(|id| has_result(id))
+                .copied()
+                .collect();
+            if rules.len() > 1 {
+                let (events, first) = counts.entry(rules).or_insert((0, (base.at(), base.id())));
+                *events += 1;
+                *first = (base.at(), base.id()).min(*first);
+            }
+        }
+        let mut expected: Vec<_> = counts
+            .into_iter()
+            .map(|(rules, (events, (_, first)))| {
+                let rules: Vec<String> = rules.into_iter().map(str::to_owned).collect();
+                combinations.insert(rules.clone());
+                (rules, events, first.to_owned())
+            })
+            .collect();
+        let warnings = found.warnings().iter();
+        let mut found: Vec<_> = warnings
+            .filter_map(|warning| match warning.kind() {
+                WarningKind::MultipleMatches(rules) => {
+                    assert_eq!(warning.rule(), rules[0]);
+                    Some((
+                        rules.clone(),
+                        warning.events(),
+                        warning.first_event().to_owned(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        expected.sort();
+        found.sort();
+        assert_eq!(found, expected, "{lines:?}");
+    }
+    assert_eq!(combinations.len(), 4);
 }

@@ -304,13 +304,39 @@ struct EmitEntry {
     keep: Vec<String>,
 }
 
-/// An item of `rules`: a rule, or `{ first_match: [...] }` with an ordered group of rules.
+/// An item of `rules`: a rule, or a mapping such as `{ first_match: [...] }` with a group of
+/// rules.
 pub(super) enum RuleItem {
     Rule(Box<RuleEntry>),
-    FirstMatch(Vec<Spanned<RuleEntry>>),
+    Group(GroupType, Vec<Spanned<RuleEntry>>),
 }
 
 const FIRST_MATCH: &str = "first_match";
+const UNIQUE_MATCH: &str = "unique_match";
+
+#[derive(Clone, Copy)]
+pub(super) enum GroupType {
+    FirstMatch,
+    UniqueMatch,
+}
+
+impl GroupType {
+    /// Returns the type and the keys that the mapping can contain.
+    fn new(key: &str) -> Option<(Self, &'static [&'static str])> {
+        match key {
+            FIRST_MATCH => Some((Self::FirstMatch, &[FIRST_MATCH])),
+            UNIQUE_MATCH => Some((Self::UniqueMatch, &[UNIQUE_MATCH])),
+            _ => None,
+        }
+    }
+
+    pub(super) fn add(self, rules: RuleSetBuilder, group: Vec<Rule>) -> RuleSetBuilder {
+        match self {
+            Self::FirstMatch => rules.first_match(group),
+            Self::UniqueMatch => rules.unique_match(group),
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for RuleItem {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -324,19 +350,19 @@ impl<'de> Visitor<'de> for RuleItemVisitor {
     type Value = RuleItem;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a rule or `first_match`")
+        f.write_str("a rule, `first_match` or `unique_match`")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RuleItem, A::Error> {
         let first: Option<String> = map.next_key()?;
-        if first.as_deref() != Some(FIRST_MATCH) {
+        let Some((group, keys)) = first.as_deref().and_then(GroupType::new) else {
             let rule = MapAccessDeserializer::new(Resumed { first, map });
             return RuleEntry::deserialize(rule).map(|rule| RuleItem::Rule(Box::new(rule)));
-        }
+        };
         let rules = map.next_value()?;
         match map.next_key::<String>()? {
-            Some(other) => Err(A::Error::unknown_field(&other, &[FIRST_MATCH])),
-            None => Ok(RuleItem::FirstMatch(rules)),
+            Some(other) => Err(A::Error::unknown_field(&other, keys)),
+            None => Ok(RuleItem::Group(group, rules)),
         }
     }
 }

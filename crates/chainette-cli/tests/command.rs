@@ -1170,14 +1170,45 @@ rules:
     let found: Value = serde_json::from_str(&text).unwrap();
     let expected = serde_json::json!([
         {
-            "rule": "slow", "version": 2, "entry": "d", "kind": "unknown_entity",
+            "rule": "slow", "version": 2, "entry": "d", "kind": "unknown_entity", "rules": null,
             "events": 1, "first_event": "1", "warning": unknown,
         },
         {
-            "rule": "slow", "version": 2, "entry": "s", "kind": "text_value",
+            "rule": "slow", "version": 2, "entry": "s", "kind": "text_value", "rules": null,
             "events": 2, "first_event": "2", "warning": text_value,
         },
     ]);
+    assert_eq!(found["warnings"], expected);
+}
+
+#[test]
+fn a_warning_names_all_rules_that_match_the_same_event() {
+    let rules = file(
+        "unique-match.yaml",
+        "
+rules:
+  - unique_match:
+      - { id: b, events: [{ as: o, kind: order }], emit: { kind: x, entity: o } }
+      - { id: a, events: [{ as: o, kind: order }], emit: { kind: y, entity: o } }
+",
+    );
+    let event = r#"{"id": "1", "at": "2026-01-05T10:00:00Z", "kind": "order", "entity": "shop"}"#;
+    let run = |options: &[&str]| {
+        let mut arguments = vec!["run", "--rules", &rules];
+        arguments.extend(options);
+        result(&run_with_input(&arguments, event))
+    };
+    let warning =
+        "rules `b`, `a`: several rules of `unique_match` match the same event (event `1`)";
+    let (code, text, _) = run(&[]);
+    assert_eq!(code, 0);
+    assert!(text.starts_with(&format!("warning: {warning}\n")), "{text}");
+    let (_, text, _) = run(&["--json"]);
+    let found: Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!([{
+        "rule": "b", "version": 1, "entry": null, "kind": "multiple_matches", "rules": ["b", "a"],
+        "events": 1, "first_event": "1", "warning": warning,
+    }]);
     assert_eq!(found["warnings"], expected);
 }
 

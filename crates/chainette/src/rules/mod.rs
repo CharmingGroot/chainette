@@ -805,6 +805,8 @@ pub struct RuleSet {
     disabled: Vec<Rule>,
     /// The ids of the previous rules for each rule of a group.
     previous: BTreeMap<String, Vec<String>>,
+    /// The ids of the rules of each group with [`RuleSetBuilder::unique_match`].
+    unique: BTreeSet<Vec<String>>,
     context: BTreeSet<String>,
     pub(crate) ignored: BTreeMap<Field, BTreeSet<Value>>,
     pub(crate) ignored_above: BTreeMap<Field, u32>,
@@ -841,6 +843,12 @@ impl RuleSet {
     pub(crate) fn previous(&self, rule: &Rule) -> impl Iterator<Item = &Rule> {
         let ids = self.previous.get(&rule.id).into_iter().flatten();
         ids.filter_map(|id| self.rules.iter().find(|rule| rule.id == *id))
+    }
+
+    /// Returns the ids of the rules of each group in which at most one rule is expected to
+    /// match a base event.
+    pub(crate) fn unique(&self) -> impl Iterator<Item = &[String]> {
+        self.unique.iter().map(Vec::as_slice)
     }
 
     /// Returns the exceptions that can apply to the rule.
@@ -885,6 +893,8 @@ pub struct RuleSetBuilder {
     rules: Vec<Rule>,
     /// The ids of the rules of each group.
     groups: Vec<Vec<String>>,
+    /// The ids of the rules of each group with [`RuleSetBuilder::unique_match`].
+    unique: BTreeSet<Vec<String>>,
     context: BTreeSet<String>,
     ignored: BTreeMap<Field, BTreeSet<Value>>,
     ignored_above: BTreeMap<Field, u32>,
@@ -934,11 +944,58 @@ impl RuleSetBuilder {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn first_match(mut self, rules: impl IntoIterator<Item = Rule>) -> Self {
+        let ids = self.add_group(rules);
+        self.groups.push(ids);
+        self
+    }
+
+    /// Adds a group of rules of which at most one is expected to match a base event. The base
+    /// event is the event that provides the entity of the created event.
+    ///
+    /// The results are the same as for separate rules. If several rules of the group have a
+    /// result for the same base event, [`Report::warnings`](crate::Report::warnings) contains a
+    /// warning of the kind
+    /// [`WarningKind::MultipleMatches`](crate::WarningKind::MultipleMatches). An excluded result
+    /// is also considered.
+    ///
+    /// Each rule of the group requires [`Outcome::Emit`] with the entity of a pattern with a
+    /// single event.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Event, Limit, Number, Outcome, Pattern, Rule, RuleSet, Timestamp, Topology,
+    ///     WarningKind,
+    /// };
+    ///
+    /// let rule = |id: &str, limit: Limit| {
+    ///     Rule::new(id, Outcome::emit(id, "o"))
+    ///         .event(Pattern::one("o").kind("order").limit(limit))
+    /// };
+    /// let small = rule("small", Limit::on("amount").lte(100.0));
+    /// let large = rule("large", Limit::on("amount").gte(100.0));
+    /// let rules = RuleSet::builder().unique_match([small, large]).build()?;
+    ///
+    /// let at = Timestamp::from_millis(0);
+    /// let order = Event::new("o1", "order", "shop", at)
+    ///     .with_value("amount", Number::new(100.0).unwrap());
+    /// let report = Correlator::new(rules, Topology::default())?.run([order], at)?;
+    /// assert_eq!(report.created().len(), 2);
+    /// let rules = vec!["small".to_owned(), "large".to_owned()];
+    /// assert_eq!(report.warnings()[0].kind(), &WarningKind::MultipleMatches(rules));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn unique_match(mut self, rules: impl IntoIterator<Item = Rule>) -> Self {
+        let ids = self.add_group(rules);
+        self.unique.insert(ids);
+        self
+    }
+
+    /// Adds the rules and returns their ids.
+    fn add_group(&mut self, rules: impl IntoIterator<Item = Rule>) -> Vec<String> {
         let first = self.rules.len();
         self.rules.extend(rules);
         let ids = self.rules[first..].iter().map(|rule| rule.id.clone());
-        self.groups.push(ids.collect());
-        self
+        ids.collect()
     }
 
     /// Defines an event kind as context. Events of this kind do not require an
@@ -983,7 +1040,10 @@ impl RuleSetBuilder {
                 of_rule.or_insert_with(|| group[..position].to_vec());
             }
         }
-        let of_groups = |rule: &&Rule| previous.contains_key(&rule.id);
+        let of_groups = |rule: &&Rule| {
+            let mut unique = self.unique.iter();
+            previous.contains_key(&rule.id) || unique.any(|group| group.contains(&rule.id))
+        };
         errors.extend(self.rules.iter().filter(of_groups).flat_map(check::group));
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
@@ -1013,6 +1073,7 @@ impl RuleSetBuilder {
             rules: order::by_dependency(rules, &previous).unwrap_or_default(),
             disabled,
             previous,
+            unique: self.unique,
             context: self.context,
             ignored: self.ignored,
             ignored_above: self.ignored_above,

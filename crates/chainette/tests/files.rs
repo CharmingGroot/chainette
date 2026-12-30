@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 28);
+    assert_eq!(rules, 30);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -727,6 +727,19 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
             vec![format!("line 3: unknown key `first_match`, {known}")],
         ),
         (
+            format!("  - unique_match:\n    - {a}\n    first_match: []\n"),
+            vec!["line 4: unknown key `first_match`, expected `unique_match`".to_owned()],
+        ),
+        (
+            format!("  - unique_match:\n    - {a}\n    - {}\n", b.replace("emit: { kind: o, entity: j }", "cause: j")),
+            vec![
+                "line 4: rule `b`: the rule contains no event besides the cause `j`".to_owned(),
+                "line 4: rule `b`: a rule in `first_match` or `unique_match` requires `emit` instead of \
+                 `cause`"
+                    .to_owned(),
+            ],
+        ),
+        (
             "  - first_match:\n".to_owned(),
             vec!["line 2: expected a list".to_owned()],
         ),
@@ -738,9 +751,10 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
             ),
             vec![
                 "line 3: rule `c`: event `j` has a count and cannot provide the entity of a rule \
-                 in `first_match`"
+                 in `first_match` or `unique_match`"
                     .to_owned(),
-                "line 4: rule `d`: a rule in `first_match` requires `emit` instead of `cause`"
+                "line 4: rule `d`: a rule in `first_match` or `unique_match` requires `emit` instead of \
+                 `cause`"
                     .to_owned(),
             ],
         ),

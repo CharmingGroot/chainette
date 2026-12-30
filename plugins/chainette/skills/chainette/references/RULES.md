@@ -77,7 +77,8 @@ With `cause: peak` instead of `emit`, the rule defines the disk peak as the caus
 of the slow responses.
 
 An event can match any number of rules. If only one of several rules must have a result
-for an event, the rules are listed in [`first_match`](#first_match).
+for an event, the rules are listed in [`first_match`](#first_match). If the rules are intended
+to exclude each other, [`unique_match`](#unique_match) reports an overlap.
 
 A limit that several rules have in common, or that differs between applications, can be
 defined in [`settings`](#settings).
@@ -605,6 +606,37 @@ result. The last rule has no further conditions and applies to all remaining job
 - The rules of a list are in one file. A list cannot contain another list. A file can contain
   several lists and other rules.
 
+## unique_match
+
+`unique_match` is an item of `rules` that contains a list of rules of which at most one is
+expected to match a base event. If several rules match, all results remain, and the report
+contains a [warning](#warnings). The base event is defined as in [`first_match`](#first_match).
+
+```yaml
+rules:
+  - unique_match:
+      - id: small-order
+        events: [{ as: order, kind: order, value: { amount: { lte: 100 } } }]
+        emit: { kind: small_order, entity: order }
+
+      - id: large-order
+        events: [{ as: order, kind: order, value: { amount: { gte: 100 } } }]
+        emit: { kind: large_order, entity: order }
+```
+
+An order with an amount of exactly 100 satisfies the conditions of both rules:
+
+```text
+warning: rules `small-order`, `large-order`: several rules of `unique_match` match the same event (event `o1`)
+```
+
+- The results are the same as for separate rules. The order of the rules has no effect on them.
+- The report contains one warning for each combination of rules that match the same event.
+- An [excluded result](#exceptions) is also a match. [Pending](#pending-rules) matches,
+  [skipped](#skipped-rules) rules and [disabled](#enabled-and-valid) rules are not considered.
+- Each rule requires `emit`. The entry in `entity` must not have a `count`.
+- The rules of a list are in one file. A list cannot contain another list.
+
 ## provisional
 
 A rule has a result only after no later event can change it. With `provisional: true`, the
@@ -938,7 +970,7 @@ The result of a run contains:
 | ignored values | values excluded by `above` |
 | skipped rules | rules without a result, because they exceed the limit for comparisons or depend on such a rule |
 | disabled rules | rules with [`enabled: false`](#enabled-and-valid) |
-| warnings | conditions that events cannot satisfy because of their data or their entity |
+| warnings | possible errors in the rules, the topology or the events |
 | settings | applied values of the [settings](#settings) |
 
 An incident contains the explained events, the possible causes and the links
@@ -1105,6 +1137,7 @@ match, without an error message. The result contains a warning in the following 
 | text instead of a number | an event has a text for a value in `value` or `sum` |
 | missing field | none of the events of an entry has the value or the tag of a relation, a limit or `distinct`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
 | mixed types | `same`, `different` or `shared` compares a number with a text of the same form, such as `7` and `"7"` |
+| multiple matches | several rules of [`unique_match`](#unique_match) match the same event |
 
 ```text
 warning: rule `overload-slows-users`, entry `slow`: the topology does not contain the entity `Web-1` (3 events, first `e2`)

@@ -666,10 +666,15 @@ pub enum WarningKind {
         /// The value of the first event with a number.
         value: String,
     },
+    /// Several rules of [`RuleSetBuilder::unique_match`](crate::RuleSetBuilder::unique_match)
+    /// have a result for the same event. The variant contains the ids of these rules in the
+    /// order of the group.
+    MultipleMatches(Vec<String>),
 }
 
 impl Warning {
-    /// Returns the id of the rule.
+    /// Returns the id of the rule. For [`WarningKind::MultipleMatches`], this is the first of the
+    /// rules.
     pub fn rule(&self) -> &str {
         &self.rule
     }
@@ -679,8 +684,8 @@ impl Warning {
         self.version
     }
 
-    /// Returns the name of the pattern, or `None` if the warning refers to a relation or
-    /// to the created event.
+    /// Returns the name of the pattern, or `None` if the warning refers to a relation, to the
+    /// created event or to several rules.
     pub fn pattern(&self) -> Option<&str> {
         self.pattern.as_deref()
     }
@@ -703,7 +708,10 @@ impl Warning {
 
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "rule `{}`", self.rule)?;
+        match &self.kind {
+            WarningKind::MultipleMatches(rules) => write!(f, "rules `{}`", rules.join("`, `")),
+            _ => write!(f, "rule `{}`", self.rule),
+        }?;
         if let Some(pattern) = &self.pattern {
             write!(f, ", entry `{pattern}`")?;
         }
@@ -728,6 +736,9 @@ impl fmt::Display for Warning {
                     f,
                     "the value `{name}` contains `{value}` as a number and as a text"
                 )
+            }
+            WarningKind::MultipleMatches(_) => {
+                f.write_str("several rules of `unique_match` match the same event")
             }
         }?;
         match self.events {

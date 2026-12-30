@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::select::{contains_alone, has_kind_and_tag};
 use crate::{
@@ -72,6 +72,36 @@ pub(crate) fn warnings(
         found.extend(missing.map(|(kind, of)| of.warning(rule, None, kind)));
     }
     found
+}
+
+/// Returns a warning for each combination of rules of the group that have a result for the same
+/// base event. `bases` returns the base events with a result of a rule.
+pub(crate) fn multiple_matches<'a>(
+    group: &[&Rule],
+    bases: impl Fn(&Rule) -> Vec<&'a Event>,
+) -> Vec<Warning> {
+    let mut rules_by_event: BTreeMap<&str, (&Event, Vec<usize>)> = BTreeMap::new();
+    for (position, rule) in group.iter().enumerate() {
+        for event in bases(rule) {
+            let (_, rules) = rules_by_event
+                .entry(event.id())
+                .or_insert((event, Vec::new()));
+            rules.push(position);
+        }
+    }
+    let mut events_by_rules: BTreeMap<Vec<usize>, Vec<&Event>> = BTreeMap::new();
+    for (event, rules) in rules_by_event
+        .into_values()
+        .filter(|(_, rules)| rules.len() > 1)
+    {
+        events_by_rules.entry(rules).or_default().push(event);
+    }
+    let warnings = events_by_rules.into_iter().filter_map(|(rules, events)| {
+        let ids = rules.iter().map(|&rule| group[rule].id.clone()).collect();
+        let of = Affected::of(events.into_iter())?;
+        Some(of.warning(group[rules[0]], None, WarningKind::MultipleMatches(ids)))
+    });
+    warnings.collect()
 }
 
 /// The events that a warning refers to.

@@ -73,6 +73,10 @@ chainette is at version 0.x.
 - `chainette`: `once: true` for an entry in rule files and `Pattern::once` use each event of the
   entry for at most one match of the rule. `explain` names the match that already contains the
   event (#63)
+- `chainette`: `unique_match` in rule files and `RuleSetBuilder::unique_match` define a list of
+  rules of which at most one is expected to match an event. If several rules match, the report
+  contains a warning with their ids. The warnings of the JSON output have the new key `rules`
+  (#64)
 
 ### Changed
 
