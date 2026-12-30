@@ -77,7 +77,8 @@ The output lists the selected and the correct causes for each scenario.
 [RCAEval](https://doi.org/10.5281/zenodo.14590730) by Luan Pham
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) contains recordings of three
 applications in which one fault was created: Online Boutique (OB), Sock Shop (SS) and Train Ticket
-(TT). The parts RE1, RE2 and RE3 contain different kinds of faults. A dataset is the directory of one recording. The name of its parent directory is
+(TT). The parts RE1, RE2 and RE3 contain different kinds of faults. A dataset is the directory of
+one recording. The name of its parent directory is
 `<service>_<fault>`, in one case followed by a number.
 
 | File | Content |
@@ -99,9 +100,9 @@ The rules and the limits were written with all 240 recordings of OB and TT in RE
 39 recordings of the other parts, so that their results for these recordings do not show how often
 they are correct for others. The 39 recordings are all recordings of the pairs of service and fault
 for which the SHA-256 hash of `<service>_<fault>` is smallest: two pairs for each application in RE1
-and for RE2-SS, and one pair for RE3-SS. The other 456 recordings were not used.
-The first version was written with 43 of the recordings and evaluated on the other 197. The
-[result](../../docs/EVALUATION.md) contains the commit of this version.
+and for RE2-SS, and one pair for RE3-SS. The rules were evaluated on the other 456 recordings.
+The first version was written with 43 of the recordings and evaluated on another 197. The
+[results](../../docs/EVALUATION.md) contain the commits of both versions.
 
 | Kind | Metric | Factor | Difference |
 |---|---|---|---|
