@@ -665,6 +665,17 @@ mod tests {
     }
 
     #[test]
+    fn a_resource_does_not_affect_callers_if_the_service_is_not_slow() {
+        let text = metrics(&[
+            ("mail_cpu", 10.0, 90.0, 750..END),
+            ("bank_latency-90", 0.02, 0.5, 750..END),
+            ("shop_latency-90", 0.02, 0.5, 750..END),
+            ("web_latency-90", 0.02, 0.5, 750..END),
+        ]);
+        assert!(is_found("bank", &text)[0]);
+    }
+
+    #[test]
     fn a_container_belongs_to_the_service_with_the_longest_name() {
         let links = Topology::from_yaml("links: [[order, calls, order-other]]").unwrap();
         let machines = "POD,NODE_NAME\norder-other-5d-x2,m1\norder-7c-b1,m2\norders-1-a,m3\n";
