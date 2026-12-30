@@ -25,6 +25,8 @@ Options:
                               time in the dataset
   --unknown-cables <percent>  Percentage of the cables that the topology does not contain
   --single-path               Use a topology with only one path to each device
+  --max-comparisons <number>  Largest number of comparisons for each rule. The default is the
+                              limit of the library
 ";
 
 /// The time without an event after which the baseline `time` starts a new group.
@@ -35,6 +37,7 @@ const AFTER_LAST_EVENT: i64 = 24 * 3_600_000;
 struct Arguments {
     rules: PathBuf,
     options: network::Options,
+    max_comparisons: Option<u64>,
     datasets: Vec<PathBuf>,
 }
 
@@ -62,6 +65,7 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
         unknown_cables: 0,
         single_path: false,
     };
+    let mut max_comparisons = None;
     let mut datasets = Vec::new();
     while let Some(text) = texts.next() {
         let mut value = || {
@@ -78,6 +82,7 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
             "--rules" => rules = Some(value()?.into()),
             "--interval" => options.interval = Some(number(value()?)?.into()),
             "--unknown-cables" => options.unknown_cables = number(value()?)?.min(100) as usize,
+            "--max-comparisons" => max_comparisons = Some(number(value()?)?.into()),
             "--single-path" => options.single_path = true,
             _ if text.starts_with('-') => return Err(format!("unknown option `{text}`")),
             _ => datasets.push(text.into()),
@@ -89,6 +94,7 @@ fn arguments(mut texts: impl Iterator<Item = String>) -> Result<Arguments, Strin
     Ok(Arguments {
         rules: rules.ok_or("`--rules` is missing")?,
         options,
+        max_comparisons,
         datasets,
     })
 }
@@ -105,7 +111,10 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
         let kinds = case.events.iter().map(Event::kind);
         let ignored: BTreeSet<&str> = kinds.filter(|kind| rules.is_context(kind)).collect();
         let correlator = Correlator::new(rules, case.topology.clone());
-        let correlator = correlator.map_err(|errors| format!("{path}: {errors}"))?;
+        let mut correlator = correlator.map_err(|errors| format!("{path}: {errors}"))?;
+        if let Some(limit) = arguments.max_comparisons {
+            correlator = correlator.with_max_comparisons(limit);
+        }
         let last = case.events.last().map_or(0, |event| event.at().as_millis());
         let as_of = Timestamp::from_millis(last + AFTER_LAST_EVENT);
         let report = correlator.run(case.events.iter().cloned(), as_of);

@@ -22,6 +22,7 @@ cargo run --release -p chainette-eval -- network \
 | `--interval <minutes>` | time between the starts of two faults. The default is the time in the dataset. A shorter time causes faults to overlap |
 | `--unknown-cables <percent>` | percentage of the cables that the topology does not contain. The selection depends only on the names of the ports |
 | `--single-path` | the topology contains only one path to each device, without information about redundancy |
+| `--max-comparisons <number>` | largest number of comparisons for each rule. The evaluation stops if a rule requires more |
 
 The alarms are converted to events with one of the kinds `unreachable`, `signal_lost`,
 `neighbor_lost`, `service_degraded`, `fault` and `measurement`. The kind depends only on fields
