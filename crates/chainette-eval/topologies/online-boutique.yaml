@@ -1,0 +1,17 @@
+dependent: { calls: from }
+links:
+  - [cartservice, calls, redis]
+  - [checkoutservice, calls, cartservice]
+  - [checkoutservice, calls, currencyservice]
+  - [checkoutservice, calls, emailservice]
+  - [checkoutservice, calls, paymentservice]
+  - [checkoutservice, calls, productcatalogservice]
+  - [checkoutservice, calls, shippingservice]
+  - [frontend, calls, adservice]
+  - [frontend, calls, cartservice]
+  - [frontend, calls, checkoutservice]
+  - [frontend, calls, currencyservice]
+  - [frontend, calls, productcatalogservice]
+  - [frontend, calls, recommendationservice]
+  - [frontend, calls, shippingservice]
+  - [recommendationservice, calls, productcatalogservice]
