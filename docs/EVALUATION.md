@@ -3,7 +3,8 @@
 This document describes how often the rules for one domain find the correct cause, compared with
 two simple methods. On synthetic networks, the rules find the correct cause more often than both
 methods. On recordings of a Kubernetes cluster, they find it less often than the method that
-selects the first event of the same incident. The tool, the rules and the definitions of the metrics are in
+selects the first event of the same incident. On recordings of two applications, they find it more
+often than both methods. The tool, the rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
 ## Synthetic networks (2026-12-30)
@@ -249,3 +250,131 @@ cargo run --release -p chainette-eval -- cluster \
 ```
 
 The result was calculated with the rules of commit `7e22cf9`.
+
+## Recorded applications (2026-12-30)
+
+### Data
+
+The parts RE2 and RE3 of
+[RCAEval: A Benchmark for Root Cause Analysis of Microservice Systems](https://doi.org/10.5281/zenodo.14590730)
+by Luan Pham ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), for the applications
+Online Boutique (OB) and Train Ticket (TT). Each recording contains metrics of the services and
+one fault that was created in one service. Each pair of service and fault is recorded at least
+three times. Events were created from the metrics. The recordings are not part of this repository.
+
+| Part | Recordings | Writing the rules | Evaluation |
+|---|---|---|---|
+| RE2-OB | 90 | 15 | 75 |
+| RE2-TT | 90 | 15 | 75 |
+| RE3-OB | 30 | 6 | 24 |
+| RE3-TT | 30 | 7 | 23 |
+
+- The recordings for writing the rules are all recordings of the pairs of service and fault with
+  the smallest SHA-256 hashes, five pairs for each part of RE2 and two for each part of RE3.
+- One directory in RE2-OB without the file `simple_metrics.csv` was excluded.
+- The name of the service with the fault and the time of the fault are used only to count the
+  correct causes.
+
+### Procedure
+
+1. The rules, the limits of the metrics and the topologies were merged before the evaluation
+   (commit `3e1f3c6`, hash of the rules `a5dcea9cee880216`). The threshold below was also defined
+   before the evaluation.
+2. Before the evaluation, the names of all directories were known, and the column names and the
+   times of four recordings for the evaluation had been read. Their values had not been read.
+3. The first run stopped for RE2-OB without a result, because two recordings contain rows without
+   a time. In RE3-TT, the tool read the name of the service incorrectly for three recordings,
+   because their directory name ends with a number (`ts-route-service_f3_1`).
+4. Both errors were corrected after the results of the other parts were known. The second run is
+   the result below. The rules, the limits and the topologies are the same in both runs. The events
+   and the selected causes of RE2-TT, RE3-OB and RE3-TT are also the same.
+
+### Result
+
+A tie, a fault without an incident and a fault without an event are counted as incorrect.
+
+| Method | First cause correct | Among the first three |
+|---|---|---|
+| rules | 155 of 197 (78.7%) | 163 of 197 (82.7%) |
+| first event of the same incident | 138 of 197 (70.1%) | |
+| groups by time, first event | 109 of 197 (55.3%) | |
+
+| Metric | Threshold | Result | |
+|---|---|---|---|
+| first cause correct | more often than the first event of the same incident | 155 and 138 of 197 | reached |
+
+The rules and the first event are both correct for 135 faults. Only the rules are correct for 20
+faults, and only the first event for 3 faults.
+
+| Part | Rules | First event | Groups by time |
+|---|---|---|---|
+| RE2-OB | 71 of 75 | 61 of 75 | 64 of 75 |
+| RE2-TT | 51 of 75 | 46 of 75 | 30 of 75 |
+| RE3-OB | 11 of 24 | 9 of 24 | 13 of 24 |
+| RE3-TT | 22 of 23 | 22 of 23 | 2 of 23 |
+
+- In RE3-TT, the rules are not better than the first event.
+- In RE3-OB, the groups by time have more correct causes than the rules. A single event is a group
+  by time, but it is not an incident of the rules.
+- For 17 faults, the rules create no incident, but the entity of the unexplained event is correct.
+  If these faults are counted as correct, the result is 172 of 197 for the rules and 155 of 197 for
+  the first event.
+
+| Fault | Rules | First event |
+|---|---|---|
+| processor load (`cpu`) | 21 of 24 | 21 of 24 |
+| memory use (`mem`) | 25 of 27 | 27 of 27 |
+| disk load (`disk`) | 26 of 30 | 25 of 30 |
+| connections (`socket`) | 24 of 24 | 23 of 24 |
+| network delay (`delay`) | 10 of 18 | 6 of 18 |
+| packet loss (`loss`) | 16 of 27 | 5 of 27 |
+| faults of RE3 (`f1` to `f5`) | 33 of 47 | 31 of 47 |
+
+### Incorrect results
+
+| Reason | Number |
+|---|---|
+| another service is selected | 18 |
+| no incident for the fault. The entity of the unexplained event is correct | 17 |
+| tie between the service with the fault and another service | 5 |
+| no event of the fault | 2 |
+
+- 11 of the 18 faults with another selected service are network delay or packet loss. These faults
+  have no event for a resource, and the services that the affected service calls can also become
+  slow.
+- For the three faults `ts-travel-service_delay`, all services that this service calls also have
+  other callers. The rule for a slow network of the calling service requires services with only one
+  caller.
+
+### Limits
+
+- The faults were created on purpose in test environments with artificial requests. They are not
+  failures of a production system.
+- The recordings of one pair of service and fault are similar, so that the 197 recordings are not
+  independent of each other.
+- The recordings for writing the rules and for the evaluation have different pairs of service and
+  fault, but the same applications and mostly the same services. The exceptions are the three
+  recordings `ts-route-service_f3_1`, whose pair was also used for writing the rules. Without them,
+  the result is 153 of 194 for the rules and 136 of 194 for the first event.
+- The kinds of the events and the limits of the metrics are part of the conversion in this
+  repository. Other limits lead to other events and other results.
+- The known causes were read after the evaluation to describe the incorrect results. The
+  recordings are not used to evaluate changed rules.
+
+### Reproduction
+
+```sh
+cargo run --release -p chainette-eval -- application \
+  --rules crates/chainette-eval/rules/application.yaml \
+  --topology crates/chainette-eval/topologies/online-boutique.yaml <dataset>...
+```
+
+Train Ticket requires the topology `train-ticket.yaml`. The hashes of the topologies are
+`f116acc13d62e039` and `dac334b2c5889723`. The result was calculated with the following archives:
+
+| Archive | MD5 in the data record |
+|---|---|
+| `RE2-OB.zip` | `b9e23f8842c404b396ffd2becff15de4` |
+| `RE2-TT.zip` | `a7fbcd1ada406067dcc50771ae398408` |
+| `RE3-OB.zip` | `96947589084348f9d12cba370313458e` |
+| `RE3-TT.zip` | `ae1eb5906fb4d13a16a6a5e58faaf30b` |

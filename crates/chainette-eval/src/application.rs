@@ -118,10 +118,16 @@ fn case(
     })
 }
 
-/// Returns the service and the kind of the fault from a path such as `cart_delay/1`.
+/// Returns the service and the kind of the fault from a path such as `cart_delay/1`. A number at
+/// the end of the name, such as in `cart_delay_1`, belongs to neither.
 fn known_fault(directory: &Path) -> Result<(String, String), String> {
     let group = directory.parent().and_then(Path::file_name);
     let group = group.unwrap_or_default().to_string_lossy();
+    let is_number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    let group = match group.rsplit_once('_') {
+        Some((name, number)) if is_number(number) => name,
+        _ => &group,
+    };
     let (service, kind) = group
         .rsplit_once('_')
         .ok_or("the name of the parent directory must be `<service>_<fault>`")?;
@@ -160,6 +166,9 @@ fn changes(text: &str) -> Result<(i64, Vec<Change>), String> {
     let time = time.ok_or("the column `time` is missing")?;
     let mut rows = Vec::new();
     for (index, line) in lines.enumerate() {
+        if line.split(',').nth(time) == Some("") {
+            continue;
+        }
         let row: Vec<Option<f64>> = line.split(',').map(|text| text.parse().ok()).collect();
         let at = row.get(time).copied().flatten();
         let at = at.filter(|_| row.len() == header.len());
@@ -355,6 +364,7 @@ mod tests {
         let text = metrics(&[("shop_latency-90", 0.02, 0.5, 750..END)]);
         assert_eq!(found(&text.replace(",0.5\n", ",\n")), []);
         assert_eq!(found(&text.replace(",0.02\n", ",\n")), []);
+        assert_eq!(found(&format!("{text},9.0\n,9.0\n")), found(&text));
     }
 
     #[test]
@@ -449,7 +459,9 @@ mod tests {
         let path = Path::new("data/part/ts-order-service_delay/2");
         assert_eq!(name(path), "part/ts-order-service_delay/2");
         let expected = ("ts-order-service".to_owned(), "delay".to_owned());
-        assert_eq!(known_fault(path), Ok(expected));
+        assert_eq!(known_fault(path), Ok(expected.clone()));
+        let repeated = Path::new("data/part/ts-order-service_delay_1/2");
+        assert_eq!(known_fault(repeated), Ok(expected));
         assert!(known_fault(Path::new("data/2")).is_err());
     }
 
@@ -460,7 +472,7 @@ mod tests {
             "a_cpu\n1\n",
             "time,a_cpu\n",
             "time,a_cpu\n1\n",
-            "time,a_cpu\n,1\n",
+            "time,a_cpu\nx,1\n",
         ] {
             assert!(changes(text).is_err(), "{text}");
         }

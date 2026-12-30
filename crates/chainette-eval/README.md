@@ -74,11 +74,11 @@ The output lists the selected and the correct causes for each scenario.
 
 ## Recorded applications
 
-The parts RE2 and RE3 of [RCAEval](https://doi.org/10.5281/zenodo.14590730) (CC BY 4.0) are
-recordings of applications in which one fault was created. Two of the applications are used,
-Online Boutique and Train Ticket. A dataset is the directory of one recording with
-`simple_metrics.csv` and `inject_time.txt`. The name of its parent directory is
-`<service>_<fault>`.
+The parts RE2 and RE3 of [RCAEval](https://doi.org/10.5281/zenodo.14590730) by Luan Pham
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) are recordings of applications in
+which one fault was created. Two of the applications are used, Online Boutique and Train Ticket.
+A dataset is the directory of one recording with `simple_metrics.csv` and `inject_time.txt`. The
+name of its parent directory is `<service>_<fault>`, in one case followed by a number.
 
 ```sh
 cargo run --release -p chainette-eval -- application \
@@ -106,15 +106,16 @@ five pairs of service and fault in RE2 and the two pairs in RE3 for which the SH
   values multiplied by the factor, the median plus the difference, and 1.2 times the 95th
   percentile of the usual values. The time of the event is the start of the first period.
 - An event is not used if the previous event of the same kind and entity occurred at most 10
-  minutes before.
+  minutes before. Rows without a time are not used.
 - The links `calls` are the calls in the traces of the 43 recordings. Calls to services without
   traces were added from the architecture of the application, databases are linked to the
   service with the same name, and `ts-ui-dashboard` is linked to the services that have calls
-  without a caller. The link `only_caller` is created for a service that only one
+  without a caller. The [topologies](topologies/README.md) contain their source and license. The
+  link `only_caller` is created for a service that only one
   other service calls.
-- The name of the parent directory is used only to count the correct causes. `inject_time.txt` is used only
-  to find the incident of the fault: the events up to 5 minutes after the injection belong to
-  the fault.
+- The name of the parent directory is used only to count the correct causes. `inject_time.txt`
+  is used only to find the incident of the fault: the events up to 5 minutes after the injection
+  belong to the fault.
 - The recordings contain no changes of the configuration and no records of the injection, so
   that the cause must be found from its effects.
 
