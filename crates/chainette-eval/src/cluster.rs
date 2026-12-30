@@ -550,7 +550,7 @@ fn namespace_of(entity: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use chainette::{Correlator, RuleSet};
+    use chainette::{Cause, Correlator, Report, RuleSet};
     use serde_json::json;
 
     use super::*;
@@ -640,12 +640,15 @@ mod tests {
         links.map(|(_, from, to)| (from, to)).collect()
     }
 
-    fn score(case: &Case) -> Score {
+    fn report(case: &Case) -> Report {
         let rules = RuleSet::from_yaml(RULES).unwrap();
         let correlator = Correlator::new(rules, case.topology.clone()).unwrap();
         let as_of = time(600).parse().unwrap();
-        let report = correlator.run(case.events.iter().cloned(), as_of).unwrap();
-        Score::new(case, &incidents(case, &report))
+        correlator.run(case.events.iter().cloned(), as_of).unwrap()
+    }
+
+    fn score(case: &Case) -> Score {
+        Score::new(case, &incidents(case, &report(case)))
     }
 
     #[test]
@@ -688,6 +691,45 @@ mod tests {
         assert_eq!(case.faults[0].events, ["e0000", "e0001", "e0003", "e0004"]);
         let hits = score(&case).all;
         assert_eq!((hits.faults, hits.first, hits.unexplained), (1, 1, 0));
+    }
+
+    #[test]
+    fn a_changed_configuration_is_the_cause_of_a_changed_workload() {
+        let settings = |value: &str| {
+            let mut object = object("ConfigMap", "settings", Value::Null);
+            object["data"] = json!({ "limit": value });
+            object
+        };
+        let workload = |replicas: u32| {
+            let mut object = deployment("web-cart", &["stock"]);
+            object["spec"]["replicas"] = replicas.into();
+            object["spec"]["template"]["spec"]["volumes"] =
+                json!([{ "configMap": { "name": "settings" } }]);
+            object
+        };
+        let objects = [
+            (0, deployment("web", &["web-cart"])),
+            (0, settings("1")),
+            (0, workload(1)),
+            (11, settings("2")),
+            (11, workload(2)),
+        ];
+        let alerts = [
+            requests(13, "RequestErrorRate", "web-cart"),
+            requests(13, "RequestErrorRate", "web"),
+        ];
+        let with_errors = report(&case(&alerts, &[], &objects));
+        let [incident] = with_errors.incidents() else {
+            panic!("{:?}", with_errors.incidents());
+        };
+        let selected: Vec<&str> = incident.selected().iter().map(Cause::entity).collect();
+        assert_eq!(selected, ["shop/settings"]);
+        assert_eq!(incident.events().len(), 3);
+
+        let earlier = [requests(2, "RequestErrorRate", "web")];
+        let without_effect = report(&case(&earlier, &[], &objects));
+        assert_eq!(without_effect.incidents().len(), 0);
+        assert_eq!(without_effect.unexplained().len(), 3);
     }
 
     #[test]
