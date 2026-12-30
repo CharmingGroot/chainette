@@ -3,8 +3,8 @@
 This document describes how often the rules for one domain find the correct cause, compared with
 two simple methods. On synthetic networks, the rules find the correct cause more often than both
 methods. On recordings of a Kubernetes cluster, they find it less often than the method that
-selects the first event of the same incident. On recordings of two applications, they find it more
-often than both methods. The tool, the rules and the definitions of the metrics are in
+selects the first event of the same incident. In two evaluations on recordings of applications, they
+find it more often than both methods. The tool, the rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
 ## Synthetic networks (2026-12-30)
@@ -383,3 +383,131 @@ Train Ticket requires the topology `train-ticket.yaml`. The hashes of the topolo
 | `RE2-TT.zip` | `a7fbcd1ada406067dcc50771ae398408` |
 | `RE3-OB.zip` | `96947589084348f9d12cba370313458e` |
 | `RE3-TT.zip` | `ae1eb5906fb4d13a16a6a5e58faaf30b` |
+
+## Further recorded applications (2026-12-30)
+
+### Data
+
+The other parts of
+[RCAEval](https://doi.org/10.5281/zenodo.14590730) by Luan Pham
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). They include a third application, Sock
+Shop (SS). In the part RE1, each pair of service and fault is recorded five times.
+
+| Part | Recordings | Writing the reader and the rules | Evaluation |
+|---|---|---|---|
+| RE1-OB | 125 | 10 | 115 |
+| RE1-TT | 125 | 10 | 115 |
+| RE1-SS | 125 | 10 | 115 |
+| RE2-SS | 90 | 6 | 84 |
+| RE3-SS | 30 | 3 | 27 |
+
+- The 39 recordings for writing are all recordings of the pairs of service and fault with the
+  smallest SHA-256 hashes, two pairs for each part of RE1 and RE2 and one for RE3.
+- The rules were also written with all 240 recordings of the previous section.
+- The evaluation uses only metrics, because these parts contain no usable calls between services.
+- The part RE1 contains no metric for the disk.
+
+### Procedure
+
+1. The rules, the limits of the metrics and the topologies were merged before the evaluation
+   (commit `e9e50a6`, hash of the rules `2316c64f5e171465`). The thresholds below were also defined
+   before the evaluation.
+2. Before the evaluation, only the names of the directories and files, the names of the columns and
+   the size of the files with calls had been read for the 456 recordings.
+3. The option `--usual-time` was 5 for RE1 and 10 for the other parts.
+4. The evaluation was run once.
+
+### Result
+
+A tie, a fault without an incident and a fault without an event are counted as incorrect.
+
+| Method | First cause correct | Among the first three |
+|---|---|---|
+| rules | 390 of 456 (85.5%) | 399 of 456 (87.5%) |
+| first event of the same incident | 326 of 456 (71.5%) | |
+| groups by time, first event | 296 of 456 (64.9%) | |
+
+| Metric | Threshold | Result | |
+|---|---|---|---|
+| first cause correct | at least 85% | 85.5% | reached |
+| first cause correct | more often than the first event of the same incident | 390 and 326 of 456 | reached |
+
+The first threshold requires 388 correct causes, so that the result is only 2 above it. The
+recordings of one pair of service and fault are similar. If the 105 pairs are drawn again at random
+with replacement, 95% of the results are between 80.2% and 90.6%, and the difference to the first
+event is between 8.1 and 20.3 percentage points.
+
+The rules and the first event are both correct for 320 faults. Only the rules are correct for 70
+faults, and only the first event for 6 faults.
+
+| Part | Rules | First event | Groups by time |
+|---|---|---|---|
+| RE1-OB | 96 of 115 | 88 of 115 | 79 of 115 |
+| RE1-TT | 86 of 115 | 67 of 115 | 42 of 115 |
+| RE1-SS | 107 of 115 | 91 of 115 | 94 of 115 |
+| RE2-SS | 82 of 84 | 70 of 84 | 70 of 84 |
+| RE3-SS | 19 of 27 | 10 of 27 | 11 of 27 |
+
+- For Sock Shop, the rules are correct for 208 of 226 faults (92.0%). For the other two
+  applications, they are correct for 182 of 230 faults (79.1%).
+- The threshold of 85% is not reached in RE1-OB (83.5%), RE1-TT (74.8%) and RE3-SS (70.4%).
+
+| Fault | Rules | First event |
+|---|---|---|
+| processor load (`cpu`) | 77 of 80 | 79 of 80 |
+| memory use (`mem`) | 86 of 90 | 90 of 90 |
+| disk load (`disk`) | 64 of 82 | 59 of 82 |
+| connections (`socket`) | 15 of 15 | 14 of 15 |
+| network delay (`delay`) | 72 of 80 | 46 of 80 |
+| packet loss (`loss`) | 57 of 82 | 28 of 82 |
+| faults of RE3 (`f1`, `f3`, `f4`) | 19 of 27 | 10 of 27 |
+
+- For processor load and memory use, the first event is correct more often than the rules.
+
+### Incorrect results
+
+| Reason | Number |
+|---|---|
+| another service is selected | 43 |
+| no incident for the fault. The entity of the unexplained event is correct | 10 |
+| tie between the service with the fault and another service | 7 |
+| no event of the fault | 6 |
+
+- 20 of the 43 faults with another selected service are packet loss, 12 are disk load and 6 are
+  network delay.
+- 11 of the 12 faults with disk load are in RE1, which has no metric for the disk.
+- For 8 of the 43 faults, the only event belongs to another service.
+
+### Limits
+
+- The faults were created on purpose in test environments with artificial requests. They are not
+  failures of a production system.
+- Two of the three applications and most kinds of faults were also used for writing the rules. For
+  180 of the 456 recordings, another part with the same pair of service and fault was used. The
+  rules are correct for 139 of these 180 (77.2%) and for 251 of the other 276 (90.9%).
+- Of Sock Shop, 19 recordings were used for writing.
+- The kinds of the events and the limits of the metrics are part of the conversion in this
+  repository. Other limits lead to other events and other results.
+- The known causes were read after the evaluation to describe the incorrect results. The
+  recordings are not used to evaluate changed rules.
+
+### Reproduction
+
+```sh
+git checkout e9e50a6
+cargo run --release -p chainette-eval -- application \
+  --rules crates/chainette-eval/rules/application.yaml \
+  --topology crates/chainette-eval/topologies/sock-shop.yaml <dataset>...
+```
+
+Each application requires its topology, and the recordings of RE1 require `--usual-time 5`. The hash
+of the topology `sock-shop.yaml` is `c6ff4cd0df0bc8f4`. The result was calculated with the following
+archives:
+
+| Archive | MD5 in the data record |
+|---|---|
+| `RE1-OB.zip` | `47cce26ed24140e8974e68f9db2a5e9c` |
+| `RE1-TT.zip` | `48a26925ce47fd4bcfbedbae4f31475b` |
+| `RE1-SS.zip` | `d2b15cbd3bb3cf6ec5f3cc65f7fac225` |
+| `RE2-SS.zip` | `bd747a8fc7c5be00c613e13fbf9dd74b` |
+| `RE3-SS.zip` | `467964eddb2a4fef4d6486c4679e749b` |
