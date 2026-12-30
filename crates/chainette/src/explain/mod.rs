@@ -8,6 +8,7 @@ use std::fmt;
 use crate::budget::Budget;
 use crate::correlate::{Applied, Previous, decision, first_result};
 use crate::matching::{self, Given, Match, Settings, SilentMatch};
+use crate::once::Used;
 use crate::rules::{Period, Range, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
@@ -257,6 +258,8 @@ enum Step<'a> {
     Valid(&'a String),
     /// The previous rules of the group have no result for the event of the pattern.
     First(&'a String),
+    /// No other match contains the events of the patterns with `once`.
+    Once,
     NotExplained,
     /// No exception applies to the event of the pattern or to the cause without an event.
     NotExcluded(&'a String),
@@ -426,6 +429,9 @@ impl<'a> Case<'a> {
         {
             steps.push(Step::First(entity));
         }
+        if self.rule.patterns.iter().any(|pattern| pattern.once) {
+            steps.push(Step::Once);
+        }
         if self.silent.is_some() {
             steps.push(Step::NotExplained);
         }
@@ -536,11 +542,13 @@ impl<'a> Case<'a> {
                     .any(|found| self.silent_exception(found).is_none())
                     .then_some(None)
             }
-            Step::First(base) | Step::NotExcluded(base) => {
+            Step::First(_) | Step::Once | Step::NotExcluded(_) => {
                 let given = self.given(self.explainer.as_of);
-                let accepts_excluded = matches!(steps.last(), Some(Step::First(_)));
+                let accepts_used = matches!(steps.last(), Some(Step::First(_)));
+                let accepts_excluded = !matches!(steps.last(), Some(Step::NotExcluded(_)));
                 let is_result = |found: &Match| {
-                    self.is_first(base, found)
+                    self.is_first(self.rule.base(), found)
+                        && (accepts_used || self.used(found).is_none())
                         && (accepts_excluded || self.exception(found).is_none())
                 };
                 let found = matching::first_match_where(self.rule, &given, assigned, is_result)?;
@@ -563,6 +571,12 @@ impl<'a> Case<'a> {
                 decision(&self.previous, self.events[base]) <= self.explainer.as_of
                     && self.first_result(base).is_none()
             })
+    }
+
+    /// Returns an event of a pattern with `once` that is part of another match, and this match.
+    fn used(&self, found: &Match) -> Option<(usize, &Used)> {
+        let once = self.explainer.applied.once.get(&self.rule.id)?;
+        once.conflict(self.rule, &found.events)
     }
 
     fn exception(&self, found: &Match) -> Option<&Exception> {
@@ -687,6 +701,14 @@ impl<'a> Case<'a> {
         rule
     }
 
+    /// Returns the names of the patterns with `once`.
+    fn once(&self) -> impl Iterator<Item = &'a String> {
+        let patterns = self.rule.patterns.iter();
+        patterns
+            .filter(|pattern| pattern.once)
+            .map(|pattern| &pattern.name)
+    }
+
     fn real<'e>(&'e self, of: &'e [usize]) -> impl Iterator<Item = &'e Event> + 'e {
         let real = self.explainer.applied.events.len();
         of.iter()
@@ -746,6 +768,13 @@ impl<'a> Case<'a> {
                 format!(
                     "{event} occurs in the period of the rule, {}",
                     self.rule.valid
+                )
+            }
+            Step::Once => {
+                let names: Vec<&str> = self.once().map(String::as_str).collect();
+                format!(
+                    "no other match of the rule contains the event of `{}`",
+                    names.join("` or `")
                 )
             }
             Step::First(name) => {
@@ -816,6 +845,7 @@ impl<'a> Case<'a> {
                 ];
                 (ConditionType::Valid, vec![name], values(expected))
             }
+            Step::Once => (ConditionType::Once, self.once().collect(), Values::new()),
             Step::First(name) => (ConditionType::FirstMatch, vec![name], Values::new()),
             Step::NotExcluded(name) => (ConditionType::Exceptions, vec![name], Values::new()),
             Step::NotExplained => {
@@ -907,6 +937,7 @@ impl<'a> Case<'a> {
             | Step::Separate
             | Step::Absent(_)
             | Step::First(_)
+            | Step::Once
             | Step::NotExplained
             | Step::NotExcluded(_) => Found::default(),
         }
@@ -995,6 +1026,7 @@ impl<'a> Case<'a> {
                 }
             }
             Step::First(name) => self.preceded(name, assigned),
+            Step::Once => self.other_match(assigned),
             Step::NotExcluded(name) => self.excepted(name, assigned),
             Step::NotExplained => {
                 let (_, entity) = self.silent.unwrap_or((&self.rule.patterns[0], ""));
@@ -1346,6 +1378,27 @@ impl<'a> Case<'a> {
             }
         }
         Found::text("an event occurred")
+    }
+
+    /// Describes the match that already contains an event of a pattern with `once`.
+    fn other_match(&self, assigned: &[(usize, &str)]) -> Found {
+        let given = self.given(self.explainer.as_of);
+        let is_first = |found: &Match| self.is_first(self.rule.base(), found);
+        let found = matching::first_match_where(self.rule, &given, assigned, is_first);
+        let Some((event, used)) = found.as_ref().and_then(|found| self.used(found)) else {
+            return Found::text("another match contains the event");
+        };
+        let event = self.events[event].id();
+        let of = used.events.concat();
+        let ids: Vec<&str> = self.real(&of).map(Event::id).collect();
+        let text = format!("the match with {} contains {event}", ids.join(", "));
+        let Some(created) = used.created else {
+            return Found::text(text).with("events", ConditionValue::from_iter(ids));
+        };
+        let id = self.events[created].id();
+        Found::text(format!("the result {id} contains {event}"))
+            .with("events", ConditionValue::from_iter(ids))
+            .with("result", id)
     }
 
     /// Describes the result of a previous rule for the event of the pattern `name`.

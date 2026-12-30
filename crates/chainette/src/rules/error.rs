@@ -110,6 +110,11 @@ pub enum RuleProblem {
         /// The pattern at the end of the time limit.
         to: String,
     },
+    /// A pattern with [`Pattern::once`](crate::Pattern::once) does not select a single event.
+    OnceNotSingle(String),
+    /// A pattern has [`Pattern::once`](crate::Pattern::once), and the cause of the rule can be an
+    /// entity without an event.
+    OnceWithSilent(String),
     /// The period of the rule ends at or before its start.
     ReversedPeriod,
     /// The minimum count is zero. Use [`Pattern::none`](crate::Pattern::none) for
@@ -327,6 +332,13 @@ impl fmt::Display for RuleProblem {
             Self::IgnoredNumber(field) => write!(
                 f,
                 "`ignore` contains a number for the {field}, which requires a text in quotes"
+            ),
+            Self::OnceNotSingle(name) => {
+                write!(f, "event `{name}` has a count and cannot contain `once`")
+            }
+            Self::OnceWithSilent(name) => write!(
+                f,
+                "event `{name}` contains `once`, which a rule with a silent event does not support"
             ),
             Self::ReversedPeriod => {
                 f.write_str("the period in `valid` ends at or before its start")

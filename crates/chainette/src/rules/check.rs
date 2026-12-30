@@ -17,6 +17,7 @@ pub(super) fn rule(rule: &Rule, functions: &Functions) -> Vec<RuleError> {
         found.push(RuleProblem::ReversedPeriod);
     }
     silent(rule, &mut found);
+    once(rule, &mut found);
     errors(rule, found)
 }
 
@@ -450,6 +451,18 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
         });
         if !has_link {
             found.push(RuleProblem::SilentWithoutLink(name.clone()));
+        }
+    }
+}
+
+fn once(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    let has_silent = rule.patterns.iter().any(|pattern| pattern.silent);
+    for pattern in rule.patterns.iter().filter(|pattern| pattern.once) {
+        if !is_single(pattern) {
+            found.push(RuleProblem::OnceNotSingle(pattern.name.clone()));
+        }
+        if has_silent {
+            found.push(RuleProblem::OnceWithSilent(pattern.name.clone()));
         }
     }
 }

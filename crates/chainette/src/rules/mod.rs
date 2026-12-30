@@ -242,6 +242,7 @@ pub struct Pattern {
     pub(crate) limits: Vec<Limit>,
     pub(crate) quantity: Quantity,
     pub(crate) silent: bool,
+    pub(crate) once: bool,
 }
 
 impl Pattern {
@@ -253,6 +254,7 @@ impl Pattern {
             limits: Vec::new(),
             quantity,
             silent: false,
+            once: false,
         }
     }
 
@@ -296,6 +298,39 @@ impl Pattern {
     /// for the cause of a rule.
     pub fn or_silent(mut self) -> Self {
         self.silent = true;
+        self
+    }
+
+    /// Uses each event of the pattern for at most one match of the rule. The pattern must
+    /// select a single event, and the cause of the rule must have an event.
+    ///
+    /// If several matches contain the event, the match that is decided first has priority. Of
+    /// matches that are decided at the same time, the match with the shortest time between its
+    /// events has priority, followed by the match with the earlier events.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Event, Outcome, Pattern, Rule, RuleSet, TimeLimit, TimeSpan, Timestamp,
+    ///     Topology,
+    /// };
+    ///
+    /// let run = Rule::new("job-run", Outcome::emit("job_run", "start"))
+    ///     .event(Pattern::one("start").kind("started"))
+    ///     .event(Pattern::one("end").kind("completed").once())
+    ///     .time(TimeLimit::new("start", "end", TimeSpan::from_hours(1)));
+    /// let correlator = Correlator::new(RuleSet::builder().rule(run).build()?, Topology::default())?;
+    ///
+    /// let event = |id, kind, minute: i64| {
+    ///     Event::new(id, kind, "job-1", Timestamp::from_millis(minute * 60_000))
+    /// };
+    /// let events = [event("a", "started", 0), event("b", "started", 1), event("c", "completed", 2)];
+    /// let report = correlator.run(events, Timestamp::from_millis(7_200_000))?;
+    /// let created: Vec<&str> = report.created().iter().map(|one| one.event().id()).collect();
+    /// assert_eq!(created, ["job-run#b+c"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn once(mut self) -> Self {
+        self.once = true;
         self
     }
 }

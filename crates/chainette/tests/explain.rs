@@ -1433,3 +1433,179 @@ rules:
         json!({ "values": { "a": "1970-01-01T00:20:00Z" } })
     );
 }
+
+#[test]
+fn an_explanation_names_the_match_that_contains_the_event() {
+    let rules = "
+exceptions: [{ entities: [z], reason: test }]
+rules:
+  - id: run
+    events: [{ as: s, kind: started }, { as: e, kind: completed, once: true }]
+    relate: [{ same: entity, of: [s, e] }]
+    time: [{ from: s, to: e, max: 1h }]
+    emit: { kind: job_run, entity: s }
+  - id: cause
+    events: [{ as: s, kind: started, once: true }, { as: e, kind: completed, once: true }]
+    relate: [{ same: entity, of: [s, e] }]
+    time: [{ from: s, to: e, max: 1h }]
+    cause: s
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    let events = [
+        "a 0 started x",
+        "b 1 started x",
+        "c 2 completed x",
+        "k 0 started z",
+        "l 1 started z",
+        "m 2 completed z",
+    ];
+    let as_of = Timestamp::from_millis(7_200_000);
+    let explainer = correlator.explainer(events.map(event), as_of).unwrap();
+    assert!(explainer.explain("run", &["b", "c"]).unwrap().is_match());
+    assert!(explainer.explain("run", &["c"]).unwrap().is_match());
+    assert!(explainer.explain_result("run#b+c").unwrap().is_match());
+    assert!(explainer.explain("cause", &["b", "c"]).unwrap().is_match());
+    let by_event = "no other match of the rule contains the event of `e`";
+    let by_both = "no other match of the rule contains the event of `s` or `e`";
+    for (rule, ids, requirement, found) in [
+        ("run", ["a", "c"], by_event, "the result run#b+c contains c"),
+        (
+            "run",
+            ["k", "m"],
+            by_event,
+            "the match with l, m contains m",
+        ),
+        (
+            "cause",
+            ["a", "c"],
+            by_both,
+            "the match with b, c contains c",
+        ),
+    ] {
+        let explanation = explainer.explain(rule, &ids).unwrap();
+        let failed = explanation.failed().unwrap();
+        assert_eq!(
+            (failed.requirement(), failed.found()),
+            (requirement, Some(found))
+        );
+    }
+    let failed = explainer.explain("run", &["l", "m"]).unwrap();
+    let failed = failed.failed().unwrap().found().unwrap().to_owned();
+    assert_eq!(failed, "the exception `test` applies");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_values_contain_the_match_that_contains_the_event() {
+    use serde_json::json;
+    let rules = "
+rules:
+  - id: run
+    events: [{ as: s, kind: started }, { as: e, kind: completed, once: true }]
+    time: [{ from: s, to: e, max: 1h }]
+    emit: { kind: job_run, entity: s }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let events = ["a 0 started x", "b 1 started x", "c 2 completed x"].map(event);
+    let as_of = Timestamp::from_millis(7_200_000);
+    let correlator = correlator.unwrap();
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    let explanation = explainer.explain("run", &["a"]).unwrap();
+    let failed = serde_json::to_value(explanation.failed().unwrap()).unwrap();
+    assert_eq!(
+        (&failed["type"], &failed["entries"]),
+        (&json!("once"), &json!(["e"]))
+    );
+    assert_eq!(failed["expected"], json!({}));
+    assert_eq!(
+        failed["found"],
+        json!({ "events": ["b", "c"], "result": "run#b+c" })
+    );
+}
+
+/// An explanation of two events matches if a created event contains both.
+#[test]
+fn an_explanation_agrees_with_the_results_with_once() {
+    let rules = "
+rules:
+  - first_match:
+      - id: first
+        events: [{ as: a, kind: a, once: true }, { as: b, kind: b, once: true }]
+        relate: [{ same: entity, of: [a, b] }]
+        time: [{ from: a, to: b, min: -4m, max: 4m }]
+        emit: { kind: m, entity: a }
+      - id: second
+        events: [{ as: a, kind: a }, { as: b, kinds: [a, b], once: true }]
+        time: [{ from: a, to: b, max: 5m }]
+        emit: { kind: n, entity: a }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    let mut seed: u64 = 31;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let mut matched = [0; 2];
+    for _ in 0..40 {
+        let line = |i| {
+            let kind = ["a", "b"][random(2) as usize];
+            event(&format!("e{i} {} {kind} x{}", random(12), random(2)))
+        };
+        let events: Vec<Event> = (0..9).map(line).collect();
+        for as_of in [8, 60] {
+            let as_of = Timestamp::from_millis(as_of * 60_000);
+            let known = events.iter().filter(|event| event.at() <= as_of);
+            let known: Vec<Event> = known.cloned().collect();
+            let report = correlator.run(known.clone(), as_of).unwrap();
+            let explainer = correlator.explainer(known.clone(), as_of).unwrap();
+            for (number, rule) in ["first", "second"].into_iter().enumerate() {
+                for one in &known {
+                    for other in &known {
+                        let ids = [one.id(), other.id()];
+                        let mut created = report.created().iter();
+                        let is_found = created.any(|created| {
+                            let mut of = ids.iter();
+                            let contains = |id: &&str| {
+                                created.events().values().flatten().any(|event| event == id)
+                            };
+                            created.rule() == rule && of.all(contains)
+                        });
+                        let explanation = explainer.explain(rule, &ids).unwrap();
+                        assert_eq!(explanation.is_match(), is_found, "{ids:?} {explanation:?}");
+                        matched[number] += usize::from(is_found);
+                    }
+                }
+            }
+        }
+    }
+    assert!(matched.iter().all(|&matched| matched > 100), "{matched:?}");
+}
+
+/// `s` has a result of the previous rule, and `t` is part of the result with `c`.
+#[test]
+fn an_explanation_distinguishes_once_and_first_match() {
+    let rules = "
+rules:
+  - first_match:
+      - { id: first, events: [{ as: a, kind: k }], emit: { kind: m, entity: a } }
+      - id: second
+        events: [{ as: a, kinds: [a, k], once: true }, { as: b, kind: b }]
+        time: [{ from: a, to: b, max: 9m }]
+        emit: { kind: n, entity: a }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    let events = ["s 0 k x", "t 1 a y", "c 2 b z", "d 3 b z"].map(event);
+    let as_of = Timestamp::from_millis(3_600_000);
+    let explainer = correlator.explainer(events, as_of).unwrap();
+    let found = |ids: &[&str]| {
+        let explanation = explainer.explain("second", ids).unwrap();
+        explanation.failed().unwrap().found().unwrap().to_owned()
+    };
+    let used = "the result second#t+c contains t";
+    assert_eq!(found(&["t", "d"]), used);
+    assert_eq!(found(&["d"]), used);
+    assert_eq!(found(&["s", "d"]), "rule `first` has the result first#s");
+}

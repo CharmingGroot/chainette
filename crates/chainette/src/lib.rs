@@ -37,6 +37,7 @@ mod impact;
 #[cfg(feature = "serde")]
 mod json;
 mod matching;
+mod once;
 mod report;
 mod rules;
 mod select;

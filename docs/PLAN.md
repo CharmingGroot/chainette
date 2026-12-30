@@ -134,6 +134,7 @@ A module depends only on modules in the rows above.
 | `matching` | combinations of events that satisfy a rule |
 | `causes` | traversal of links and selection between causes |
 | `ids` | ids of created events and causes without an event |
+| `once` | events that only one match of a rule can use |
 | `correlate` | application of the rules and creation of the report |
 | `explain` | satisfied and failed conditions for given events or for a result |
 | `diff` | differences between two reports |

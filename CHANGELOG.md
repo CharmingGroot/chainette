@@ -70,6 +70,9 @@ chainette is at version 0.x.
 - `chainette`: `valid` in rule files, `Rule::valid_from` and `Rule::valid_until` limit a rule to
   the events of a period. `explain` contains the period as a condition (#62)
 - `chainette-cli`: `check`, `run`, `explain` and the HTML report list the disabled rules (#62)
+- `chainette`: `once: true` for an entry in rule files and `Pattern::once` use each event of the
+  entry for at most one match of the rule. `explain` names the match that already contains the
+  event (#63)
 
 ### Changed
 

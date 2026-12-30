@@ -168,6 +168,9 @@ pub enum ConditionType {
     Absent,
     /// The event occurred in the period of the rule.
     Valid,
+    /// No other match of the rule contains the event of a pattern with
+    /// [`Pattern::once`](crate::Pattern::once).
+    Once,
     /// No previous rule of `first_match` has a result.
     FirstMatch,
     /// No event at the entity explains the given events. The condition applies to a cause
@@ -195,6 +198,7 @@ impl fmt::Display for ConditionType {
             Self::Sum => "sum",
             Self::Absent => "absent",
             Self::Valid => "valid",
+            Self::Once => "once",
             Self::FirstMatch => "first_match",
             Self::Unexplained => "unexplained",
             Self::Exceptions => "exceptions",

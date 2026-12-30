@@ -148,6 +148,7 @@ the parameter of this name.
 | `not_matched` | diff | the events no longer satisfy the rule |
 | `not_selected` | explain | given events that no entry selects |
 | `of` | rule file | entries of a relation |
+| `once` | explain, rule file | each event of an entry is part of at most one match of the rule |
 | `origins` | topology file | entities from which reachability is evaluated |
 | `owner` | rule file | owner of a rule file |
 | `parts` | diff | names of the parts with a difference |
@@ -229,5 +230,4 @@ These names are defined in open issues and are also reserved:
 | Name | Place | Issue |
 |---|---|---|
 | `impact` | command | [Command for the impact of a failure](https://github.com/CharmingGroot/chainette/issues/57) |
-| `once` | rule file | [Use an event for only one match of a rule](https://github.com/CharmingGroot/chainette/issues/63) |
 | `unique_match` | rule file | [Report rules that unexpectedly match the same event](https://github.com/CharmingGroot/chainette/issues/64) |
