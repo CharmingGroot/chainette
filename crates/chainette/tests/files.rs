@@ -740,6 +740,18 @@ fn errors_in_a_group_have_a_line_and_a_reason() {
             ],
         ),
         (
+            format!(
+                "  - unique_match:\n    - {a}\n    - {}\n",
+                "{ id: a, events: [{ as: j, kind: k, count: { gte: 2 }, span: 5m }], emit: { kind: o, entity: j } }"
+            ),
+            vec![
+                "line 4: rule `a`: event `j` has a count and cannot provide the entity of a rule \
+                 in `first_match` or `unique_match`"
+                    .to_owned(),
+                "line 4: rule `a`: another rule has the same id".to_owned(),
+            ],
+        ),
+        (
             "  - first_match:\n".to_owned(),
             vec!["line 2: expected a list".to_owned()],
         ),
