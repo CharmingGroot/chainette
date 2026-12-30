@@ -101,12 +101,18 @@ rules:
     time: [{ from: cause, to: effect, min: -45s, max: 3m }]
     cause: cause
 
+  # A caller waits only if the service itself is slow or fails.
   - id: exhausted-affects-callers
     events:
       - { as: cause, kind: exhausted }
+      - { as: own, kinds: [slow, errors, connection_slow, calls_failed], count: { gte: 1 } }
       - { as: effect, kinds: [slow, errors, connections_high, calls_failed], count: { gte: 1 } }
-    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
-    time: [{ from: cause, to: effect, min: -45s, max: 3m }]
+    relate:
+      - { same: entity, of: [cause, own] }
+      - { linked: calls, from: effect, to: cause, hops: 4 }
+    time:
+      - { from: cause, to: own, min: -45s, max: 3m }
+      - { from: cause, to: effect, min: -45s, max: 3m }
     cause: cause
 
   # Services on the same machine share its resources.

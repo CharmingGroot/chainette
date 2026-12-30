@@ -95,11 +95,11 @@ cargo run --release -p chainette-eval -- application \
 
 The recordings of RE1 require `--usual-time 5`, because their faults start earlier.
 
-The rules and the limits were written with all 240 recordings of OB and TT in RE2 and RE3, so that
-their results for these recordings do not show how often they are correct for others. The reader
-was completed with 39 recordings of the other parts: all recordings of the pairs of service and
-fault for which the SHA-256 hash of `<service>_<fault>` is smallest, two pairs for each application
-in RE1 and for RE2-SS, and one pair for RE3-SS. The other 456 recordings were not used.
+The rules and the limits were written with all 240 recordings of OB and TT in RE2 and RE3 and with
+39 recordings of the other parts, so that their results for these recordings do not show how often
+they are correct for others. The 39 recordings are all recordings of the pairs of service and fault
+for which the SHA-256 hash of `<service>_<fault>` is smallest: two pairs for each application in RE1
+and for RE2-SS, and one pair for RE3-SS. The other 456 recordings were not used.
 The first version was written with 43 of the recordings and evaluated on the other 197. The
 [result](../../docs/EVALUATION.md) contains the commit of this version.
 
