@@ -1,0 +1,112 @@
+# Processing time
+
+This document contains the time and the peak memory of `chainette run` for the examples and for up
+to 100,000 synthetic events. 100,000 events at 500 entities within one day require 0.7 s and
+about 200 MB with ten rules.
+
+## Conditions
+
+- Apple M4 with 16 GB of memory, Rust 1.96.0, version 0.6.0 (2026-12-30).
+- The time includes the start of the command, reading the files and writing the report as JSON to
+  a file.
+- Each value is the median of 11 runs after one run that is not counted. The range contains all 11 runs.
+- The default limit of 1,000,000 comparisons for each rule applies.
+
+## Workload
+
+[`scripts/timing.py`](../scripts/timing.py) creates the events, the topology and the rules. Each
+call creates the same files.
+
+- The events are distributed evenly over one day and over the entities, with ten kinds. The
+  events are independent of each other, so that all incidents are coincidences.
+- The entities are web servers, services and databases in racks of about 25. Each web server uses two
+  services, and each service uses two databases. Each rack has a switch with two paths to the
+  gateway. The switches are additional entities.
+- The ten rules use different parts of the rule format, see [rules](#rules).
+
+## Events
+
+500 entities, ten rules:
+
+| Events | Time | Range | Peak memory |
+|---|---|---|---|
+| 10,000 | 0.074 s | 0.072 to 0.074 s | 27 MB |
+| 25,000 | 0.164 s | 0.162 to 0.168 s | 54 MB |
+| 50,000 | 0.331 s | 0.320 to 0.341 s | 102 MB |
+| 100,000 | 0.725 s | 0.706 to 0.729 s | 202 MB |
+
+## Entities
+
+100,000 events, ten rules:
+
+| Entities | Time | Range | Peak memory | Incidents | Created events |
+|---|---|---|---|---|---|
+| 100 | 2.098 s | 2.070 to 2.107 s | 249 MB | 4,149 | 3,540 |
+| 500 | 0.712 s | 0.705 to 0.739 s | 201 MB | 6,028 | 7,459 |
+| 2,000 | 0.827 s | 0.818 to 0.836 s | 193 MB | 2,302 | 5,619 |
+| 10,000 | 1.598 s | 1.575 to 1.607 s | 201 MB | 388 | 4,995 |
+
+- With fewer entities, more events occur at each entity, and a rule compares each event with more
+  other events.
+- With 10,000 entities, the rule with `cut_off` requires the largest part of the additional time.
+
+## Rules
+
+100,000 events, 500 entities, one rule in each run. The first row is the time for reading the files
+and writing the report.
+
+| Rule | Parts | Time | Range | Peak memory |
+|---|---|---|---|---|
+| `no-matching-event` | none, the rule selects no event | 0.220 s | 0.217 to 0.222 s | 148 MB |
+| `restart-loop` | `count` and `span` at one entity | 0.226 s | 0.212 to 0.236 s | 150 MB |
+| `disk-peak-without-batch` | absence of an event | 0.279 s | 0.271 to 0.285 s | 165 MB |
+| `disk-peak-slows-users` | `linked` with 2 hops, `count` with `distinct` | 0.297 s | 0.291 to 0.302 s | 164 MB |
+| `change-causes-errors` | `same: entity` for two entries | 0.274 s | 0.263 to 0.285 s | 159 MB |
+| `errors-spread-to-users` | `linked` for two entries | 0.305 s | 0.300 to 0.317 s | 159 MB |
+| `errors-in-rack` | `count` and `span` in a group | 0.263 s | 0.261 to 0.265 s | 161 MB |
+| `failure-cuts-off` | `cut_off` with a cause without an event | 0.282 s | 0.276 to 0.291 s | 159 MB |
+| `load-stands-out` | `peers` | 0.266 s | 0.263 to 0.272 s | 158 MB |
+| `large-transfer` | `sum` and `span` | 0.244 s | 0.243 to 0.247 s | 157 MB |
+| `change-spreads-in-rack` | `same` for a group, `different` | 0.272 s | 0.268 to 0.275 s | 157 MB |
+
+## Many events at one entity
+
+All events have the same kind and occur at one entity within 20 minutes. The rule counts the
+events within 10 minutes before and after each event.
+
+| Events | Time | Range | Peak memory | Rule |
+|---|---|---|---|---|
+| 500 | 0.081 s | 0.079 to 0.086 s | 28 MB | applied |
+| 1,000 | 0.309 s | 0.303 to 0.316 s | 80 MB | applied |
+| 2,000 | 0.278 s | 0.264 to 0.280 s | 19 MB | skipped |
+| 8,000 | 0.400 s | 0.395 to 0.413 s | 30 MB | skipped |
+
+The number of comparisons grows with the square of the number of events. With 2,000 events, the
+rule exceeds the limit and is listed in the report as skipped. The time and the memory remain
+limited, because the rule stops at this point. The section
+[skipped rules](RULES.md#skipped-rules) describes how to reduce the number of comparisons.
+
+## Examples
+
+| Example | Events | Time | Peak memory |
+|---|---|---|---|
+| `factory` | 19 | 0.005 s | 6 MB |
+| `jobs` | 11 | 0.005 s | 6 MB |
+| `network` | 11 | 0.005 s | 6 MB |
+| `orders` | 18 | 0.005 s | 6 MB |
+| `servers` | 14 | 0.004 s | 5 MB |
+
+## Limits
+
+- The times apply to these rules and events. More matches, longer time limits and more events
+  at one entity increase the time.
+- The events are synthetic and evenly distributed. Events that occur in bursts require more
+  comparisons.
+- An application that uses the library does not require the time for reading and writing files.
+
+## Reproduction
+
+```sh
+cargo build --release -p chainette-cli
+python3 scripts/timing.py examples events entities rules dense
+```

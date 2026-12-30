@@ -107,6 +107,7 @@ are computed in advance and represented by a separate event kind.
 | `docs/CLI.md` | reference for the command line, event files and results | step 5 |
 | `docs/SERVER.md` | reference for the HTTP service | step 7 |
 | `docs/NAMES.md` | names that are in use, and rules for new names | step 7 |
+| `docs/PERFORMANCE.md` | time and memory for the examples and for synthetic events | step 7 |
 | `docs/EVALUATION.md` | results of evaluations with known causes | step 8 |
 | `plugins/chainette` | instructions for AI agents, with copies of `docs/RULES.md` and `docs/CLI.md` | step 7 |
 | `examples/` | synthetic rules, events and expected results from five domains | step 3 |
