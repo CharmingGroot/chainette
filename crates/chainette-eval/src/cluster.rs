@@ -130,6 +130,7 @@ struct Truth {
 #[derive(Deserialize)]
 struct TruthGroup {
     kind: String,
+    name: Option<String>,
     #[serde(default)]
     filter: Vec<String>,
     namespace: Option<String>,
@@ -460,13 +461,14 @@ impl Cluster {
 }
 
 impl TruthGroup {
-    /// Returns whether a pattern of the group describes the entity. The patterns are regular
-    /// expressions for the names of the objects, such as `checkout\b` or `checkout-.*`.
+    /// Returns whether the name or a pattern of the group describes the entity. The patterns are
+    /// regular expressions for the names of the objects, such as `checkout\b` or `checkout-.*`.
     fn contains(&self, entity: &str) -> bool {
         let (namespace, name) = entity.split_once('/').unwrap_or_default();
         let is_same = self.namespace.as_deref().is_none_or(|own| own == namespace);
-        is_same
-            && self.filter.iter().any(|filter| {
+        let is_named = self.name.as_deref() == Some(name);
+        let is_included = is_named
+            || self.filter.iter().any(|filter| {
                 let pattern = filter.trim_start_matches('^').trim_end_matches('$');
                 let end = ["\\b", "-.*", ".*"].into_iter();
                 let pattern = end
@@ -474,10 +476,11 @@ impl TruthGroup {
                     .next()
                     .unwrap_or(pattern);
                 match pattern.strip_prefix(".*") {
-                    Some(end) => name.ends_with(end),
+                    Some(part) => name.contains(part),
                     None => name == pattern,
                 }
-            })
+            });
+        is_same && is_included
     }
 }
 
@@ -814,6 +817,7 @@ mod tests {
         let contains = |filter: &str, entity: &str| {
             let group = TruthGroup {
                 kind: "Pod".to_owned(),
+                name: Some("named".to_owned()),
                 filter: vec![filter.to_owned()],
                 namespace: Some("shop".to_owned()),
                 root_cause: true,
@@ -826,7 +830,10 @@ mod tests {
             assert!(!contains(filter, "other/web"), "{filter}");
         }
         assert!(contains(".*cart-.*", "shop/web-cart"));
+        assert!(contains(".*cart", "shop/web-cart-delay"));
         assert!(!contains(".*cart-.*", "shop/web"));
+        assert!(contains("web", "shop/named"));
+        assert!(!contains("web", "other/named"));
     }
 
     #[test]
