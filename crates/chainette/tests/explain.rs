@@ -1331,10 +1331,11 @@ rules:
 
 #[test]
 fn an_explanation_names_a_disabled_rule_and_the_period() {
-    let topology = "{ origins: [noc], links: [[noc, feeds, x], [noc, feeds, y]] }";
+    let topology = "{ origins: [noc], links: [[noc, feeds, x], [noc, feeds, y], [noc, feeds, z]] }";
     let valid = "valid: { from: 1970-01-01T00:10:00Z, until: 1970-01-01T00:20:00Z }";
     let rules = format!(
         "
+exceptions: [{{ entities: [z], reason: test }}]
 rules:
   - {{ id: off, enabled: false, events: [{{ as: j, kind: job }}], emit: {{ kind: o, entity: j }} }}
   - {{ id: job, {valid}, events: [{{ as: j, kind: job }}], emit: {{ kind: p, entity: j }} }}
@@ -1342,7 +1343,7 @@ rules:
     {valid}
     events:
       - {{ as: d, kind: device_down, silent: allowed }}
-      - {{ as: u, kind: unreachable }}
+      - {{ as: u, kind: unreachable, count: {{ gte: 1 }} }}
     relate: [{{ cut_off: feeds, from: d, to: u }}]
     time: [{{ from: d, to: u, max: 5m }}]
     cause: d
@@ -1355,6 +1356,10 @@ rules:
         "b 10 job x",
         "u 9 unreachable x",
         "v 12 unreachable y",
+        "later-u 13 unreachable x",
+        "later-v 14 unreachable y",
+        "w 12 unreachable z",
+        "later-w 14 unreachable z",
     ];
     let as_of = Timestamp::from_millis(3_600_000);
     let explainer = correlator.explainer(events.map(event), as_of).unwrap();
@@ -1384,11 +1389,17 @@ rules:
         );
         assert_eq!(explanation.failed().is_none(), is_match);
     }
-    for (entity, id, time, is_match) in [("x", "u", "09", false), ("y", "v", "12", true)] {
-        let explanation = explainer.explain_silent("down", entity, &[id]).unwrap();
+    for (entity, given, first, is_match) in [
+        ("x", "u", "u: 1970-01-01T00:09:00Z", false),
+        ("y", "v", "v: 1970-01-01T00:12:00Z", true),
+        ("z", "later-w", "w: 1970-01-01T00:12:00Z", false),
+    ] {
+        let explanation = explainer.explain_silent("down", entity, &[given]).unwrap();
         let requirement = format!("the first event that `d` explains occurs {period}");
-        let found = format!("{id}: 1970-01-01T00:{time}:00Z");
-        assert_eq!(of_period(&explanation), (requirement, found, is_match));
+        assert_eq!(
+            of_period(&explanation),
+            (requirement, first.to_owned(), is_match)
+        );
     }
 }
 
