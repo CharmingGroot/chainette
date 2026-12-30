@@ -10,6 +10,7 @@ use chainette::{Correlator, Event, RuleSet, Timestamp};
 use sha2::{Digest, Sha256};
 
 mod application;
+mod calls;
 mod case;
 mod cluster;
 mod network;
@@ -26,8 +27,8 @@ Applies the rules to datasets with known causes and prints the number of correct
 Formats:
   network                     Synthetic networks
   cluster                     Recordings of a Kubernetes cluster with one fault
-  application                 Recorded metrics of the services of an application with one
-                              fault
+  application                 Recorded metrics and calls of the services of an application
+                              with one fault
 
 Options:
   --interval <minutes>        Time between the starts of two faults. The default is the

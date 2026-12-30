@@ -68,3 +68,120 @@ rules:
     relate: [{ linked: calls, from: cause, to: effect }]
     time: [{ from: cause, to: effect, min: -1m, max: 1m }]
     cause: cause
+
+  - id: slow-alone-affects-itself
+    events:
+      - { as: cause, kind: slow_alone }
+      - { as: effect, kind: slow, count: { gte: 1 } }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: 0s, max: 1m }]
+    cause: cause
+
+  # An `excess` of 1 is the limit for an event, and larger numbers are larger changes.
+  - id: exhausted
+    events:
+      - { as: use, kinds: [cpu_high, memory_high, disk_busy], value: { excess: { gte: 3 } } }
+    emit: { kind: exhausted, entity: use, at: use, keep: [excess] }
+
+  - id: exhausted-affects-itself
+    events:
+      - { as: cause, kind: exhausted }
+      - as: effect
+        kinds:
+          - cpu_high
+          - memory_high
+          - disk_busy
+          - connections_high
+          - slow
+          - errors
+          - connection_slow
+          - calls_failed
+        count: { gte: 1 }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -45s, max: 3m }]
+    cause: cause
+
+  - id: exhausted-affects-callers
+    events:
+      - { as: cause, kind: exhausted }
+      - { as: effect, kinds: [slow, errors, connections_high, calls_failed], count: { gte: 1 } }
+    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -45s, max: 3m }]
+    cause: cause
+
+  # Services on the same machine share its resources.
+  - id: exhausted-affects-machine
+    events:
+      - { as: cause, kind: exhausted }
+      - { as: effect, kinds: [slow, errors, cpu_high], count: { gte: 1 } }
+    relate:
+      - { same: { group: machine }, of: [cause, effect] }
+      - { different: entity, of: [cause, effect] }
+      - { value: excess, of: effect, lt: { value: excess, of: cause } }
+    time: [{ from: cause, to: effect, min: -30s, max: 3m }]
+    cause: cause
+
+  # If the connections to several services are slow, the network of the service is slow.
+  - id: network-slow
+    events:
+      - as: connection
+        kind: connection_slow
+        count: { gte: 2, distinct: peer }
+        span: 1m
+    relate: [{ same: entity, of: [connection] }]
+    emit: { kind: network_slow, entity: connection }
+
+  - id: network-affects-itself
+    events:
+      - { as: cause, kind: network_slow }
+      - as: effect
+        kinds: [connection_slow, slow, errors, connections_high, memory_high, calls_failed]
+        count: { gte: 1 }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -3m, max: 3m }]
+    cause: cause
+
+  - id: network-affects-callers
+    events:
+      - { as: cause, kind: network_slow }
+      - { as: effect, kinds: [slow, errors, connections_high, calls_failed], count: { gte: 1 } }
+    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -3m, max: 3m }]
+    cause: cause
+
+  - id: network-affects-callees
+    events:
+      - { as: cause, kind: network_slow }
+      - { as: effect, kinds: [slow, errors], count: { gte: 1 } }
+    relate: [{ linked: calls, from: cause, to: effect }]
+    time: [{ from: cause, to: effect, min: -3m, max: 3m }]
+    cause: cause
+
+  - id: service-failed
+    events: [{ as: failed, kind: calls_failed }]
+    emit: { kind: service_failed, entity: failed, at: failed }
+
+  - id: failure-affects-itself
+    events:
+      - { as: cause, kind: service_failed }
+      - as: effect
+        kinds:
+          - calls_failed
+          - slow
+          - errors
+          - connections_high
+          - memory_high
+          - cpu_high
+          - disk_busy
+        count: { gte: 1 }
+    relate: [{ same: entity, of: [cause, effect] }]
+    time: [{ from: cause, to: effect, min: -1m, max: 3m }]
+    cause: cause
+
+  - id: failure-affects-callers
+    events:
+      - { as: cause, kind: service_failed }
+      - { as: effect, kinds: [slow, errors, connections_high, calls_failed], count: { gte: 1 } }
+    relate: [{ linked: calls, from: effect, to: cause, hops: 4 }]
+    time: [{ from: cause, to: effect, min: -1m, max: 3m }]
+    cause: cause
