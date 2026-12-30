@@ -177,7 +177,7 @@ limits, and which events remain unexplained.
 - **Time of created events.** A created event has the time at which all conditions were
   satisfied. For `count: { gte: 3 }`, this is the time of the third event. An effect that
   occurs before this time requires a negative `min`.
-- **Conditions without a key**, such as comparing the values of two events, require a
+- **Conditions without a key**, such as the difference or the ratio of two values, require a
   Rust function, which the command does not support. Compute the condition before the
   events are passed to chainette, or tell the user about the limitation.
 
