@@ -519,6 +519,33 @@ impl Relation {
     }
 }
 
+/// The minimum share of the related entities that have an event of the counted pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Share {
+    pub(crate) relation: Relation,
+    /// The minimum is `part` divided by `of`. A percentage is a part of 100.
+    pub(crate) part: u32,
+    pub(crate) of: u32,
+}
+
+impl Share {
+    /// Returns the minimum number of entities, given the number of all related entities.
+    pub(crate) fn of_total(&self, total: usize) -> usize {
+        let part = (total as u64).saturating_mul(self.part.into());
+        let part = part.div_ceil(self.of.into());
+        usize::try_from(part).unwrap_or(usize::MAX)
+    }
+
+    /// Returns the names of the patterns in the relation.
+    pub(crate) fn names(&self) -> Vec<&String> {
+        match &self.relation {
+            Relation::Same { of, .. } => of.iter().collect(),
+            Relation::Linked { from, to, .. } => vec![from, to],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// A limit for the time between two events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeLimit {
@@ -611,6 +638,8 @@ pub struct Rule {
     pub(crate) version: u32,
     pub(crate) patterns: Vec<Pattern>,
     pub(crate) relations: Vec<Relation>,
+    /// The minimum percentages for some of the relations.
+    pub(crate) shares: Vec<Share>,
     pub(crate) times: Vec<TimeLimit>,
     pub(crate) outcome: Outcome,
     /// The name of the value that is compared if several causes are equal.
@@ -629,6 +658,7 @@ impl Rule {
             version: 1,
             patterns: Vec::new(),
             relations: Vec::new(),
+            shares: Vec::new(),
             times: Vec::new(),
             outcome,
             prefer_largest: None,
@@ -783,6 +813,57 @@ impl Rule {
     pub fn relate(mut self, relation: Relation) -> Self {
         self.relations.push(relation);
         self
+    }
+
+    /// Adds a relation that at least `percent` percent of the related entities must satisfy.
+    ///
+    /// The relation is [`Relation::Linked`] or [`Relation::Same`] with a [`Field::Group`], and it
+    /// refers to exactly one pattern with a count. For a link relation, the related entities are
+    /// all entities that are linked to the entity of the other pattern. For a group, they are all
+    /// members of the group. Entities without an event are included. `percent` is between 1 and
+    /// 100.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Count, Event, Outcome, Pattern, Relation, Rule, RuleSet, TimeLimit, TimeSpan,
+    ///     Timestamp, Topology,
+    /// };
+    ///
+    /// let rule = Rule::new("voltage-drop-stops-machines", Outcome::cause("drop"))
+    ///     .event(Pattern::one("drop").kind("voltage_drop"))
+    ///     .event(Pattern::many("stop", Count::at_least(1)).kind("machine_stopped"))
+    ///     .relate_min_percent(Relation::linked("feeds", "drop", "stop"), 50)
+    ///     .time(TimeLimit::new("drop", "stop", TimeSpan::from_mins(5)));
+    /// let rules = RuleSet::builder().rule(rule).build()?;
+    /// let topology = Topology::builder()
+    ///     .link("power-a", "feeds", "press-1")
+    ///     .link("power-a", "feeds", "press-2")
+    ///     .link("power-b", "feeds", "saw-1")
+    ///     .link("power-b", "feeds", "saw-2")
+    ///     .link("power-b", "feeds", "saw-3")
+    ///     .build()?;
+    ///
+    /// let event = |id: &str, kind: &str, entity: &str, minute: i64| {
+    ///     Event::new(id, kind, entity, Timestamp::from_millis(minute * 60_000))
+    /// };
+    /// let events = [
+    ///     event("e1", "voltage_drop", "power-a", 0),
+    ///     event("e2", "voltage_drop", "power-b", 0),
+    ///     event("e3", "machine_stopped", "press-1", 1),
+    ///     event("e4", "machine_stopped", "saw-1", 1),
+    /// ];
+    /// let report = Correlator::new(rules, topology)?.run(events, Timestamp::from_millis(600_000))?;
+    /// assert_eq!(report.incidents().len(), 1);
+    /// assert_eq!(report.incidents()[0].selected()[0].entity(), "power-a");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn relate_min_percent(mut self, relation: Relation, percent: u32) -> Self {
+        self.shares.push(Share {
+            relation: relation.clone(),
+            part: percent,
+            of: 100,
+        });
+        self.relate(relation)
     }
 
     /// Adds a time limit. All time limits must be satisfied.

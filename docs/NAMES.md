@@ -140,6 +140,7 @@ the parameter of this name.
 | `meta` | rule file | information about a rule file |
 | `min` | rule file | shortest time of a time limit |
 | `min_ms` | explain | `min` in milliseconds |
+| `min_percent` | explain, rule file | smallest percentage of the related entities that have an event |
 | `missing` | explain | entities without a path to the other entity of a relation |
 | `missing_events` | diff | the current report does not contain the events |
 | `missing_field` | report | warning: no event has the field |
@@ -195,6 +196,7 @@ the parameter of this name.
 | `timeout` | service option | time limit of a request |
 | `to` | explain, rule file, topology file | end of a time limit, a relation or a link |
 | `topology` | option, service option | path of the topology file, or of the directory with topology files |
+| `total` | explain | number of all related entities |
 | `type` | diff, explain, rule file | type of a rule file, of a condition or of a removal |
 | `unchanged` | diff | continued results without a difference |
 | `undirected` | topology file | kinds of links that apply in both directions |

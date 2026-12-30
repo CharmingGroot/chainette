@@ -363,6 +363,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 | `function` | relation `function` | `name` | `rejected` if failed |
 | `count` | number of events or of distinct values | `gte`, `distinct`, `within_ms` | `count`, `values` |
 | `sum` | sum of a value | `value`, `gte`, `within_ms` | `sum` |
+| `min_percent` | percentage of the related entities, given as `min_percent` of a relation | `gte`, and the values of the relation | `count`, `total` |
 | `absent` | entry with `count: 0` | `kinds`, `tags`, `values` | `events` or `until` if failed |
 | `first_match` | no previous rule has a result | | `rule` and `result`, or `until` if failed |
 | `once` | no other match of the rule contains the event of an entry with `once` | | `events` of the other match, and its `result`, if failed |
@@ -380,6 +381,8 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 - `missing` lists for each entity at `from` the entities at `to` without a path, or the
   entities that a failure does not cut off.
 - `count` and `sum` of a failed condition are the largest numbers that a combination reaches.
+- `count` of `min_percent` is the number of entities with an event, and `total` is the number of
+  all related entities.
 - `until` is the time at which the condition can be confirmed if no further events occur.
 - `once` has no `result` if the other match is a cause or if an exception excludes its result.
 - `first_match` has no `result` if an exception excludes the result of the previous rule.

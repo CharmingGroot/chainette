@@ -166,6 +166,9 @@ pub enum ConditionType {
     Count,
     /// The minimum of a sum.
     Sum,
+    /// The minimum percentage of the related entities, set with
+    /// [`Rule::relate_min_percent`](crate::Rule::relate_min_percent).
+    MinPercent,
     /// No event matches an entry with `count: 0`.
     Absent,
     /// The event occurred in the period of the rule.
@@ -199,6 +202,7 @@ impl fmt::Display for ConditionType {
             Self::Function => "function",
             Self::Count => "count",
             Self::Sum => "sum",
+            Self::MinPercent => "min_percent",
             Self::Absent => "absent",
             Self::Valid => "valid",
             Self::Once => "once",

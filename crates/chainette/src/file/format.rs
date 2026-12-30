@@ -287,6 +287,7 @@ struct RelationEntry {
     lte: Option<EventValueEntry>,
     linked: Option<String>,
     hops: Option<Given<u32>>,
+    min_percent: Option<Given<u32>>,
     cut_off: Option<String>,
     from: Option<String>,
     to: Option<String>,
@@ -430,16 +431,18 @@ impl RuleEntry {
             .into_iter()
             .map(|event| event.into_pattern(&mut context))
             .collect();
-        let relations: Vec<Relation> = self
+        let relations: Vec<(Relation, Option<u32>)> = self
             .relate
             .into_iter()
-            .filter_map(|relation| {
+            .filter_map(|mut relation| {
+                let percent = relation.min_percent.take();
+                let percent = percent.map(|percent| context.value(percent));
                 let relation = relation.into_relation(&mut context);
                 if relation.is_none() {
                     let problem = FileProblem::RelationForm(self.id.clone());
                     context.found.push(problem);
                 }
-                relation
+                Some((relation?, percent))
             })
             .collect();
         let limits: Vec<TimeLimit> = self
@@ -484,7 +487,12 @@ impl RuleEntry {
             rule = rule.valid_until(until);
         }
         rule = patterns.into_iter().fold(rule, Rule::event);
-        rule = relations.into_iter().fold(rule, Rule::relate);
+        rule = relations
+            .into_iter()
+            .fold(rule, |rule, (relation, percent)| match percent {
+                Some(percent) => rule.relate_min_percent(relation, percent),
+                None => rule.relate(relation),
+            });
         rule = limits.into_iter().fold(rule, Rule::time);
         Ok(rule)
     }

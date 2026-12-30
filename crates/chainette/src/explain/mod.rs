@@ -9,7 +9,7 @@ use crate::budget::Budget;
 use crate::correlate::{Applied, Previous, decision, first_result};
 use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::once::Used;
-use crate::rules::{Period, Range, Sum};
+use crate::rules::{Period, Range, Share, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
     Correlator, Count, Disabled, Errors, Event, EventError, EventValue, Exception, Field, Outcome,
@@ -252,6 +252,7 @@ enum Step<'a> {
     Relation(&'a Relation),
     Count(&'a Pattern, &'a Count),
     Sum(&'a Pattern, &'a Count, &'a Sum),
+    MinPercent(&'a Share),
     Absent(&'a Pattern),
     /// The event of the pattern occurred in the period of the rule. For a cause without an
     /// event, the condition applies to the first explained event.
@@ -359,7 +360,7 @@ impl<'a> Case<'a> {
                 continue;
             }
             let events = match step {
-                Step::Count(..) | Step::Sum(..) => all,
+                Step::Count(..) | Step::Sum(..) | Step::MinPercent(_) => all,
                 Step::Valid(_) if self.silent.is_some() => all,
                 _ => events,
             };
@@ -423,6 +424,7 @@ impl<'a> Case<'a> {
             let sums = count.sums.iter();
             steps.extend(sums.map(|sum| Step::Sum(pattern, count, sum)));
         }
+        steps.extend(self.rule.shares.iter().map(Step::MinPercent));
         steps.extend(absent.into_iter().map(Step::Absent));
         if let Outcome::Emit { entity, .. } = &self.rule.outcome
             && !self.previous.is_empty()
@@ -698,6 +700,11 @@ impl<'a> Case<'a> {
                 .iter()
                 .any(|step| matches!(step, Step::Relation(of) if *of == relation)),
         });
+        rule.shares.retain(|share| {
+            steps
+                .iter()
+                .any(|step| matches!(step, Step::MinPercent(of) if *of == share))
+        });
         rule
     }
 
@@ -756,6 +763,22 @@ impl<'a> Case<'a> {
                 pattern.name,
                 within(count)
             ),
+            Step::MinPercent(share) => {
+                let related = match &share.relation {
+                    Relation::Linked { kind, from, to, .. } => {
+                        let counted = self.counted(share);
+                        let other = if from == counted { to } else { from };
+                        format!("entities that are linked to `{other}` by `{kind}`")
+                    }
+                    Relation::Same { field, .. } => format!("members of the {field}"),
+                    _ => "entities".to_owned(),
+                };
+                format!(
+                    "`{}` occurs at {} percent or more of the {related}",
+                    self.counted(share),
+                    share.part
+                )
+            }
             Step::Absent(pattern) => format!(
                 "no event matches `{}` with its relations and time limits",
                 pattern.name
@@ -831,6 +854,11 @@ impl<'a> Case<'a> {
                     ("within_ms", count.within.map(Into::into)),
                 ];
                 (ConditionType::Sum, vec![&pattern.name], values(expected))
+            }
+            Step::MinPercent(share) => {
+                let (_, names, mut expected) = related(&share.relation);
+                expected.insert("gte".to_owned(), share.part.into());
+                (ConditionType::MinPercent, names, expected)
             }
             Step::Absent(pattern) => (
                 ConditionType::Absent,
@@ -931,6 +959,10 @@ impl<'a> Case<'a> {
                     sum_found(total.to_string(), total)
                 })
             }
+            Step::MinPercent(share) => {
+                let share = self.share_of(share, self.rule, |name| of(&name.to_owned()).to_vec());
+                share.map_or_else(Found::default, |share| share_found("", share))
+            }
             Step::Valid(_) if self.silent.is_some() => {
                 let first = self.first(events.values().flatten().copied());
                 self.times(first.as_slice())
@@ -1013,6 +1045,9 @@ impl<'a> Case<'a> {
                         sum_found(format!("at most {sum}"), sum)
                     },
                 ),
+            Step::MinPercent(share) => self
+                .largest_share(share, steps, assigned)
+                .map_or_else(others, |share| share_found("at most ", share)),
             Step::Absent(pattern) => self.present(pattern, steps, assigned),
             Step::Valid(name) => {
                 let given = match self.silent {
@@ -1076,6 +1111,73 @@ impl<'a> Case<'a> {
             .iter()
             .map(|event| (event.id().to_owned(), event.at().into()));
         Found::text(text.join(", ")).with("values", ConditionValue::Map(times.collect()))
+    }
+
+    /// Returns the name of the pattern whose events determine the share.
+    fn counted(&self, share: &'a Share) -> &'a str {
+        let is_counted = |name: &&&String| {
+            let pattern = self.rule.pattern(name);
+            pattern.is_some_and(|pattern| matches!(pattern.quantity, Quantity::Many(_)))
+        };
+        share
+            .names()
+            .iter()
+            .find(is_counted)
+            .map_or("", |name| name)
+    }
+
+    /// Returns the number of entities with an event and the number of related entities.
+    fn share_of(
+        &self,
+        share: &Share,
+        rule: &Rule,
+        of: impl Fn(&str) -> Vec<usize>,
+    ) -> Option<(usize, usize)> {
+        let events = |name: &str| of(name).into_iter().map(|i| self.events[i]).collect();
+        let settings = self.settings(self.explainer.as_of);
+        let (entities, total) = matching::share_of(share, rule, events, settings)?;
+        Some((entities.len(), total))
+    }
+
+    /// Returns the largest share that the events reach, as the number of entities with an event
+    /// and the number of related entities.
+    fn largest_share(
+        &self,
+        share: &Share,
+        steps: &[Step<'_>],
+        assigned: &[(usize, &str)],
+    ) -> Option<(usize, usize)> {
+        let mut rule = self.partial(steps);
+        let position = rule.shares.iter().position(|of| of == share)?;
+        let mut total = |part: usize, of: usize| {
+            rule.shares[position].part = u32::try_from(part).ok()?;
+            rule.shares[position].of = u32::try_from(of).ok()?;
+            let given = self.given(self.explainer.as_of);
+            let found = matching::first_match(&rule, &given, assigned)?;
+            let of_pattern = |name: &str| {
+                let mut patterns = rule.patterns.iter().zip(&found.events);
+                let events = patterns.find(|(pattern, _)| pattern.name == name);
+                events.map_or_else(Vec::new, |(_, events)| events.clone())
+            };
+            Some(self.share_of(share, &rule, of_pattern)?.1)
+        };
+        let mut all = total(0, 1)?;
+        loop {
+            let (mut low, mut high) = (0, all + 1);
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                if total(middle, all).is_some() {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let next = total(low, all)?;
+            if next == all {
+                return Some((low, all));
+            }
+            all = next;
+        }
     }
 
     /// Returns the largest minimum that the sum would reach with the events of
@@ -1666,6 +1768,12 @@ fn describe(relation: &Relation) -> String {
             format!("function `{name}` returns `true` for {}", of.join(", "))
         }
     }
+}
+
+fn share_found(prefix: &str, (entities, total): (usize, usize)) -> Found {
+    Found::text(format!("{prefix}{entities} of {total} entities"))
+        .with("count", entities)
+        .with("total", total)
 }
 
 fn quoted<T: AsRef<str>>(names: &BTreeSet<T>) -> String {
