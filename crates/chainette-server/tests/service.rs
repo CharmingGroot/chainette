@@ -186,14 +186,14 @@ fn encoded(text: &str) -> String {
 #[test]
 fn responses_are_identical_to_the_output_of_the_command() {
     let mut options = Vec::new();
-    let examples = ["factory", "network", "orders", "servers"].map(|name| {
+    let examples = ["factory", "jobs", "network", "orders", "servers"].map(|name| {
         let rules = if name == "factory" {
             "rules"
         } else {
             "rules.yaml"
         };
         let mut paths = vec![format!("{name}/{rules}")];
-        if name != "orders" {
+        if !["jobs", "orders"].contains(&name) {
             paths.push(format!("{name}/topology.yaml"));
         }
         for (option, path) in ["--rules", "--topology"].iter().zip(&paths) {

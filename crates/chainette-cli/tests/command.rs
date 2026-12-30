@@ -58,7 +58,7 @@ fn directory(name: &str) -> PathBuf {
 
 fn options(example: &str) -> Vec<String> {
     let mut options = vec!["--rules".to_owned(), rules_of(example)];
-    if example != "orders" {
+    if !["jobs", "orders"].contains(&example) {
         options.push(format!("--topology={example}/topology.yaml"));
     }
     options
@@ -82,7 +82,7 @@ fn examples_give_their_expected_results() {
         .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["factory", "network", "orders", "servers"]);
+    assert_eq!(names, ["factory", "jobs", "network", "orders", "servers"]);
     for name in names {
         let options = options(&name);
         let (events, expected) = (
@@ -209,7 +209,7 @@ rules:
 
 #[test]
 fn every_example_gives_the_report_of_the_library() {
-    for name in ["factory", "network", "orders", "servers"] {
+    for name in ["factory", "jobs", "network", "orders", "servers"] {
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples")).join(name);
         let read = |file: &str| fs::read_to_string(root.join(file));
         let rules = texts_of(&root.join(rules_of(name).split_once('/').unwrap().1));
@@ -895,7 +895,7 @@ fn texts_of(path: &Path) -> Vec<String> {
 #[test]
 fn divided_rules_have_the_result_of_a_single_file() {
     let examples = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"));
-    for name in ["factory", "network", "orders", "servers"] {
+    for name in ["factory", "jobs", "network", "orders", "servers"] {
         let mut settings = String::new();
         let mut rules: Vec<String> = Vec::new();
         for text in texts_of(&examples.join(rules_of(name))) {

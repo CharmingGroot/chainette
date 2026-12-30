@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 30);
+    assert_eq!(rules, 33);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();

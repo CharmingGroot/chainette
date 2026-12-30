@@ -1,0 +1,47 @@
+# A job reports `job_started`, possibly several times, and then `job_completed` or `job_failed`.
+rules:
+  # A start is repeated if the job has started before and has not ended since.
+  - id: repeated-start
+    events:
+      - { as: previous, kind: job_started }
+      - { as: start, kind: job_started, once: true }
+      - { as: end, kinds: [job_completed, job_failed], count: 0 }
+    relate:
+      - { same: entity, of: [previous, start, end] }
+    time:
+      - { from: previous, to: start, min: 1ms, max: 1d }
+      - { from: previous, to: end, max: 1d }
+      - { from: end, to: start, max: 1d }
+    emit: { kind: repeated_start, entity: start, at: start }
+
+  # Each start that is not repeated begins a run.
+  - id: job-run
+    events:
+      - { as: start, kind: job_started }
+      - { as: repeated, kind: repeated_start, count: 0 }
+    relate:
+      - { same: entity, of: [start, repeated] }
+    time:
+      - { from: start, to: repeated, max: 0s }
+    emit: { kind: job_run, entity: start, at: start }
+
+  # Each run has one end, and each end belongs to one run.
+  - id: run-ended
+    events:
+      - { as: run, kind: job_run, once: true }
+      - { as: end, kinds: [job_completed, job_failed], once: true }
+    relate:
+      - { same: entity, of: [run, end] }
+    time:
+      - { from: run, to: end, max: 1d }
+    emit: { kind: run_ended, entity: run }
+
+  - id: run-overdue
+    events:
+      - { as: run, kind: job_run }
+      - { as: end, kinds: [job_completed, job_failed], count: 0 }
+    relate:
+      - { same: entity, of: [run, end] }
+    time:
+      - { from: run, to: end, max: 1h }
+    emit: { kind: run_overdue, entity: run }

@@ -108,7 +108,7 @@ are computed in advance and represented by a separate event kind.
 | `docs/SERVER.md` | reference for the HTTP service | step 7 |
 | `docs/NAMES.md` | names that are in use, and rules for new names | step 7 |
 | `plugins/chainette` | instructions for AI agents, with copies of `docs/RULES.md` and `docs/CLI.md` | step 7 |
-| `examples/` | synthetic rules, events and expected results from four domains | step 3 |
+| `examples/` | synthetic rules, events and expected results from five domains | step 3 |
 | `crates/chainette-eval` | datasets, metrics and baselines (not published) | step 8 |
 
 Directories and modules are added in the step that requires them.

@@ -1,0 +1,11 @@
+{"id": "s1", "at": "2026-01-05T01:00:00Z", "kind": "job_started", "entity": "backup"}
+{"id": "s2", "at": "2026-01-05T01:05:00Z", "kind": "job_started", "entity": "backup"}
+{"id": "s3", "at": "2026-01-05T01:10:00Z", "kind": "job_started", "entity": "backup"}
+{"id": "c1", "at": "2026-01-05T01:20:00Z", "kind": "job_completed", "entity": "backup"}
+{"id": "c2", "at": "2026-01-05T01:21:00Z", "kind": "job_completed", "entity": "backup"}
+{"id": "s4", "at": "2026-01-05T02:00:00Z", "kind": "job_started", "entity": "backup"}
+{"id": "f1", "at": "2026-01-05T02:10:00Z", "kind": "job_failed", "entity": "backup"}
+{"id": "s5", "at": "2026-01-05T03:00:00Z", "kind": "job_started", "entity": "report"}
+{"id": "s6", "at": "2026-01-05T03:30:00Z", "kind": "job_started", "entity": "report"}
+{"id": "c3", "at": "2026-01-05T04:40:00Z", "kind": "job_completed", "entity": "report"}
+{"id": "s7", "at": "2026-01-05T05:00:00Z", "kind": "job_started", "entity": "cleanup"}
