@@ -5,6 +5,7 @@ mod functions;
 mod order;
 mod period;
 mod setting;
+mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -15,6 +16,7 @@ pub use exception::Exception;
 pub use functions::Functions;
 pub(crate) use period::Period;
 pub use setting::Setting;
+pub use value::{EventValue, Operator};
 
 use crate::{Errors, TimeSpan, Timestamp, Topology, Value};
 
@@ -384,6 +386,17 @@ pub enum Relation {
         from: String,
         /// The pattern at the unreachable entity.
         to: String,
+    },
+    /// The numbers of two events satisfy a comparison. Events without a number for the value do
+    /// not match. [`EventValue`] creates the relation.
+    Value {
+        /// The number on the left side of the operator.
+        first: EventValue,
+        /// The operator.
+        operator: Operator,
+        /// The number on the right side of the operator. At most one of the two patterns can
+        /// have a count or be absent.
+        second: EventValue,
     },
     /// A function of [`Functions`] returns `true` for the events.
     Function {

@@ -148,7 +148,7 @@ the parameter of this name.
 | `not_evaluated` | explain | a previous condition failed |
 | `not_matched` | diff | the events no longer satisfy the rule |
 | `not_selected` | explain | given events that no entry selects |
-| `of` | rule file | entries of a relation |
+| `of` | explain, rule file | entries of a relation, or the entry of a value |
 | `once` | explain, rule file | each event of an entry is part of at most one match of the rule |
 | `origins` | topology file | entities from which reachability is evaluated |
 | `owner` | rule file | owner of a rule file |
@@ -202,7 +202,7 @@ the parameter of this name.
 | `until` | diff, explain, report, rule file | time of a decision, or the end of a period |
 | `used` | diff, report | `true` if another rule uses the created event |
 | `valid` | explain, rule file | period of a rule or of an exception |
-| `value` | explain, report, rule file | numeric limit, or the field with a value of an event |
+| `value` | explain, report, rule file | numeric limit, the field with a value of an event, or relation: comparison of the numbers of two events |
 | `values` | diff, event file, explain, report, rule file | named values of an event |
 | `version` | diff, explain, option, report, rule file, service option | version of a rule, or of the program |
 | `warning` | report | text of a warning |
@@ -216,10 +216,11 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 
 `Cause`, `Changed`, `ChangedPart`, `Condition`, `ConditionState`, `ConditionType`,
 `ConditionValue`, `Correlator`, `Count`, `Diff`, `DiffError`, `Differences`, `Disabled`, `Errors`,
-`Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`, `Exception`,
+`Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`, `EventValue`,
+`Exception`,
 `Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`, `FileProblem`,
 `Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`, `Link`, `LinkEnd`,
-`Number`, `Outcome`, `Pattern`, `Peers`, `Pending`, `Provisional`, `Quantity`, `Relation`,
+`Number`, `Operator`, `Outcome`, `Pattern`, `Peers`, `Pending`, `Provisional`, `Quantity`, `Relation`,
 `RemovalReason`, `Removed`, `Report`, `ReportFile`, `Rule`, `RuleError`, `RuleFile`,
 `RuleProblem`, `RuleSet`, `RuleSetBuilder`, `Setting`, `Settings`, `SkipReason`, `Skipped`, `TimeLimit`,
 `TimeSpan`, `Timestamp`, `TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`,

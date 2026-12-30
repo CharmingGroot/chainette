@@ -9,14 +9,14 @@ user. The library contains no names from a specific domain.
 | Component | Purpose | Keys |
 |---|---|---|
 | Events | selection of events | `kind`, `kinds`, `tag`, `tags` |
-| Relation | relation between events | `same`, `different` and `shared` (entity, group kind or value), `linked`, `cut_off` |
+| Relation | relation between events | `same`, `different` and `shared` (entity, group kind or value), `linked`, `cut_off`, `value` |
 | Time | order and time limits | `from`, `to`, `min`, `max` |
 | Comparison | number of events, numeric limits and comparison with a group | `count`, `sum`, `value`, `peers`, `span` |
 | Result | created event or causal link | `emit` or `cause` |
 
 `count: 0` requires the absence of an event. `silent: allowed` accepts a cause
-without an event. `value` compares a number with a limit or with the median of a
-group.
+without an event. `value` compares a number with a limit, with the median of a
+group or with a number of another event.
 
 ```yaml
 - id: coolant-loss-overheats
@@ -162,7 +162,7 @@ differences between two reports. The remaining steps follow in later minor relea
 
 ## Out of scope
 
-- comparison of values or durations between events
+- calculations with the values of events, and comparison of durations between events
 - simultaneous failure of several entities in `cut_off` and in the impact
 - comparison of an entity with its own history, which requires stored data
 - incremental processing of single events

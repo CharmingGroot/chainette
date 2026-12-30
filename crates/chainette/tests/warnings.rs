@@ -363,3 +363,23 @@ fn unique_match_agrees_with_separate_rules() {
     }
     assert_eq!(combinations.len(), 4);
 }
+
+#[test]
+fn a_comparison_of_values_without_numbers_is_reported() {
+    let rule = "
+    events: [{ as: a, kind: paid }, { as: b, kind: refund, count: { gte: 1 } }]
+    relate: [{ value: back, of: b, gt: { value: price, of: a } }]
+    time: [{ from: a, to: b, max: 10m }]
+    emit: { kind: z, entity: a }
+";
+    let paid = "1 0 paid a price=3 back=\"3\"";
+    assert_warnings(rule, &[paid, "2 1 refund a back=5", "3 1 refund a"], &[]);
+    assert_warnings(
+        rule,
+        &["1 0 paid a price=\"3\"", "2 1 refund a price=5"],
+        &[
+            "rule `r`, entry `a`: the value `price` is a text instead of a number (event `1`)",
+            "rule `r`, entry `b`: no event has the value `back` (event `2`)",
+        ],
+    );
+}

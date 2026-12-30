@@ -4,9 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use chainette::{
-    Correlator, Count, Errors, Field, FileError, FileProblem, Functions, Limit, Outcome, Pattern,
-    Peers, Relation, Rule, RuleFile, RuleProblem, RuleSet, Setting, Settings, TimeLimit, TimeSpan,
-    Timestamp, Topology, TopologyError,
+    Correlator, Count, Errors, EventValue, Field, FileError, FileProblem, Functions, Limit,
+    Outcome, Pattern, Peers, Relation, Rule, RuleFile, RuleProblem, RuleSet, Setting, Settings,
+    TimeLimit, TimeSpan, Timestamp, Topology, TopologyError,
 };
 
 fn text(path: &str) -> String {
@@ -183,7 +183,7 @@ fn every_example_in_the_reference_is_accepted() {
     let mut settings = Vec::new();
     for example in examples {
         if example.contains("rules:") {
-            let functions = Functions::new().with("exceeds", |_| true);
+            let functions = Functions::new().with("exceeds_tolerance", |_| true);
             let read = RuleSet::from_yaml_with(example, functions)
                 .unwrap_or_else(|e| panic!("{e}\n{example}"));
             assert_eq!(read.check_topology(&topology), Ok(()), "{example}");
@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 33);
+    assert_eq!(rules, 34);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -324,6 +324,41 @@ fn rejects_keys_that_contradict_each_other() {
         (
             "linked: uses, ",
             "cut_off: uses, hops: 2, ",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "value: x, of: a",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "value: x, of: [a], gt: { value: x, of: b }",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "value: x, of: a, gt: { value: x, of: b }, lt: { value: y, of: b }",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "same: x, of: a",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "same: x, of: [a, b], gt: { value: x, of: b }",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "same: x, value: x, of: a, gt: { value: x, of: b }",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, ",
+            "linked: uses, gt: { value: x, of: b }, ",
             FileProblem::RelationForm(rule()),
         ),
     ] {
@@ -1487,4 +1522,42 @@ fn errors_in_once_have_a_line_and_a_reason() {
     }
     let counted = rule("count: { gte: 1 }, once: false", "", emit);
     assert!(RuleSet::from_yaml(&counted).is_ok());
+}
+
+#[test]
+fn each_operator_of_a_file_creates_its_relation() {
+    let values = || (EventValue::new("x", "a"), EventValue::new("y", "b"));
+    let relation = |operator: fn(EventValue, EventValue) -> Relation| {
+        let (first, second) = values();
+        operator(first, second)
+    };
+    for (key, expected) in [
+        ("gt", relation(EventValue::gt)),
+        ("gte", relation(EventValue::gte)),
+        ("lt", relation(EventValue::lt)),
+        ("lte", relation(EventValue::lte)),
+    ] {
+        let rules = |relate: &str| {
+            format!(
+                "
+rules:
+  - id: r
+    events: [{{ as: a, kind: p }}, {{ as: b, kind: q }}]
+    relate: [{relate}]
+    time: [{{ from: a, to: b, max: 1m }}]
+    cause: a
+"
+            )
+        };
+        let relate = format!("{{ value: x, of: a, {key}: {{ value: y, of: b }} }}");
+        let read = RuleSet::from_yaml(&rules(&relate)).unwrap();
+        let rule = Rule::new("r", Outcome::cause("a"))
+            .event(Pattern::one("a").kind("p"))
+            .event(Pattern::one("b").kind("q"))
+            .relate(expected)
+            .time(TimeLimit::new("a", "b", TimeSpan::from_mins(1)));
+        assert_eq!(read.rules(), [rule]);
+        let constant = RuleSet::from_yaml(&rules(&format!("{{ value: x, of: a, {key}: 5 }}")));
+        assert!(constant.is_err());
+    }
 }

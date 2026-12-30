@@ -1,6 +1,6 @@
 use chainette::{
-    Count, Event, Field, Functions, Limit, Number, Outcome, Pattern, Peers, Relation, Rule,
-    RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value,
+    Count, Event, EventValue, Field, Functions, Limit, Number, Outcome, Pattern, Peers, Relation,
+    Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value,
 };
 
 const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
@@ -665,5 +665,45 @@ fn a_shared_value_requires_two_entries() {
     assert_eq!(
         *errors.as_slice()[0].problem(),
         RuleProblem::UnknownGroupKind("site".to_owned())
+    );
+}
+
+#[test]
+fn rejects_unsuitable_comparisons_of_values() {
+    let relation =
+        |first: &str, second: &str| EventValue::new("v", first).lt(EventValue::new("w", second));
+    let text = |name: &str| name.to_owned();
+    assert_eq!(problems(pair(a(), b()).relate(relation("b", "a"))), []);
+    assert_eq!(
+        problems(pair(a(), b()).relate(relation("a", "a"))),
+        [RuleProblem::SameEvent(text("a"))]
+    );
+    assert_eq!(
+        problems(pair(a(), b()).relate(relation("a", "z"))),
+        [RuleProblem::UnknownEvent(text("z"))]
+    );
+    let unnamed = EventValue::new("v", "a").gte(EventValue::new("", "b"));
+    assert_eq!(
+        problems(pair(a(), b()).relate(unnamed)),
+        [empty("value", Some("b"))]
+    );
+    let hour = TimeSpan::from_hours(1);
+    let absent = || {
+        pair(a(), b())
+            .event(Pattern::none("c").kind("third"))
+            .time(TimeLimit::new("a", "c", hour))
+    };
+    assert_eq!(problems(absent().relate(relation("c", "a"))), []);
+    let counted = pair(a(), Pattern::many("b", Count::at_least(2)).kind("second"))
+        .event(Pattern::none("c").kind("third"))
+        .time(TimeLimit::new("a", "c", hour));
+    assert_eq!(
+        problems(counted.relate(relation("c", "b"))),
+        [RuleProblem::NoSingleEvent(text("b"))]
+    );
+    let silent = pair(a().or_silent(), b()).relate(Relation::linked("uses", "b", "a"));
+    assert_eq!(
+        problems(silent.relate(relation("b", "a"))),
+        [RuleProblem::SilentInValue(text("a"))]
     );
 }

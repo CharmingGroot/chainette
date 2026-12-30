@@ -383,6 +383,7 @@ fn related_entities<'a>(
         Relation::Same { .. }
         | Relation::Different { .. }
         | Relation::Shared { .. }
+        | Relation::Value { .. }
         | Relation::Function { .. } => Vec::new(),
     };
     let mut related: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -393,6 +394,7 @@ fn related_entities<'a>(
             Relation::Same { .. }
             | Relation::Different { .. }
             | Relation::Shared { .. }
+            | Relation::Value { .. }
             | Relation::Function { .. } => BTreeSet::new(),
         };
         for entity in entities {
@@ -571,6 +573,12 @@ impl<'a> Search<'a> {
                             Relation::Different { field, of } if of.contains(&pattern.name) => {
                                 (field, None)
                             }
+                            Relation::Value { first, second, .. } => {
+                                let has_numbers = [first, second]
+                                    .iter()
+                                    .all(|number| number.accepts(pattern, event));
+                                return has_numbers.then(Vec::new);
+                            }
                             _ => return Some(Vec::new()),
                         };
                         let mut found: Vec<usize> = values(event, field, topology)
@@ -672,6 +680,7 @@ impl<'a> Search<'a> {
                     Relation::Same { .. }
                     | Relation::Different { .. }
                     | Relation::Shared { .. }
+                    | Relation::Value { .. }
                     | Relation::Function { .. } => Vec::new(),
                 };
                 let reached = reached
@@ -980,27 +989,36 @@ impl<'a> Search<'a> {
             && self.is_accepted(pattern, candidate, bound)
     }
 
-    /// Calls each function that refers to the pattern, unless the event of another
-    /// pattern is not assigned yet.
+    /// Evaluates each comparison of values and each function that refers to the pattern,
+    /// unless the event of another pattern is not assigned yet.
     fn is_accepted(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
-        let is_accepted = |relation: &Relation| {
-            let Relation::Function { name, of } = relation else {
-                return true;
+        let own = &self.rule.patterns[pattern].name;
+        let event = |name: &String| {
+            let position = self.position(name)?;
+            let candidate = if position == pattern {
+                candidate
+            } else {
+                bound[position]?
             };
-            if !of.contains(&self.rule.patterns[pattern].name) {
-                return true;
-            }
-            let event = |name: &String| {
-                let position = self.position(name)?;
-                let candidate = if position == pattern {
-                    candidate
-                } else {
-                    bound[position]?
+            Some(self.events[candidate.index])
+        };
+        let is_accepted = |relation: &Relation| match relation {
+            Relation::Value {
+                first,
+                operator,
+                second,
+            } if [&first.of, &second.of].contains(&own) => {
+                let (Some(a), Some(b)) = (event(&first.of), event(&second.of)) else {
+                    return true;
                 };
-                Some(self.events[candidate.index])
-            };
-            let events: Option<Vec<&Event>> = of.iter().map(event).collect();
-            events.is_none_or(|events| self.functions.accepts(name, &events))
+                let numbers = first.number(a).zip(second.number(b));
+                numbers.is_some_and(|(a, b)| operator.accepts(a, b))
+            }
+            Relation::Function { name, of } if of.contains(own) => {
+                let events: Option<Vec<&Event>> = of.iter().map(event).collect();
+                events.is_none_or(|events| self.functions.accepts(name, &events))
+            }
+            _ => true,
         };
         self.rule.relations.iter().all(is_accepted)
     }

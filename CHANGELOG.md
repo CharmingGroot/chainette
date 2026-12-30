@@ -16,6 +16,11 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: the relation `value` in rule files and `EventValue` compare the numbers of two
+  events with `gt`, `gte`, `lt` or `lte`. `explain` contains both numbers (#86)
+
 ## 0.5.0 (2026-12-30)
 
 ### Added

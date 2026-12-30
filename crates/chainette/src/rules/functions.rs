@@ -21,17 +21,17 @@ type Function = Arc<dyn Fn(&[&Event]) -> bool + Send + Sync>;
 ///     TimeLimit, TimeSpan, Timestamp, Topology,
 /// };
 ///
-/// let functions = Functions::new().with("less_than", |events| {
+/// let functions = Functions::new().with("exceeds_tolerance", |events| {
 ///     let amount = |event: &Event| event.value("amount").and_then(|value| value.as_number());
 ///     match (amount(events[0]), amount(events[1])) {
-///         (Some(first), Some(second)) => first < second,
+///         (Some(first), Some(second)) => first > second * 1.1,
 ///         _ => false,
 ///     }
 /// });
-/// let refund = Rule::new("refund-exceeds-payment", Outcome::emit("wrong_refund", "refund"))
+/// let refund = Rule::new("refund-exceeds-tolerance", Outcome::emit("wrong_refund", "refund"))
 ///     .event(Pattern::one("paid").kind("paid"))
 ///     .event(Pattern::one("refund").kind("refund"))
-///     .relate(Relation::function("less_than", ["paid", "refund"]))
+///     .relate(Relation::function("exceeds_tolerance", ["refund", "paid"]))
 ///     .time(TimeLimit::new("paid", "refund", TimeSpan::from_days(30)));
 /// let rules = RuleSet::builder().functions(functions).rule(refund).build()?;
 ///

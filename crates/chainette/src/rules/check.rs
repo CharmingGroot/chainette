@@ -35,7 +35,7 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
             {
                 found.push(RuleProblem::UnknownLinkKind(kind.clone()));
             }
-            Relation::Linked { .. } | Relation::Function { .. } => {}
+            Relation::Linked { .. } | Relation::Value { .. } | Relation::Function { .. } => {}
             Relation::CutOff { kind, .. } => {
                 if !topology.has_paths(kind) {
                     found.push(RuleProblem::NoPaths(kind.clone()));
@@ -169,6 +169,11 @@ fn empty_names(rule: &Rule, found: &mut Vec<RuleProblem>) {
             }
             Relation::Linked { kind, .. } => check(kind, "linked", None),
             Relation::CutOff { kind, .. } => check(kind, "cut_off", None),
+            Relation::Value { first, second, .. } => {
+                for number in [first, second] {
+                    check(&number.value, "value", rule.pattern(&number.of));
+                }
+            }
             Relation::Function { name, .. } => check(name, "function", None),
         }
     }
@@ -299,6 +304,13 @@ fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
             }
             Relation::CutOff { from, to, .. } => {
                 compared(rule, &[from.clone(), to.clone()], found);
+            }
+            Relation::Value { first, second, .. } => {
+                let names = [first.of.clone(), second.of.clone()];
+                compared(rule, &names, found);
+                let is_silent = |name: &&String| rule.pattern(name).is_some_and(|of| of.silent);
+                let silent = names.iter().filter(is_silent).cloned();
+                found.extend(silent.map(RuleProblem::SilentInValue));
             }
             Relation::Function { name, of } => {
                 if !functions.contains(name) {
@@ -444,6 +456,7 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
             Relation::Same { .. }
             | Relation::Different { .. }
             | Relation::Shared { .. }
+            | Relation::Value { .. }
             | Relation::Function { .. } => false,
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 (from == name && occurs(to)) || (to == name && occurs(from))

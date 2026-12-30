@@ -158,6 +158,8 @@ pub enum ConditionType {
     Linked,
     /// The relation [`Relation::CutOff`](crate::Relation::CutOff).
     CutOff,
+    /// The relation [`Relation::Value`](crate::Relation::Value).
+    Value,
     /// The relation [`Relation::Function`](crate::Relation::Function).
     Function,
     /// The minimum number of events or of distinct values.
@@ -193,6 +195,7 @@ impl fmt::Display for ConditionType {
             Self::Shared => "shared",
             Self::Linked => "linked",
             Self::CutOff => "cut_off",
+            Self::Value => "value",
             Self::Function => "function",
             Self::Count => "count",
             Self::Sum => "sum",
