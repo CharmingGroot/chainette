@@ -33,6 +33,9 @@ const ADDED: &str = "added";
 const TENTH: &str = "added_tenth";
 /// The value of an event that contains the other service of a slow connection.
 const PEER: &str = "peer";
+/// The value of an event that contains both services of a slow connection. The events of both
+/// services have the same value.
+const CONNECTION: &str = "connection";
 
 /// Values are averaged over periods of this number of seconds.
 const PERIOD: i64 = 15;
@@ -184,7 +187,12 @@ fn case(
             event = event.with_value(ADDED, added).with_value(TENTH, tenth);
         }
         events.push(match change.peer {
-            Some(peer) => event.with_value(PEER, peer),
+            Some(peer) => {
+                let connection = connection(event.entity(), &peer);
+                event
+                    .with_value(PEER, peer)
+                    .with_value(CONNECTION, connection)
+            }
             None => event,
         });
     }
@@ -360,6 +368,13 @@ fn connections(traces: &str, start: i64, topology: &Topology) -> Result<Vec<Seri
     Ok(series)
 }
 
+/// Returns the same name for both services of a connection.
+fn connection(service: &str, peer: &str) -> String {
+    let mut services = [service, peer].map(str::to_ascii_lowercase);
+    services.sort_unstable();
+    services.join(" ")
+}
+
 /// Returns the changes to high values in the order of their times.
 fn changes(series: &[Series], usual_periods: usize) -> Vec<Change> {
     let mut found = BTreeMap::new();
@@ -454,9 +469,10 @@ mod tests {
     use crate::score::{Score, first_events, incidents};
 
     const RULES: &str = include_str!("../rules/application.yaml");
-    const TOPOLOGIES: [&str; 3] = [
+    const TOPOLOGIES: [&str; 4] = [
         include_str!("../topologies/online-boutique.yaml"),
         include_str!("../topologies/train-ticket.yaml"),
+        include_str!("../topologies/train-ticket-rcabench.yaml"),
         include_str!("../topologies/sock-shop.yaml"),
     ];
     const LINKS: &str = "links: [[web, calls, shop], [web, calls, search], [shop, calls, mail], \
@@ -756,6 +772,20 @@ mod tests {
         let found = |service| is_found_with(links(), service, &metrics, Some(&slow))[0];
         assert!(found("shop+stock"));
         assert!(!found("web+bank"));
+    }
+
+    #[test]
+    fn a_slow_connection_without_another_reason_identifies_both_services() {
+        let slow = traces(&[("web", "Shop", 1, "200"), ("Shop", "stock", 2000, "200")]);
+        let found = |service, kind, high| {
+            let metrics = metrics(&[(kind, 0.1, high, 735..END)]);
+            is_found_with(links(), service, &metrics, Some(&slow))[0]
+        };
+        assert!(found("shop+stock", "web_latency-90", 0.1));
+        assert!(!found("shop", "web_latency-90", 0.1));
+        assert!(!found("stock", "web_latency-90", 0.1));
+        assert!(found("shop", "shop_latency-90", 2.1));
+        assert!(found("stock", "stock_restarts", 1.1));
     }
 
     #[test]

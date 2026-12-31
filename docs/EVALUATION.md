@@ -547,6 +547,9 @@ repository.
 4. Before the evaluation, only the names of the 992 recordings had been read.
 5. The evaluation was run once. All 992 recordings were converted.
 
+The rules were changed after the evaluation, and the 992 recordings were used for the change. The
+result applies only to the commit `95bd0e1`.
+
 ### Result
 
 The result is the cause of the first incident in the report. The time of the fault is not used. This
