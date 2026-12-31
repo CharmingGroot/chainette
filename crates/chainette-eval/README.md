@@ -201,6 +201,64 @@ topology were written with the parts `writing` and `check`.
   request. The first three minutes define the usual calls.
 - The program that sends the test requests is not part of the application, and it has no events.
 
+### Conversion of OpenRCA 2.0
+
+[OpenRCA 2.0](https://huggingface.co/datasets/anon-ops/ops-lite) (revision `581eba3`, Apache-2.0)
+contains recordings of three applications. The publisher is anonymous. The 148 recordings of Hotel
+Reservation and the 32 recordings of the OpenTelemetry Demo are used. The recordings of Train Ticket
+are not used, because many of them are also part of RCABench. The script `openrca2.py` converts the
+recordings. The directory `cases` of the dataset contains their files, except for `label.json`, which
+is in the directory `answers`.
+
+```sh
+python3 crates/chainette-eval/scripts/openrca2.py --part evaluation <dataset> <output>
+cargo run --release -p chainette-eval -- application \
+  --rules crates/chainette-eval/rules/application.yaml \
+  --topology crates/chainette-eval/topologies/hotel-reservation.yaml \
+  --usual-time 4 <output>/hotel-reservation/*/* > hotel-reservation.txt
+python3 crates/chainette-eval/scripts/compare_openrca2.py \
+  <dataset> hotel-reservation.txt opentelemetry-demo.txt
+```
+
+The conversion and the topologies were written with the part `conversion`. The rules were not changed.
+
+| Part | Recordings | SHA-256 hash of the name, as a share of the largest value |
+|---|---|---|
+| `conversion` | 33 | less than 0.1 |
+| `evaluation` | 147 | from 0.1 |
+
+The conversion is the one of RCABench with these differences:
+
+- The first 4 minutes define the usual values, because the fault starts after 5 minutes. The metrics
+  are measured at irregular times, and 3 minutes often contain too few values. The minute before the
+  fault can contain events that do not belong to it.
+- A correct cause is a service with the role `required` or a service in `also_accept`. Services with
+  another role are not correct causes.
+- `restarts` keeps its value until the next measurement.
+- If a failed call has no answer, the called service is the only service that usually answers calls
+  with the same name. If several services answer such calls, the method for RCABench is used.
+- If a caller received an error without a status code of HTTP, the request of the called service has
+  failed, even if its own status is not set.
+
+Most recordings of the part `conversion` contain a stopped container, whose cause is easier to find,
+and most recordings of the dataset are from Hotel Reservation. The script `compare_openrca2.py` therefore also prints the results for each
+kind of fault and for each application, and the average in which each kind has the same weight. The
+following criteria were defined before the evaluation. The compared methods are `first of all
+events`, `largest change` and `largest weight`.
+
+1. The first incident has a correct cause for at least 80% of all recordings.
+2. The first incident is correct more often than each of the three methods. The 95% intervals of the
+   differences are above 0. The pairs of service and fault are resampled, because their recordings
+   are similar.
+3. In the recordings without a stopped container, the first incident is correct more often than each
+   of the three methods.
+
+A recording with several faults counts as correct if one of them is found. The script also prints for
+how many of these recordings all faults are causes of incidents, and how many recordings have an
+incident with a cause that is neither correct nor `optional`. With the option `--before-fault`,
+`openrca2.py` converts only the 5 minutes before the fault. An incident in these recordings is a
+false alarm.
+
 ## Metrics
 
 Each fault is compared with the incident that contains most of its events. Causes are compared
