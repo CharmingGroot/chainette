@@ -7,7 +7,7 @@ use crate::delay::Delays;
 use crate::ids::{self, Ids};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::once::{self, Once};
-use crate::rules::{Base, Period};
+use crate::rules::{Base, Period, Thousandths};
 use crate::select::contains_alone;
 use crate::{
     Cause, Disabled, Errors, Event, EventError, Exception, Excluded, Finding, IgnoredValue,
@@ -179,13 +179,14 @@ impl Correlator {
             graph.effects.entry(cause).or_default().insert(effect);
         }
         graph.preferences = self.preferences(&events, &links);
+        graph.weights = self.rules.weights(&events);
         let groups = graph.groups();
         Ok(Report {
             as_of,
             settings: self.rules.settings.clone(),
             disabled: self.disabled(),
             unexplained: self.unexplained(&events, &graph, &groups, in_excluded),
-            incidents: self.incidents(&events, &silent, groups, &links),
+            incidents: self.incidents(&events, &silent, &graph, groups, &links),
             created,
             provisional,
             pending,
@@ -303,7 +304,13 @@ impl Correlator {
                 undecided.retain(|found| once.conflict(rule, &found.events).is_none());
                 pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
                 once_by_rule.insert(rule.id.clone(), once);
-                warnings.extend(warnings::warnings(rule, &events, &[], &self.topology));
+                warnings.extend(warnings::warnings(
+                    &self.rules,
+                    rule,
+                    &events,
+                    &[],
+                    &self.topology,
+                ));
                 continue;
             }
             let applied_to = events.len();
@@ -416,7 +423,13 @@ impl Correlator {
             provisional_bases.insert(&rule.id, bases);
             once_by_rule.insert(rule.id.clone(), once);
             let (events, created) = events.split_at(applied_to);
-            warnings.extend(warnings::warnings(rule, events, created, &self.topology));
+            warnings.extend(warnings::warnings(
+                &self.rules,
+                rule,
+                events,
+                created,
+                &self.topology,
+            ));
         }
         pending.sort_unstable();
         for group in self.rules.unique() {
@@ -574,6 +587,7 @@ impl Correlator {
         &self,
         events: &[Event],
         silent: &[Cause],
+        graph: &Graph,
         groups: Vec<Group>,
         links: &BTreeSet<(usize, usize, usize)>,
     ) -> Vec<Incident> {
@@ -581,8 +595,8 @@ impl Correlator {
             Some(event) => event.id().to_owned(),
             None => silent[event - events.len()].id.clone(),
         };
-        let ids = |of: Vec<usize>| -> Vec<String> {
-            let mut of = of;
+        let ids = |of: BTreeSet<usize>| -> Vec<String> {
+            let mut of: Vec<usize> = of.into_iter().collect();
             of.sort_unstable_by_key(|&event| (events[event].at(), event));
             of.into_iter().map(&id).collect()
         };
@@ -623,8 +637,10 @@ impl Correlator {
                     entity: event.entity().to_owned(),
                     at: Some(event.at()),
                     events: Vec::new(),
+                    weight: None,
                 });
                 Cause {
+                    weight: graph.weight(cause, &of).and_then(number),
                     events: ids(of),
                     ..known.unwrap_or_else(|| silent[cause - events.len()].clone())
                 }
@@ -632,7 +648,7 @@ impl Correlator {
             let incident = Incident {
                 causes: causes.collect(),
                 tied: group.tied,
-                events: ids(group.events.into_iter().collect()),
+                events: ids(group.events),
                 links: links.into_iter().map(|(_, link)| link).collect(),
                 prefer_largest: group.compared.map(|compared| Preference {
                     value: compared.value,
@@ -646,7 +662,10 @@ impl Correlator {
             incidents.push((first, incident));
         }
         incidents.sort_by(|(a, one), (b, other)| {
-            (a, &one.causes[0].id, &one.events).cmp(&(b, &other.causes[0].id, &other.events))
+            let by_weight = other.weight().cmp(&one.weight());
+            let by_time =
+                (a, &one.causes[0].id, &one.events).cmp(&(b, &other.causes[0].id, &other.events));
+            by_weight.then(by_time)
         });
         incidents
             .into_iter()
@@ -786,6 +805,7 @@ fn silent_causes(
                 entity: found.entity,
                 at: None,
                 events: Vec::new(),
+                weight: None,
             });
         }
         let cause = events.len() + causes.len() - 1;
@@ -803,6 +823,10 @@ fn silent_causes(
         cause.id = ids.add(&prefix, of.first().map(|&(_, first)| &events[first]));
     }
     causes
+}
+
+fn number(weight: Thousandths) -> Option<Number> {
+    Number::new(weight as f64 / 1_000.0)
 }
 
 /// Returns the position of the pattern that provides the entity of the created event, or of

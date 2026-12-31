@@ -6,6 +6,7 @@ mod order;
 mod period;
 mod setting;
 mod value;
+mod weight;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,8 +18,10 @@ pub use functions::Functions;
 pub(crate) use period::Period;
 pub use setting::Setting;
 pub use value::{EventValue, Operator};
+pub(crate) use weight::Thousandths;
+pub use weight::Weight;
 
-use crate::{Errors, TimeSpan, Timestamp, Topology, Value};
+use crate::{Errors, Event, TimeSpan, Timestamp, Topology, Value};
 
 /// A field used to compare or count events.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -956,6 +959,7 @@ pub struct RuleSet {
     pub(crate) ignored: BTreeMap<Field, BTreeSet<Value>>,
     pub(crate) ignored_above: BTreeMap<Field, u32>,
     exceptions: BTreeSet<Exception>,
+    pub(crate) weights: BTreeMap<String, Weight>,
     pub(crate) functions: Functions,
     pub(crate) settings: BTreeMap<String, Setting>,
 }
@@ -1014,6 +1018,15 @@ impl RuleSet {
         exceptions.find(|exception| of.iter().all(|base| exception.includes(base)))
     }
 
+    /// Returns the weight of each event, or `None` if the rule set defines no weight.
+    pub(crate) fn weights(&self, events: &[Event]) -> Option<Vec<Thousandths>> {
+        let weight = |event: &Event| {
+            let weight = self.weights.get(event.kind());
+            weight.map_or(weight::DEFAULT, |weight| weight.of(event))
+        };
+        (!self.weights.is_empty()).then(|| events.iter().map(weight).collect())
+    }
+
     /// Returns `true` if events of this kind do not require an explanation.
     pub fn is_context(&self, kind: &str) -> bool {
         self.context.contains(kind)
@@ -1044,6 +1057,7 @@ pub struct RuleSetBuilder {
     ignored: BTreeMap<Field, BTreeSet<Value>>,
     ignored_above: BTreeMap<Field, u32>,
     exceptions: BTreeSet<Exception>,
+    weights: Vec<(String, Weight)>,
     functions: Functions,
 }
 
@@ -1173,6 +1187,52 @@ impl RuleSetBuilder {
         self
     }
 
+    /// Sets the weight of the events of a kind.
+    ///
+    /// With at least one weight, the selected cause is the cause with the largest total weight
+    /// instead of the largest number of events, and the incidents are sorted by their weight.
+    /// The total contains the explained input events and the event of the cause. The events of a
+    /// kind without a definition have the weight 1.
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Count, Event, Field, Number, Outcome, Pattern, Relation, Rule, RuleSet,
+    ///     TimeLimit, TimeSpan, Timestamp, Topology, Weight,
+    /// };
+    ///
+    /// let delay = Rule::new("late-delivery-delays-orders", Outcome::cause("delivery"))
+    ///     .event(Pattern::one("delivery").kind("delivery_late"))
+    ///     .event(Pattern::many("order", Count::at_least(1)).kind("order_late"))
+    ///     .relate(Relation::same(Field::Entity, ["delivery", "order"]))
+    ///     .time(TimeLimit::new("delivery", "order", TimeSpan::from_days(7)));
+    /// let rules = RuleSet::builder()
+    ///     .rule(delay)
+    ///     .weight("delivery_late", Weight::value("days_late"))
+    ///     .weight("order_late", Weight::fixed(2.0))
+    ///     .build()?;
+    ///
+    /// let event = |id: &str, kind: &str, days: f64| {
+    ///     Event::new(id, kind, "shop", Timestamp::from_millis(0))
+    ///         .with_value("days_late", Number::new(days).unwrap())
+    /// };
+    /// let events = [
+    ///     event("a", "delivery_late", 1.0),
+    ///     event("b", "delivery_late", 7.0),
+    ///     event("c", "order_late", 7.0),
+    /// ];
+    /// let correlator = Correlator::new(rules, Topology::default())?;
+    /// let report = correlator.run(events, Timestamp::from_millis(0))?;
+    ///
+    /// let incident = &report.incidents()[0];
+    /// assert_eq!(incident.causes()[0].id(), "b");
+    /// assert_eq!(incident.weight(), Number::new(3.0 + 2.0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn weight(mut self, kind: impl Into<String>, weight: Weight) -> Self {
+        self.weights.push((kind.into(), weight));
+        self
+    }
+
     /// Validates the rules and creates the rule set. All errors are returned
     /// together.
     pub fn build(self) -> Result<RuleSet, Errors<RuleError>> {
@@ -1208,6 +1268,7 @@ impl RuleSetBuilder {
             &self.ignored,
             &self.ignored_above,
         ));
+        errors.extend(check::weights(&self.rules, &self.weights));
         let ordered = order::by_dependency(self.rules, &previous);
         errors.extend(ordered.as_ref().err().cloned());
         Errors::check(errors)?;
@@ -1223,6 +1284,7 @@ impl RuleSetBuilder {
             ignored: self.ignored,
             ignored_above: self.ignored_above,
             exceptions: self.exceptions,
+            weights: self.weights.into_iter().collect(),
             functions: self.functions,
             settings: BTreeMap::new(),
         })

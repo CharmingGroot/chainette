@@ -210,6 +210,13 @@ pub enum RuleProblem {
     UnusedIgnore(Field),
     /// A number is excluded for a field that contains only texts.
     IgnoredNumber(Field),
+    /// The [`Weight`](crate::Weight) of this kind is not a number from 0 to 1,000,000, or the
+    /// name of its value is empty.
+    InvalidWeight(String),
+    /// Several weights are defined for this kind.
+    DuplicateWeight(String),
+    /// A weight is defined for a kind that no rule selects.
+    UnusedWeight(String),
     /// An [`Exception`](crate::Exception) has an empty reason.
     NoReason,
     /// The exception with this reason has neither an entity, a value nor a period.
@@ -368,6 +375,19 @@ impl fmt::Display for RuleProblem {
                 f,
                 "`ignore` contains a number for the {field}, which requires a text in quotes"
             ),
+            Self::InvalidWeight(kind) => write!(
+                f,
+                "the weight of `{kind}` requires a number from 0 to 1000000 or the name of a value"
+            ),
+            Self::DuplicateWeight(kind) => {
+                write!(f, "`weights` contains the kind `{kind}` more than once")
+            }
+            Self::UnusedWeight(kind) => {
+                write!(
+                    f,
+                    "`weights` contains the kind `{kind}`, which no rule selects"
+                )
+            }
             Self::OnceNotSingle(name) => {
                 write!(f, "event `{name}` has a count and cannot contain `once`")
             }

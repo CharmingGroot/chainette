@@ -65,5 +65,6 @@ pub use report::{
 pub use rules::{
     Count, EventValue, Exception, Field, Functions, Limit, Operator, Outcome, Pattern, Peers,
     Quantity, Relation, Rule, RuleError, RuleProblem, RuleSet, RuleSetBuilder, Setting, TimeLimit,
+    Weight,
 };
 pub use topology::{LinkEnd, Topology, TopologyBuilder, TopologyError};

@@ -33,8 +33,11 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
                 (true, true) => "tied cause",
                 (false, _) => "other cause",
             };
+            let weight = cause.weight();
+            let weight =
+                weight.map_or(String::new(), |weight| format!(", weight {}", weight.get()));
             lines.push(format!(
-                "  {label}: {}, explains {}",
+                "  {label}: {}{weight}, explains {}",
                 cause_text(cause),
                 cause.events().join(", ")
             ));

@@ -188,7 +188,12 @@ fn overview(body: &mut String, incidents: &[Incident], items: &Items<'_>) {
     };
     let spans: Vec<Option<(Timestamp, Timestamp)>> = shown.iter().map(times).collect();
     let axis = timeline::Axis::new(spans.iter().flatten().flat_map(|&(from, to)| [from, to]));
-    body.push_str("<section class=\"overview\"><h2>Incidents in the order of time</h2>\n<div class=\"lanes\">");
+    let has_weight = incidents.iter().any(|incident| incident.weight().is_some());
+    let order = if has_weight { "weight" } else { "time" };
+    let _ = write!(
+        body,
+        "<section class=\"overview\"><h2>Incidents in the order of {order}</h2>\n<div class=\"lanes\">"
+    );
     axis.write(body);
     for ((number, incident), span) in (1..).zip(shown).zip(spans) {
         let (Some(cause), Some((from, to))) = (incident.causes().first(), span) else {
@@ -277,6 +282,9 @@ fn incident_section<'a>(
         } else {
             " The cause has no event."
         });
+    }
+    if let Some(weight) = incident.weight() {
+        let _ = write!(body, " The weight of the incident is {}.", weight.get());
     }
     if let Some(preference) = incident.prefer_largest() {
         let numbers: BTreeSet<_> = preference.causes().values().collect();
@@ -385,7 +393,9 @@ fn other_causes(body: &mut String, incident: &Incident) {
             Some(at) => time_cell(Some(at)),
             None => "no event".to_owned(),
         };
-        let explained = format!("{} of {all}", cause.events().len());
+        let weight = cause.weight();
+        let weight = weight.map_or(String::new(), |weight| format!(", weight {}", weight.get()));
+        let explained = format!("{} of {all}{weight}", cause.events().len());
         [cause_name(cause), time, explained]
     });
     table(body, ["Cause", "Time", "Explained events"], rows);

@@ -49,6 +49,7 @@ object!(Incident, |incident| {
     events: incident.events,
     links: incident.links,
     prefer_largest: incident.prefer_largest,
+    weight: incident.weight().map(Number::get),
 });
 
 object!(Preference, |preference| {
@@ -62,6 +63,7 @@ object!(Cause, |cause| {
     entity: cause.entity,
     at: cause.at.map(Text),
     events: cause.events,
+    weight: cause.weight.map(Number::get),
 });
 
 object!(Link, |link| {

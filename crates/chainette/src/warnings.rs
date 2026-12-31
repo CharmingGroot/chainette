@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::select::{contains_alone, has_kind_and_tag};
 use crate::{
-    Event, Field, Outcome, Pattern, Quantity, Relation, Rule, Topology, Value, Warning, WarningKind,
+    Event, Field, Outcome, Pattern, Quantity, Relation, Rule, RuleSet, Topology, Value, Warning,
+    WarningKind, Weight,
 };
 
 /// Returns the warnings for a rule. `events` are the events that the rule was applied to,
 /// and `created` are the events that it created.
 pub(crate) fn warnings(
+    rules: &RuleSet,
     rule: &Rule,
     events: &[Event],
     created: &[Event],
@@ -50,6 +52,18 @@ pub(crate) fn warnings(
         {
             add(text_value(&selected, name));
             add(missing(&selected, &Field::value(name), topology));
+        }
+        if let Outcome::Cause(_) = rule.outcome {
+            let mut by_value: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
+            for &event in &selected {
+                if let Some(Weight::Value(name)) = rules.weights.get(event.kind()) {
+                    by_value.entry(name).or_default().push(event);
+                }
+            }
+            for (name, of) in by_value {
+                add(text_value(&of, name));
+                add(missing(&of, &Field::value(name), topology));
+            }
         }
         for limit in &pattern.limits {
             if let Some(peers) = &limit.peers {

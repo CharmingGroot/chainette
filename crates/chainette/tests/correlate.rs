@@ -1440,6 +1440,243 @@ fn a_preferred_value_only_affects_ties() {
     assert!(same > 50 && resolved > 50, "{same} {resolved}");
 }
 
+const WEIGHTS: &str = "
+weights:
+  - { kinds: [x, e, pair, m], value: size }
+  - { kind: f, weight: 2.5 }
+  - { kind: g, weight: 0 }
+rules:
+  - id: x
+    events: [{ as: c, kinds: [x, y] }, { as: e, kinds: [e, f, g, n], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+    prefer_largest: rank
+  - id: mutual
+    events: [{ as: c, kind: m }, { as: e, kinds: [m, e], count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, min: -10m, max: 10m }]
+    cause: c
+  - id: pair
+    events: [{ as: p, kind: p, count: { gte: 2 }, span: 10m }]
+    relate: [{ same: entity, of: [p] }]
+    emit: { kind: pair, entity: p, keep: [size] }
+  - id: after-pair
+    events: [{ as: c, kind: pair }, { as: e, kind: e, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+  - id: pair-after
+    events: [{ as: c, kind: x }, { as: e, kind: pair }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 10m }]
+    cause: c
+";
+
+/// The weights of the causes of each incident.
+fn weights(report: &Report) -> Vec<String> {
+    let incidents = report.incidents().iter();
+    let lines = incidents.map(|incident| {
+        let causes = incident.causes().iter();
+        let causes = causes.map(|cause| {
+            let weight = cause.weight().unwrap().get();
+            format!("{}={weight}", cause.id())
+        });
+        assert_eq!(incident.weight(), incident.selected()[0].weight());
+        causes.collect::<Vec<_>>().join(" ")
+    });
+    lines.collect()
+}
+
+#[test]
+fn the_largest_weight_selects_the_cause_and_the_first_incident() {
+    let cases: [(&[&str], &[&str], &[&str]); 13] = [
+        // One large effect outweighs several small ones.
+        (
+            &[
+                "x1 0 x a size=1",
+                "e1 1 e a size=1",
+                "e2 2 e a size=1",
+                "x2 9 x a size=1",
+                "e3 9 e a size=1",
+                "e4 19 e a size=1023",
+            ],
+            &["x2 (x1): e3 e4", "x1: e1 e2", ""],
+            &["x2=12 x1=2", "x1=3"],
+        ),
+        // The event of the cause is included.
+        (
+            &["x1 0 x a size=7", "x2 1 x a size=3", "e1 2 e a size=1"],
+            &["x1 (x2): e1", ""],
+            &["x1=4 x2=3"],
+        ),
+        // The later incident has the larger weight. Incidents with the same weight are sorted by
+        // time.
+        (
+            &[
+                "x1 0 x a size=1",
+                "e1 1 e a size=1",
+                "x2 5 x b size=1",
+                "e2 6 e b size=3",
+                "x3 3 x c size=1",
+                "e3 4 e c size=1",
+            ],
+            &["x2: e2", "x1: e1", "x3: e3", ""],
+            &["x2=3", "x1=2", "x3=2"],
+        ),
+        // No definition, no value, a text and a negative number.
+        (
+            &["y1 0 y a size=1023", "n1 1 n a size=1023"],
+            &["y1: n1", ""],
+            &["y1=2"],
+        ),
+        (
+            &["x1 0 x a", "e1 1 e a size=large", "e2 2 e a size=-8"],
+            &["x1: e1 e2", ""],
+            &["x1=2"],
+        ),
+        // Fixed weights. An event with the weight 0 is still explained.
+        (
+            &["x1 0 x a size=0", "f1 1 f a", "f2 2 f a"],
+            &["x1: f1 f2", ""],
+            &["x1=5"],
+        ),
+        (&["x1 0 x a size=0", "g1 1 g a"], &["x1: g1", ""], &["x1=0"]),
+        // A cause without a remaining event is not selected for its own weight.
+        (
+            &["x1 0 x a size=1023", "x2 1 x a size=1", "e1 2 e a size=1"],
+            &["x1 (x2): e1", ""],
+            &["x1=11 x2=2"],
+        ),
+        // `prefer_largest` decides between causes with the same weight.
+        (
+            &[
+                "x1 0 x a size=1 rank=4",
+                "x2 1 x a size=1 rank=9",
+                "e1 2 e a size=1",
+            ],
+            &["x2 (x1): e1", ""],
+            &["x2=2 x1=2"],
+        ),
+        (
+            &["x1 0 x a size=1", "x2 1 x a size=1", "e1 2 e a size=1"],
+            &["x1 = x2: e1", ""],
+            &["x1=2 x2=2"],
+        ),
+        // Two events that explain each other are counted once.
+        (
+            &["m1 0 m a size=1", "m2 1 m a size=3", "e1 4 e a size=1"],
+            &["m1 = m2: m1 m2 e1", ""],
+            &["m1=4 m2=4"],
+        ),
+        // A created event is counted as a cause.
+        (
+            &["p1 0 p a size=1", "p2 1 p a size=7", "e1 4 e a size=1"],
+            &["pair#p1: e1", ""],
+            &["pair#p1=4"],
+        ),
+        // The events from which it was created are counted as effects.
+        (
+            &["x1 0 x a size=1", "p1 1 p a size=1", "p2 2 p a size=7"],
+            &["x1: p1 p2", ""],
+            &["x1=3"],
+        ),
+    ];
+    for (events, expected, weight) in cases {
+        let report = run_in("{}", WEIGHTS, events, 60);
+        assert_eq!(incidents(&report), expected, "{events:?}");
+        assert_eq!(weights(&report), weight, "{events:?}");
+        let reversed: Vec<&str> = events.iter().rev().copied().collect();
+        assert_eq!(run_in("{}", WEIGHTS, &reversed, 60), report);
+    }
+}
+
+#[test]
+fn a_cause_without_an_event_has_the_weight_of_its_effects() {
+    let rules = "
+weights: [{ kinds: [fault, down], value: size }]
+rules:
+  - id: cut
+    events: [{ as: f, kind: fault, silent: allowed }, { as: d, kind: down, count: { gte: 1 } }]
+    relate: [{ cut_off: wire, from: f, to: d }]
+    time: [{ from: f, to: d, max: 5m }]
+    cause: f
+";
+    let topology =
+        "{ undirected: [wire], origins: [root], links: [[root, wire, hub], [hub, wire, a]] }";
+    let report = run_in(topology, rules, &["d1 0 down a size=3"], 60);
+    assert_eq!(weights(&report), ["fault@a#d1=2 fault@hub#d1=2"]);
+    let events = ["f1 0 fault a size=0", "d1 1 down a size=3"];
+    let report = run_in(topology, rules, &events, 60);
+    assert_eq!(incidents(&report), ["f1 (fault@hub#d1): d1", ""]);
+    assert_eq!(weights(&report), ["f1=2 fault@hub#d1=2"]);
+}
+
+#[test]
+fn weights_do_not_change_which_events_are_explained() {
+    let (_, rules) = WEIGHTS.split_once("rules:").unwrap();
+    let without = format!("rules:{rules}");
+    let mut seed: u64 = 5;
+    let mut random = |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    let explained = |report: &Report| -> BTreeSet<String> {
+        let incidents = report.incidents().iter();
+        incidents.flat_map(|one| one.events().to_vec()).collect()
+    };
+    let mut different = 0;
+    for _ in 0..300 {
+        let mut sizes = BTreeMap::new();
+        let events: Vec<String> = (0..4 + random(9))
+            .map(|i| {
+                let kind = ["x", "x", "y", "m", "p", "e", "e", "e", "f", "g"][random(10) as usize];
+                let (at, size) = (random(20), (1_u64 << random(8)) - 1);
+                let weight = match kind {
+                    "x" | "m" | "e" => size.count_ones() as f64,
+                    "f" => 2.5,
+                    "g" => 0.0,
+                    _ => 1.0,
+                };
+                sizes.insert(format!("{kind}{i}"), weight);
+                format!("{kind}{i} {at} {kind} a size={size}")
+            })
+            .collect();
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
+        let report = run_in("{}", WEIGHTS, &events, 60);
+        let before = run_in("{}", &without, &events, 60);
+        assert!(before.incidents().iter().all(|one| one.weight().is_none()));
+        assert_eq!(explained(&report), explained(&before), "{events:?}");
+        assert_eq!(report.unexplained(), before.unexplained(), "{events:?}");
+        let number: usize = report
+            .incidents()
+            .iter()
+            .map(|one| one.events().len())
+            .sum();
+        assert_eq!(number, explained(&report).len(), "{events:?}");
+        let mut last = f64::INFINITY;
+        for incident in report.incidents() {
+            let weight = incident.weight().unwrap().get();
+            assert!(weight <= last, "{events:?}");
+            last = weight;
+            for cause in incident.causes() {
+                let own = sizes
+                    .get(cause.id())
+                    .filter(|_| !cause.events().iter().any(|event| event == cause.id()));
+                let of = cause.events().iter().map(|event| sizes[event]);
+                let expected = of.sum::<f64>() + own.copied().unwrap_or_default();
+                let found = cause.weight().unwrap().get();
+                assert!(found <= weight, "{events:?}");
+                if !cause.id().starts_with("pair") {
+                    assert!((found - expected).abs() < 1e-9, "{events:?} {}", cause.id());
+                }
+            }
+        }
+        different += usize::from(incidents(&report) != incidents(&before));
+    }
+    assert!(different > 100, "{different}");
+}
+
 #[test]
 fn a_cause_does_not_explain_itself_over_a_created_event() {
     let rules = "

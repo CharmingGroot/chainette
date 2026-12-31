@@ -1,6 +1,6 @@
 use chainette::{
     Count, Event, EventValue, Field, Functions, Limit, Number, Outcome, Pattern, Peers, Relation,
-    Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value,
+    Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value, Weight,
 };
 
 const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
@@ -633,6 +633,54 @@ fn rejects_unsuitable_differences() {
         *errors.as_slice()[0].problem(),
         RuleProblem::UnusedIgnore(Field::group("site"))
     );
+}
+
+#[test]
+fn rejects_unsuitable_weights() {
+    let problems = |rule: Rule, weights: &[(&str, Weight)]| {
+        let mut rules = RuleSet::builder().rule(rule);
+        for (kind, weight) in weights {
+            rules = rules.weight(*kind, weight.clone());
+        }
+        let errors = rules.build().map(|_| ()).unwrap_err();
+        let problems = errors
+            .as_slice()
+            .iter()
+            .map(|error| error.problem().clone());
+        problems.collect::<Vec<_>>()
+    };
+    let rule = || Rule::new("r", Outcome::emit("y", "a")).event(Pattern::one("a").kind("k"));
+    let invalid = RuleProblem::InvalidWeight("k".to_owned());
+    for weight in [
+        Weight::fixed(-0.1),
+        Weight::fixed(1_000_000.5),
+        Weight::fixed(f64::NAN),
+        Weight::fixed(f64::INFINITY),
+        Weight::value(" "),
+    ] {
+        assert_eq!(
+            problems(rule(), &[("k", weight)]),
+            std::slice::from_ref(&invalid)
+        );
+    }
+    for weight in [0.0, 0.5, 1_000_000.0] {
+        let rules = RuleSet::builder().rule(rule());
+        assert!(rules.weight("k", Weight::fixed(weight)).build().is_ok());
+    }
+    let one = || Weight::fixed(1.0);
+    assert_eq!(
+        problems(rule(), &[("k", one()), ("k", one())]),
+        [RuleProblem::DuplicateWeight("k".to_owned())]
+    );
+    for kind in ["y", "K", ""] {
+        assert_eq!(
+            problems(rule(), &[(kind, one())]),
+            [RuleProblem::UnusedWeight(kind.to_owned())]
+        );
+    }
+    let tagged = Rule::new("t", Outcome::emit("y", "a")).event(Pattern::one("a").tag("t"));
+    let rules = RuleSet::builder().rule(tagged).weight("any", one());
+    assert!(rules.build().is_ok());
 }
 
 #[test]

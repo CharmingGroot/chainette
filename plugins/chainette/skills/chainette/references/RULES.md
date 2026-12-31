@@ -986,6 +986,62 @@ effects:
 Texts are case-sensitive, and a number such as `7` is not equal to the text `"7"`. `explain`
 names the exception that excludes a result.
 
+## weights
+
+The selected cause of an incident is the cause that explains the most events. `weights` defines
+that some events count more than others, for example according to the length of a delay:
+
+```yaml
+weights:
+  - { kinds: [delivery_late, order_late], value: days_late }
+  - { kind: line_stopped, weight: 5 }
+rules:
+  - id: late-delivery-delays-orders
+    events:
+      - { as: delivery, kind: delivery_late }
+      - { as: effect, kinds: [order_late, line_stopped], count: { gte: 1 } }
+    relate: [{ same: supplier, of: [delivery, effect] }]
+    time: [{ from: delivery, to: effect, max: 7d }]
+    cause: delivery
+```
+
+| Key | Description |
+|---|---|
+| `kind` or `kinds` | kinds of the events |
+| `weight` | weight of each event, a number from 0 to 1000000 |
+| `value` | name of a value that determines the weight |
+
+Each entry has either `weight` or `value`. With `value`, the weight is log2(1 + value). The weight
+increases by about 1 if a large value doubles, so that a single extreme value does not exceed all
+other events:
+
+| Value | 0 | 1 | 3 | 7 | 30 | 1000 |
+|---|---|---|---|---|---|---|
+| Weight | 0 | 1 | 2 | 3 | 4.954 | 9.967 |
+
+`weights` has the following effects:
+
+- The cause with the largest total weight is selected. The total contains the input events that the
+  cause explains and the event of the cause itself.
+- The incidents are sorted by the weight of the selected cause, the largest first. Incidents with
+  the same weight are sorted by time.
+- The result contains the weight of each cause, rounded to three decimals.
+
+The following rules apply:
+
+- An event has the weight 1 if its kind is not listed, or if it does not have the value or has a
+  text in it. A negative value is treated as 0.
+- An event with the weight 0 is still explained and part of the incident.
+- A created event only has a weight as a cause. As an effect, the events from which it was created
+  are counted. With `value`, the rule that creates the event must contain the value in `keep`.
+- The numbers are compared without a unit. The values of different kinds must therefore be
+  comparable, for example days in both kinds, or multiples of the usual value.
+- Many events with a small weight can exceed a few events with a large weight.
+- `weights` can be in the file of the rules or in a separate file. A kind that is listed twice, or
+  that no rule selects, is an error.
+- `weights` does not affect which rules match or which events are explained. Without `weights`, the
+  number of events selects the cause, and the incidents are sorted by time.
+
 ## settings
 
 `settings` defines named values for the limits of the rules. A rule refers to a setting with
@@ -1016,7 +1072,7 @@ digits, `_` and `-`. The following keys accept a setting:
 | Type | Keys |
 |---|---|
 | time | `min` and `max` in `time`, `span`, `within` |
-| number | `gt`, `gte`, `lt`, `lte` |
+| number | `gt`, `gte`, `lt`, `lte`, `weight` |
 | whole number | `gte` in `count`, `hops`, `above` |
 
 In all other places, `$` has no special meaning. A calculation is not supported. For
@@ -1040,7 +1096,7 @@ The following cases are errors:
 
 - A rule refers to a setting that is not defined, or whose type or value the key does not
   accept.
-- No rule and no entry of `ignore` refers to a setting.
+- No rule and no entry of `ignore` or `weights` refers to a setting.
 - The separate file contains a setting that the rule files do not define, or a time in place
   of a number, or a number in place of a time.
 - A rule is not valid with the applied value.
@@ -1151,6 +1207,8 @@ If several causes explain the same event, they are ranked as follows:
    causes with the largest value are selected.
 4. If several causes remain, the incident is reported as a tie with all of these causes.
 
+With [`weights`](#weights), the total weight replaces the number of events in the first two steps.
+
 Each explained event belongs to one incident. The incident also lists the other
 causes that explain at least one of its events. If such a cause explains further
 events, these events form a separate incident.
@@ -1227,8 +1285,9 @@ rules:
     prefer_largest: missing_items
 ```
 
-- The value is only compared between causes that explain the same number of events. A cause that
-  explains more events is selected regardless of its value.
+- The value is only compared between causes that explain the same number of events, or that have the
+  same weight with [`weights`](#weights). A cause that explains more events is selected regardless of
+  its value.
 - If several causes have the largest number, they remain tied, and the causes with a smaller number
   are not selected. For example, an event and the event that `emit` creates from it have the same
   number if the value is in `keep`.
@@ -1379,8 +1438,8 @@ match, without an error message. The result contains a warning in the following 
 | Warning | Reported if |
 |---|---|
 | unknown entity | an entry in `linked` or `cut_off` has an event at an entity that the topology does not contain |
-| text instead of a number | an event has a text for a value in `value`, `sum` or `prefer_largest` |
-| missing field | none of the events of an entry has the value or the tag of a relation, a limit, `distinct` or `prefer_largest`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
+| text instead of a number | an event has a text for a value in `value`, `sum`, `prefer_largest` or `weights` |
+| missing field | none of the events of an entry has the value or the tag of a relation, a limit, `distinct`, `prefer_largest` or `weights`, none of their entities belongs to the required group, or no matched event has a value in `keep` |
 | mixed types | `same`, `different` or `shared` compares a number with a text of the same form, such as `7` and `"7"` |
 | multiple matches | several rules of [`unique_match`](#unique_match) match the same event |
 

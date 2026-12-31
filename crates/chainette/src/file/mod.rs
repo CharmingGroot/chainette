@@ -280,6 +280,7 @@ fn read_rules(
     let mut files = Vec::new();
     let mut ignored = Vec::new();
     let mut exceptions: Vec<(Exception, Position)> = Vec::new();
+    let mut weights: Vec<(String, Position)> = Vec::new();
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
     for (index, file) in read_files.into_iter().enumerate() {
         for kind in file.context {
@@ -313,6 +314,25 @@ fn read_rules(
             let exception = entry.value.into_exception();
             exceptions.push((exception.clone(), at));
             rules = rules.exception(exception);
+        }
+        for entry in file.weights {
+            let at = Position {
+                file: index,
+                line: entry.referenced.line(),
+            };
+            match entry.value.into_weights(&mut applied) {
+                Ok(of_entry) => {
+                    for (kind, weight) in of_entry {
+                        weights.push((kind.clone(), at));
+                        rules = rules.weight(kind, weight);
+                    }
+                }
+                Err(problems) => {
+                    for problem in problems {
+                        found.add(Some(at), problem);
+                    }
+                }
+            }
         }
         let mut ids = Vec::new();
         let mut disabled = Vec::new();
@@ -426,6 +446,12 @@ fn read_rules(
                 for &(_, _, at) in numbers {
                     found.add(Some(at), problem.clone());
                 }
+            }
+            RuleProblem::InvalidWeight(kind)
+            | RuleProblem::DuplicateWeight(kind)
+            | RuleProblem::UnusedWeight(kind) => {
+                let mut of_kind = weights.iter().rev().filter(|(of, _)| of == kind);
+                found.add(of_kind.next().map(|&(_, at)| at), problem);
             }
             RuleProblem::NoReason
             | RuleProblem::NoCondition(_)
@@ -804,6 +830,9 @@ pub enum FileProblem {
     },
     /// An entry of `ignore` has neither `values` nor `above`.
     EmptyIgnore(Field),
+    /// An entry of `weights` does not have exactly one of `kind` and `kinds`, and exactly one of
+    /// `value` and `weight`.
+    WeightForm,
     /// An entry of `exceptions` contains this key with an empty list or without a limit.
     EmptyException(&'static str),
     /// The name of a setting contains a character other than letters, digits, `_` and `-`.
@@ -821,14 +850,14 @@ pub enum FileProblem {
     UnusedSetting(String),
     /// An entry refers to a setting that is not defined.
     UndefinedSetting {
-        /// The rule. The field is `None` for an entry of `ignore`.
+        /// The rule. The field is `None` for an entry of `ignore` or `weights`.
         rule: Option<String>,
         /// The name of the setting.
         setting: String,
     },
     /// An entry requires a different type than the setting has.
     SettingValue {
-        /// The rule. The field is `None` for an entry of `ignore`.
+        /// The rule. The field is `None` for an entry of `ignore` or `weights`.
         rule: Option<String>,
         /// The name of the setting.
         setting: String,
@@ -912,6 +941,9 @@ impl fmt::Display for FileProblem {
                     "`ignore` for the {field} has neither `values` nor `above`"
                 )
             }
+            Self::WeightForm => f.write_str(
+                "an entry of `weights` requires `kind` or `kinds`, and `value` or `weight`",
+            ),
             Self::EmptyException(key) => {
                 write!(f, "`{key}` of an exception contains no value")
             }

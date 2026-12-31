@@ -4,9 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use chainette::{
-    Correlator, Count, Errors, EventValue, Field, FileError, FileProblem, Functions, Limit,
-    Outcome, Pattern, Peers, Relation, Rule, RuleFile, RuleProblem, RuleSet, Setting, Settings,
-    TimeLimit, TimeSpan, Timestamp, Topology, TopologyError,
+    Correlator, Count, Errors, Event, EventValue, Field, FileError, FileProblem, Functions, Limit,
+    Number, Outcome, Pattern, Peers, Relation, Rule, RuleFile, RuleProblem, RuleSet, Setting,
+    Settings, TimeLimit, TimeSpan, Timestamp, Topology, TopologyError,
 };
 
 fn text(path: &str) -> String {
@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 39);
+    assert_eq!(rules, 40);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -830,6 +830,68 @@ rules:
     assert_eq!(files[0].rules(), ["z", "y", "x", "w"]);
     let ids: Vec<&str> = rules.rules().iter().map(Rule::id).collect();
     assert_eq!(ids, ["w", "y", "x", "z"]);
+}
+
+#[test]
+fn weights_are_read_from_several_files() {
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: a, kind: x }, { as: b, kinds: [y, z], count: { gte: 1 } }]
+    time: [{ from: a, to: b, max: 1m }]
+    cause: a
+";
+    let read = |weights: &str| {
+        let texts = [("a.yaml", rules), ("b.yaml", weights)];
+        let read = RuleSet::from_yaml_files(texts, Functions::new());
+        read.map(|(rules, _)| rules).map_err(|errors| {
+            let errors = errors.as_slice().iter();
+            errors.map(ToString::to_string).collect::<Vec<_>>()
+        })
+    };
+    let form = "an entry of `weights` requires `kind` or `kinds`, and `value` or `weight`";
+    for (weights, expected) in [
+        ("weights: [{ kind: x }]", format!("b.yaml:1: {form}")),
+        ("weights: [{ weight: 1 }]", format!("b.yaml:1: {form}")),
+        ("weights: [{ kinds: [], weight: 1 }]", format!("b.yaml:1: {form}")),
+        ("weights: [{ kind: x, kinds: [y], weight: 1 }]", format!("b.yaml:1: {form}")),
+        ("weights: [{ kind: x, value: v, weight: 1 }]", format!("b.yaml:1: {form}")),
+        (
+            "weights:\n  - { kinds: [x, y], weight: 1 }\n  - { kind: y, value: v }",
+            "b.yaml:3: `weights` contains the kind `y` more than once".to_owned(),
+        ),
+        (
+            "weights:\n  - { kind: x, weight: 1 }\n  - { kind: w, weight: 1 }",
+            "b.yaml:3: `weights` contains the kind `w`, which no rule selects".to_owned(),
+        ),
+        (
+            "weights: [{ kind: x, weight: -1 }]",
+            "b.yaml:1: the weight of `x` requires a number from 0 to 1000000 or the name of a value"
+                .to_owned(),
+        ),
+        (
+            "weights: [{ kind: x, weight: $large }]",
+            "b.yaml:1: the setting `large` is not defined".to_owned(),
+        ),
+        (
+            "settings: { large: 5m }\nweights: [{ kind: x, weight: $large }]",
+            "b.yaml:2: the setting `large` is 5m, expected a number".to_owned(),
+        ),
+        (
+            "weights: [{ kind: x, importance: 1 }]",
+            "b.yaml:1: unknown key `importance`, expected one of `kind`, `kinds`, `value`, `weight`"
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(read(weights).unwrap_err(), [expected], "{weights}");
+    }
+
+    let weights = "settings: { large: 2.5 }\nweights: [{ kinds: [y, z], weight: $large }]";
+    let correlator = Correlator::new(read(weights).unwrap(), Topology::default()).unwrap();
+    let at = Timestamp::from_millis(0);
+    let event = |kind: &str| Event::new(kind, kind, "s", at);
+    let report = correlator.run(["x", "y", "z"].map(event), at).unwrap();
+    assert_eq!(report.incidents()[0].weight(), Number::new(6.0));
 }
 
 #[test]

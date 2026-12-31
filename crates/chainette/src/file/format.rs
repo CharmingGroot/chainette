@@ -13,7 +13,7 @@ use super::{FileProblem, Position};
 use crate::{
     Count, EventValue, Exception, Field, Limit, LinkEnd, Number, Operator, Outcome, Pattern, Peers,
     Relation, Rule, RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, TopologyBuilder,
-    TopologyError, Value,
+    TopologyError, Value, Weight,
 };
 
 #[derive(Deserialize)]
@@ -29,6 +29,8 @@ pub(super) struct RulesFile {
     pub(super) ignore: Vec<Spanned<IgnoreEntry>>,
     #[serde(default)]
     pub(super) exceptions: Vec<Spanned<ExceptionEntry>>,
+    #[serde(default)]
+    pub(super) weights: Vec<Spanned<WeightEntry>>,
     #[serde(default)]
     pub(super) rules: Vec<Spanned<RuleItem>>,
 }
@@ -94,6 +96,44 @@ impl IgnoreEntry {
         match above {
             Some(events) => rules.ignore_above(field, events),
             None => rules,
+        }
+    }
+}
+
+/// `{ kind: order_late, value: days_late }` or `{ kinds: [stopped, idle], weight: 5 }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WeightEntry {
+    kind: Option<String>,
+    kinds: Option<Vec<String>>,
+    value: Option<String>,
+    weight: Option<Given<f64>>,
+}
+
+impl WeightEntry {
+    /// Returns the weight for each kind.
+    pub(super) fn into_weights(
+        self,
+        applied: &mut Applied,
+    ) -> Result<Vec<(String, Weight)>, Vec<FileProblem>> {
+        let mut context = Context::new(None, applied);
+        let weight = match (self.value, self.weight) {
+            (Some(name), None) => Some(Weight::value(name)),
+            (None, Some(weight)) => Some(Weight::fixed(context.value(weight))),
+            _ => None,
+        };
+        let kinds = match (self.kind, self.kinds) {
+            (Some(kind), None) => vec![kind],
+            (None, Some(kinds)) => kinds,
+            _ => Vec::new(),
+        };
+        match weight.filter(|_| !kinds.is_empty()) {
+            None => Err(vec![FileProblem::WeightForm]),
+            Some(_) if !context.found.is_empty() => Err(context.found),
+            Some(weight) => Ok(kinds
+                .into_iter()
+                .map(|kind| (kind, weight.clone()))
+                .collect()),
         }
     }
 }
