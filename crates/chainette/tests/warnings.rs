@@ -173,6 +173,16 @@ fn the_same_value_as_a_number_and_a_text_is_reported() {
         "3 0 c x order=\"7\"",
     ];
     assert_warnings(rule, &events, &[]);
+
+    let rule = &rule.replace("kind: b }", "kind: b, value: { size: { gte: 5 } } }");
+    let events = [
+        "1 0 a x order=7",
+        "2 0 b x order=\"7\" size=4",
+        "3 0 b x order=7 size=5",
+    ];
+    assert_warnings(rule, &events, &[]);
+    let events = ["1 0 a x order=7", "2 0 b x order=\"7\" size=5"];
+    assert_warnings(rule, &events, &expected);
 }
 
 #[test]

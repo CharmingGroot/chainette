@@ -3,6 +3,7 @@ mod peers;
 use peers::{Others, OthersOf};
 
 use crate::delay::Delays;
+use crate::indexed::IndexedEvents;
 use crate::rules::{Peers, Range};
 use crate::{Event, Limit, Pattern, TimeSpan, Timestamp, Topology, Value};
 
@@ -37,18 +38,18 @@ pub(crate) enum Comparison {
 impl<'a> Selection<'a> {
     pub(crate) fn new(
         pattern: &'a Pattern,
-        events: impl IntoIterator<Item = &'a Event, IntoIter: Clone>,
+        events: &'a IndexedEvents,
         topology: &'a Topology,
         delays: &Delays,
         as_of: Timestamp,
     ) -> Self {
-        let events = events.into_iter();
         let compared = pattern.limits.iter().filter_map(|limit| {
             let peers = limit.peers.as_ref()?;
-            let events = events
-                .clone()
-                .filter(|event| has_kind_and_tag(pattern, event));
-            Some((limit, peers, peers::others(events, limit, peers, topology)))
+            let positions = events.positions(pattern);
+            let of_pattern = positions.iter().map(|&position| &events[position]);
+            let of_pattern = of_pattern.filter(|event| has_kind_and_tag(pattern, event));
+            let others = peers::others(of_pattern, limit, peers, topology);
+            Some((limit, peers, others))
         });
         Self {
             pattern,

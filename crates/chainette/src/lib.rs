@@ -34,6 +34,7 @@ mod explain;
 mod file;
 mod ids;
 mod impact;
+mod indexed;
 #[cfg(feature = "serde")]
 mod json;
 mod matched;

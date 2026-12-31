@@ -300,6 +300,8 @@ rules:
     emit: { kind: unstable_press, entity: first, at: first }
 ```
 
+- All conditions apply to all events. The list contains the earliest of the events that satisfy the
+  conditions, wherever they occur in the input.
 - The key does not change which results a rule has, or their entity, time and values. Only the
   lists of events differ.
 - The number of all events is in `count` of the [JSON output](CLI.md#json-output), and `explain` prints it.

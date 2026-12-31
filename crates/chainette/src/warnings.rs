@@ -1,27 +1,33 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::indexed::IndexedEvents;
 use crate::select::{contains_alone, has_kind_and_tag};
 use crate::{
     Event, Field, Outcome, Pattern, Quantity, Relation, Rule, RuleSet, Topology, Value, Warning,
     WarningKind, Weight,
 };
 
-/// Returns the warnings for a rule. `events` are the events that the rule was applied to,
-/// and `created` are the events that it created.
+/// Returns the warnings for a rule. The rule was applied to the first `applied_to` events and
+/// created the others. A rule does not select the events that it creates.
 pub(crate) fn warnings(
     rules: &RuleSet,
     rule: &Rule,
-    events: &[Event],
-    created: &[Event],
+    events: &IndexedEvents,
+    applied_to: usize,
     topology: &Topology,
 ) -> Vec<Warning> {
     let mut found = Vec::new();
-    for pattern in &rule.patterns {
+    let of_pattern = |pattern: &Pattern| -> Vec<&Event> {
         let period = rule.period_of(pattern);
-        let selected: Vec<&Event> = events
+        let positions = events.positions(pattern);
+        positions
             .iter()
+            .map(|&event| &events[event])
             .filter(|event| period.contains(event.at()) && has_kind_and_tag(pattern, event))
-            .collect();
+            .collect()
+    };
+    for pattern in &rule.patterns {
+        let selected = of_pattern(pattern);
         let mut add = |warning: Option<(WarningKind, Affected<'_>)>| {
             if let Some((kind, of)) = warning {
                 let warning = of.warning(rule, Some(pattern), kind);
@@ -90,13 +96,13 @@ pub(crate) fn warnings(
         | Relation::Different { field, of }
         | Relation::Shared { field, of } = relation
             && let Field::Value(name) = field
-            && let Some((kind, of)) = mixed_types(rule, of, events, name)
+            && let Some((kind, of)) = mixed_types(rule, of, of_pattern, name)
         {
             found.push(of.warning(rule, None, kind));
         }
     }
     if let Outcome::Emit { keep, .. } = &rule.outcome {
-        let created: Vec<&Event> = created.iter().collect();
+        let created: Vec<&Event> = events[applied_to..].iter().collect();
         let missing = keep
             .iter()
             .filter_map(|name| missing(&created, &Field::value(name), topology));
@@ -198,17 +204,22 @@ fn missing<'a>(events: &[&'a Event], field: &Field, topology: &Topology) -> Foun
 
 /// Returns a warning if a relation compares a number with a text of the same form, such
 /// as `7` and `"7"`.
-fn mixed_types<'a>(rule: &Rule, of: &[String], events: &'a [Event], name: &str) -> Found<'a> {
-    let patterns: Vec<&Pattern> = of.iter().filter_map(|name| rule.pattern(name)).collect();
-    let is_selected = |event: &&Event| {
-        let mut patterns = patterns.iter();
-        patterns.any(|pattern| {
-            rule.period_of(pattern).contains(event.at()) && contains_alone(pattern, event)
-        })
-    };
+fn mixed_types<'a>(
+    rule: &Rule,
+    of: &[String],
+    of_pattern: impl Fn(&Pattern) -> Vec<&'a Event>,
+    name: &str,
+) -> Found<'a> {
+    let patterns = of.iter().filter_map(|name| rule.pattern(name));
+    let selected = patterns.flat_map(|pattern| {
+        let mut events = of_pattern(pattern);
+        events.retain(|event| contains_alone(pattern, event));
+        events
+    });
+    let selected: BTreeMap<&str, &Event> = selected.map(|event| (event.id(), event)).collect();
     let mut texts = BTreeSet::new();
     let mut numbers = Vec::new();
-    for event in events.iter().filter(is_selected) {
+    for event in selected.into_values() {
         match event.value(name) {
             Some(Value::Text(text)) => {
                 texts.insert(text.as_str());

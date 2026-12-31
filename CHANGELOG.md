@@ -27,6 +27,8 @@ chainette is at version 0.x.
 
 ### Changed
 
+- `chainette`: an entry of a rule only reads the events of its kinds, or of its tags if it has no
+  kind. Rules that select no events require almost no time. The results are unchanged (#117)
 - `chainette`: the selection of causes requires less time and memory if a cause explains many created
   events. The results are unchanged (#116)
 

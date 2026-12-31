@@ -2,7 +2,7 @@
 
 Usage: python3 scripts/timing.py [--runs <number>] [--keep <directory>] <group>...
 
-The groups are `examples`, `events`, `entities`, `rules` and `dense`. The script
+The groups are `examples`, `events`, `entities`, `rules`, `number-of-rules` and `dense`. The script
 creates the same synthetic events for each call. It requires the release build of
 `chainette-cli`.
 """
@@ -109,6 +109,13 @@ UNUSED_RULE = """
     events: [{ as: e, kind: other_kind }]
     emit: { kind: other_result, entity: e }"""
 
+# The kinds do not occur in the events.
+OTHER_RULE = """
+    events: [{ as: a, kind: cause_# }, { as: b, kind: effect_#, count: { gte: 1 } }]
+    relate: [{ same: entity, of: [a, b] }]
+    time: [{ from: a, to: b, max: 10m }]
+    cause: a"""
+
 DENSE_RULE = """
     events:
       - { as: one, kind: errors }
@@ -214,6 +221,24 @@ def run(directory: Path) -> tuple[float, float, dict]:
     return seconds, usage.ru_maxrss * unit / 1e6, report
 
 
+def measure_check(name: str, directory: Path, runs: int) -> None:
+    """The time for reading the rules and the time of the complete run."""
+    arguments = [COMMAND, "check", "--rules", directory / "rules.yaml"]
+    arguments += ["--topology", directory / "topology.yaml"]
+    checks, results = [], []
+    for _ in range(runs + 1):
+        start = time.perf_counter()
+        subprocess.run(arguments, stdout=subprocess.DEVNULL, check=True)
+        checks.append(time.perf_counter() - start)
+        results.append(run(directory)[:2])
+    seconds, memory = zip(*results[1:])
+    print(
+        f"| {name} | {statistics.median(checks[1:]):.3f} s | {statistics.median(seconds):.3f} s "
+        f"| {min(seconds):.3f} to {max(seconds):.3f} s | {statistics.median(memory):.0f} MB |",
+        flush=True,
+    )
+
+
 def measure(name: str, directory: Path, runs: int) -> None:
     run(directory)
     results = [run(directory) for _ in range(runs)]
@@ -235,13 +260,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Measure the time and the peak memory of `chainette run`.")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--keep", type=Path, help="new directory for the created files")
-    groups = ["examples", "events", "entities", "rules", "dense"]
+    groups = ["examples", "events", "entities", "rules", "number-of-rules", "dense"]
     parser.add_argument("groups", nargs="+", choices=groups)
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
         base = arguments.keep or Path(temporary)
         for group in arguments.groups:
             print(f"\n{group}\n")
+            if group == "number-of-rules":
+                print("| Rules | `check` | `run` | Range | Peak memory |")
+                print("|---|---|---|---|---|")
+                for number in (0, 1_000, 3_000):
+                    others = {f"other-{n}": OTHER_RULE.replace("#", str(n)) for n in range(number)}
+                    directory = workload(base / f"others-{number}", 20_000, 500, {**RULES, **others})
+                    measure_check(f"{len(RULES) + number:,}", directory, arguments.runs)
+                continue
             print("| Workload | Events | Time (range) | Peak memory | Incidents | Created events | Skipped rules |")
             print("|---|---|---|---|---|---|---|")
             cases = []

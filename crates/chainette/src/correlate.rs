@@ -5,6 +5,7 @@ use crate::budget::Budget;
 use crate::causes::{Graph, Group};
 use crate::delay::Delays;
 use crate::ids::{self, Ids};
+use crate::indexed::IndexedEvents;
 use crate::matched::{self, LastWith, Matched, Visited};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::once::{self, Once};
@@ -57,7 +58,7 @@ pub struct Correlator {
 /// are represented by their index in `events`.
 pub(crate) struct Applied {
     /// The input events, followed by the created events.
-    pub(crate) events: Vec<Event>,
+    pub(crate) events: IndexedEvents,
     pub(crate) given: usize,
     pub(crate) invalid: Vec<EventError>,
     pub(crate) ignored: Ignored,
@@ -216,13 +217,14 @@ impl Correlator {
         events: impl IntoIterator<Item = Event>,
         as_of: Timestamp,
     ) -> Result<Applied, Errors<EventError>> {
-        let (mut events, invalid) = checked(events);
+        let (events, invalid) = checked(events);
         if !self.skips_invalid_events {
             Errors::check(invalid.clone())?;
         }
         let (ignored, reported) = self.ignored(&events);
         let mut ids = Ids::of(&events);
         let given = events.len();
+        let mut events = IndexedEvents::from(events);
         let mut created: Vec<Finding> = Vec::new();
         let mut provisional: Vec<(usize, Match)> = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
@@ -317,7 +319,7 @@ impl Correlator {
                     &self.rules,
                     rule,
                     &events,
-                    &[],
+                    events.len(),
                     &self.topology,
                 ));
                 continue;
@@ -437,12 +439,11 @@ impl Correlator {
             }
             provisional_bases.insert(&rule.id, bases);
             once_by_rule.insert(rule.id.clone(), once);
-            let (events, created) = events.split_at(applied_to);
             warnings.extend(warnings::warnings(
                 &self.rules,
                 rule,
-                events,
-                created,
+                &events,
+                applied_to,
                 &self.topology,
             ));
         }
