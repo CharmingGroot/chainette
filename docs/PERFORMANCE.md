@@ -69,6 +69,21 @@ and writing the report.
 | `large-transfer` | `sum` and `span` | 0.244 s | 0.243 to 0.247 s | 157 MB |
 | `change-spreads-in-rack` | `same` for a group, `different` | 0.272 s | 0.268 to 0.275 s | 157 MB |
 
+## Number of rules
+
+20,000 events, 500 entities, the ten rules of the workload and additional rules with other kinds. The
+values were measured on 2026-12-31 with the version after 0.7.0. `check` only reads the rules and the
+topology:
+
+| Rules | `check` | `run` | Range | Peak memory |
+|---|---|---|---|---|
+| 10 | 0.013 s | 0.129 s | 0.123 to 0.132 s | 44 MB |
+| 1,010 | 0.052 s | 0.165 s | 0.159 to 0.167 s | 50 MB |
+| 3,010 | 0.169 s | 0.278 s | 0.269 to 0.367 s | 66 MB |
+
+An entry only reads the events of its kinds, or of its tags if it has no kind. Rules that select no
+events therefore add little more than the time for reading the rules.
+
 ## Many events at one entity
 
 All events have the same kind and occur at one entity within 20 minutes. The rule counts the
@@ -122,5 +137,5 @@ and the memory therefore no longer grow with the square of the number of events.
 
 ```sh
 cargo build --release -p chainette-cli
-python3 scripts/timing.py examples events entities rules dense
+python3 scripts/timing.py examples events entities rules number-of-rules dense
 ```

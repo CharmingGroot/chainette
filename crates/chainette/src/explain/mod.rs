@@ -199,6 +199,7 @@ impl Explainer<'_> {
             silent,
             selections: Vec::new(),
             events: self.applied.events.iter().chain(assumed).collect(),
+            assumed,
             budget: Budget::unlimited(),
             previous: self.correlator.previous(rule, &self.applied.delays),
         }
@@ -224,9 +225,12 @@ impl Explainer<'_> {
             let other = rule.pattern(other);
             if let Some(other) = other.filter(|other| other.quantity != Quantity::None) {
                 let selection = self.selection(other);
-                let events = self.applied.events.iter();
+                let events = &self.applied.events;
+                let positions = events.positions(other);
                 times.extend(
-                    events
+                    positions
+                        .iter()
+                        .map(|&position| &events[position])
                         .filter(|event| selection.contains(event))
                         .map(|event| matching::limit_of_cause(limit, &silent.name, event.at()).1),
                 );
@@ -275,6 +279,7 @@ struct Case<'a> {
     selections: Vec<Selection<'a>>,
     /// All events, followed by the assumed causes.
     events: Vec<&'a Event>,
+    assumed: &'a [Event],
     budget: Budget,
     previous: Vec<Previous<'a>>,
 }
@@ -625,8 +630,8 @@ impl<'a> Case<'a> {
 
     fn given(&self, as_of: Timestamp) -> Given<'_> {
         Given {
-            events: &self.events,
-            real: self.explainer.applied.events.len(),
+            events: &self.explainer.applied.events,
+            assumed: self.assumed,
             settings: self.settings(as_of),
         }
     }

@@ -2130,6 +2130,31 @@ fn peers(ratio: &str) -> String {
 }
 
 #[test]
+fn a_value_is_compared_only_with_events_with_the_tags_of_the_entry() {
+    let rules = "
+rules:
+  - id: r
+    events:
+      - as: x
+        kind: load
+        tags: [day, night]
+        value: { load: { peers: { group: pool, ratio: { gte: 3 }, count: { gte: 2 }, within: 2m } } }
+    emit: { kind: outlier, entity: x }
+";
+    let events = |tag: &str| {
+        let events = [
+            "1 5 load a #day load=6".to_owned(),
+            "2 5 load b #night load=1".to_owned(),
+            format!("3 5 load c {tag} load=2"),
+        ];
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
+        found(&run_in(POOL, rules, &events, 60))
+    };
+    assert_eq!(events("#day"), ["a@7: 1"]);
+    assert!(events("#test").is_empty());
+}
+
+#[test]
 fn a_value_is_compared_with_the_median_of_its_group() {
     let high = &peers("gte: 3");
     for (what, limit, events, expected) in [
