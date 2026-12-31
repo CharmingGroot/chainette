@@ -90,12 +90,12 @@ impl RuleSets {
                     if rule_set.digest == entry.current().digest {
                         continue;
                     }
-                    eprintln!("rules `{name}` replaced: {}", rule_set.digest);
-                    let mut current = entry
+                    let digest = rule_set.digest.clone();
+                    *entry
                         .current
                         .write()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    *current = Arc::new(rule_set);
+                        .unwrap_or_else(PoisonError::into_inner) = Arc::new(rule_set);
+                    eprintln!("rules `{name}` replaced: {digest}");
                 }
                 Err(error) => {
                     if reported.get(name) != Some(&error) {
