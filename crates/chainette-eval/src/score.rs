@@ -105,6 +105,38 @@ pub fn first_incident(groups: &[Group]) -> Option<&Group> {
     groups.first().filter(|group| !group.is_unexplained)
 }
 
+/// Returns the incident that the report lists first, or the first unexplained event if the report
+/// has no incident.
+pub fn first_result<'a>(groups: &'a [Group], report: &Report) -> Option<&'a Group> {
+    let unexplained = report.unexplained().first();
+    let is_result = |group: &&Group| {
+        !group.is_unexplained || unexplained.is_some_and(|id| group.events.contains(id))
+    };
+    groups.iter().find(is_result)
+}
+
+/// Returns the location of the earliest of the events. The first of several events at the same time
+/// is used.
+pub fn earliest<'a>(case: &Case, events: impl IntoIterator<Item = &'a Event>) -> Group {
+    let first = events.into_iter().min_by_key(|event| event.at());
+    alone(first.map(|event| case.location(event.entity())))
+}
+
+/// Returns the location with the most events. The first of several locations with the same number is
+/// used.
+pub fn most_events<'a>(case: &Case, events: impl IntoIterator<Item = &'a Event>) -> Group {
+    let mut numbers: Vec<(&str, usize)> = Vec::new();
+    for event in events {
+        let location = case.location(event.entity());
+        match numbers.iter_mut().find(|(name, _)| *name == location) {
+            Some((_, number)) => *number += 1,
+            None => numbers.push((location, 1)),
+        }
+    }
+    let most = numbers.iter().min_by_key(|(_, number)| Reverse(*number));
+    alone(most.map(|(location, _)| *location))
+}
+
 /// Returns the location of the first event.
 pub fn first_event(case: &Case) -> Group {
     alone(
@@ -245,7 +277,7 @@ impl Score {
 }
 
 impl Hits {
-    fn new(fault: &Fault, group: Option<&Group>) -> Self {
+    pub fn new(fault: &Fault, group: Option<&Group>) -> Self {
         let causes = group.map_or(&[][..], |group| &group.causes);
         let selected = &causes[..group.map_or(0, |group| group.tied)];
         let is_correct = |cause: &String| fault.locations.contains(cause);
@@ -259,7 +291,7 @@ impl Hits {
         }
     }
 
-    fn add(&mut self, other: Self) {
+    pub fn add(&mut self, other: Self) {
         self.faults += other.faults;
         self.first += other.first;
         self.tied += other.tied;
@@ -282,7 +314,7 @@ pub fn ratio(part: u64, all: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use chainette::{Number, Timestamp, Topology};
+    use chainette::{Correlator, Number, RuleSet, Timestamp, Topology};
 
     use super::*;
 
@@ -343,6 +375,59 @@ mod tests {
         let case = with_sizes(&[]);
         assert_eq!(causes(first_event(&case)), (String::new(), 0));
         assert_eq!(causes(largest_change(&case, "size")), (String::new(), 0));
+    }
+
+    #[test]
+    fn the_first_result_is_an_incident_or_an_unexplained_event() {
+        let rules = "
+context: [note]
+rules:
+  - id: cause
+    events: [{ as: c, kind: cause }, { as: e, kind: effect }]
+    relate: [{ same: entity, of: [c, e] }]
+    time: [{ from: c, to: e, max: 1m }]
+    cause: c
+";
+        let result = |events: &[(&str, &str)]| {
+            let events = (0..).zip(events).map(|(second, (kind, entity))| {
+                let at = Timestamp::from_millis(second * 1000);
+                Event::new(format!("e{second}"), *kind, *entity, at)
+            });
+            let mut case = case();
+            case.events = events.collect();
+            let correlator =
+                Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+            let as_of = Timestamp::from_millis(3_600_000);
+            let report = correlator.unwrap().run(case.events.iter().cloned(), as_of);
+            let report = report.unwrap();
+            let groups = incidents(&case, &report);
+            first_result(&groups, &report).map(|group| group.causes.join(" "))
+        };
+        let (note, single) = (("note", "x"), ("effect", "y"));
+        let incident = [note, single, ("cause", "z"), ("effect", "z")];
+        assert_eq!(result(&incident).as_deref(), Some("z"));
+        assert_eq!(result(&incident[..2]).as_deref(), Some("y"));
+        assert_eq!(result(&incident[..1]), None);
+    }
+
+    #[test]
+    fn events_with_equal_times_or_numbers_are_used_in_the_given_order() {
+        let mut case = case();
+        let at = |event: Event, second| {
+            Event::new(
+                event.id(),
+                "alarm",
+                event.entity(),
+                Timestamp::from_millis(second),
+            )
+        };
+        let events: Vec<Event> = std::mem::take(&mut case.events);
+        let events: Vec<Event> = events.into_iter().map(|event| at(event, 5)).collect();
+        assert_eq!(earliest(&case, &events).causes, ["a"]);
+        assert_eq!(earliest(&case, events.iter().rev()).causes, ["c"]);
+        assert_eq!(most_events(&case, &events).causes, ["c"]);
+        assert_eq!(most_events(&case, &events[..3]).causes, ["a"]);
+        assert_eq!(most_events(&case, []).tied, 0);
     }
 
     #[test]

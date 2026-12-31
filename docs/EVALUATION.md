@@ -123,6 +123,80 @@ cargo run --release -p chainette-eval -- network \
 The options `--single-path` and `--unknown-cables 10` create the incomplete topologies. The
 hashes in the output identify the datasets and the rules.
 
+## Synthetic networks with known incidents (2026-12-31)
+
+### Data
+
+One dataset of the same generator (commit `2856b5c`, configuration `large.yaml`, seed 20261019) for the
+network GÉANT of the [Internet Topology Zoo](https://github.com/sk2/topologyzoo) (CC BY 4.0). It has 40
+sites, 530 devices and 8,604 events. The hash is `26165b655fd399d7`.
+
+The [paper about the generator](https://arxiv.org/abs/2610.30004) uses the same dataset to compare
+methods. The dataset assigns alarms to an incident for each fault. The task is to find the cause of each
+of the 200 incidents in the part `eval`. The alarms of an incident can include alarms of other faults.
+
+### Procedure
+
+1. The rules and the conversion are those of the previous evaluation (hash of the rules
+   `b0a641ee6fbb76b4`). They were not changed.
+2. The definition of a correct cause is the one of the generator. The simple methods were compared with
+   the output of the generator for another dataset, and the results were equal.
+3. The method was defined before the dataset was created, and the rules were run once. No threshold was
+   defined. The option `--known-incidents` was added to the tool afterwards and returns the same
+   numbers.
+
+### Result
+
+The 7 faults without alarms are counted as incorrect.
+
+| Method | First cause correct |
+|---|---|
+| rules | 175 of 200 (87.5%) |
+| first critical event | 130 of 200 (65.0%) |
+| first event | 85 of 200 (42.5%) |
+| location with the most events | 75 of 200 (37.5%) |
+
+- `first critical event` has the highest share of correct first causes in the paper for this dataset. The numbers for
+  this method and for the location with the most events are equal to those in the paper.
+- For 9 of the 175 faults, the rules create no incident, and the entity of the first unexplained event is
+  correct. Without them, the result is 166 of 200 (83.0%).
+- For 3 more faults, several causes were tied and only some of them were correct. A correct cause is
+  among the first three for 184 faults (92.0%).
+- Only the rules are correct for 56 faults, and only `first critical event` for 11.
+
+The difference results from faults whose location has no alarm. If the location has an alarm,
+`first critical event` is correct more often than the rules.
+
+| Alarm at a correct location | Faults | Rules | First critical event |
+|---|---|---|---|
+| yes | 134 | 123 | 130 |
+| no | 66 | 52 | 0 |
+
+| Fault | Faults | Rules | First critical event |
+|---|---|---|---|
+| power failure of a site | 12 | 12 | 0 |
+| software crash | 23 | 22 | 16 |
+| configuration change | 21 | 20 | 19 |
+| card failure | 40 | 38 | 29 |
+| device failure | 16 | 15 | 0 |
+| cut cable | 40 | 33 | 33 |
+| port failure | 48 | 35 | 33 |
+
+### Limits
+
+- The rules were written with a dataset of the same generator, and their author knew how it distributes
+  the effects of a fault. The result therefore does not show that the library finds causes better than
+  other methods in general.
+- The result describes the library together with these rules. It does not apply to other rules.
+- The data are synthetic, and the result is based on one dataset.
+
+### Reproduction
+
+```sh
+cargo run --release -p chainette-eval -- network \
+  --rules crates/chainette-eval/rules/network.yaml --known-incidents <dataset>
+```
+
 ## Recorded clusters (2026-12-30)
 
 ### Data

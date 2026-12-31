@@ -22,11 +22,25 @@ cargo run --release -p chainette-eval -- network \
 | `--interval <minutes>` | time between the starts of two faults. The default is the time in the dataset. A shorter time causes faults to overlap |
 | `--unknown-cables <percent>` | percentage of the cables that the topology does not contain. The selection depends only on the names of the ports |
 | `--single-path` | the topology contains only one path to each device, without information about redundancy |
+| `--known-incidents` | the rules are applied to the alarms of each incident in the dataset separately. It cannot be combined with `--interval` |
 | `--max-comparisons <number>` | largest number of comparisons for each rule. The evaluation stops if a rule requires more |
 
 The alarms are converted to events with one of the kinds `unreachable`, `signal_lost`,
 `neighbor_lost`, `service_degraded`, `fault` and `measurement`. The kind depends only on fields
 of the alarm. The known causes are used only for the metrics.
+
+With `--known-incidents`, the task is the one that the generator defines for its datasets. Each fault of
+the part `eval` has an incident with alarms, which can include alarms of other faults. The rules
+receive only these alarms and the topology of the whole network. A fault without alarms is counted
+as incorrect. The result of the rules is the cause of the first incident in the report, or the entity
+of the first unexplained event if there is no incident. The output contains three simple methods,
+which do not use the topology:
+
+| Method | Cause |
+|---|---|
+| `first critical event` | location of the earliest alarm with the severity `critical` |
+| `first event` | location of the earliest alarm |
+| `most events` | location with the most alarms |
 
 The dataset with which the rules and the conversion were written is not part of the
 evaluation. The output starts with hashes of the rules and the datasets, so that a result can
