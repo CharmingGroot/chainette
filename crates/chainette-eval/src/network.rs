@@ -34,6 +34,8 @@ const LINK_KINDS: [&str; 11] = [
     "site_serves",
     "near_site",
 ];
+/// The value of an event that contains the severity of the alarm. The rules do not use it.
+pub const SEVERITY: &str = "severity";
 const HOUR: i64 = 3_600_000;
 const MINUTE: i64 = 60_000;
 
@@ -45,6 +47,8 @@ pub struct Options {
     pub unknown_cables: usize,
     /// Whether the paths of the topology contain only one path to each device.
     pub single_path: bool,
+    /// Whether each fault has the alarms of its incident in the dataset.
+    pub known_incidents: bool,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +62,7 @@ enum Node {
         id: String,
         alarm_type: String,
         probable_cause: String,
+        perceived_severity: String,
         raised_at: i64,
         scenario: String,
         service_affecting: bool,
@@ -85,8 +90,10 @@ struct Edge {
 #[derive(Deserialize)]
 struct Truth {
     alarms: Vec<String>,
+    fault: String,
     fault_type: String,
     resources: Vec<String>,
+    split: String,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +158,7 @@ fn case(
             id,
             alarm_type,
             probable_cause,
+            perceived_severity,
             raised_at,
             scenario,
             service_affecting,
@@ -165,23 +173,37 @@ fn case(
             .ok_or_else(|| format!("`{id}` has no resource"))?;
         let is_port = network.card_of.contains_key(entity);
         let kind = kind(alarm_type, probable_cause, *service_affecting, is_port);
-        alarms.push((raised_at - number * shift, entity, kind, id.as_str()));
+        let at = raised_at - number * shift;
+        alarms.push((at, entity, kind, id.as_str(), perceived_severity));
     }
     // The ids in the dataset contain the number of the fault.
     alarms.sort_unstable();
     let mut ids = BTreeMap::new();
     let mut events = Vec::new();
-    for (number, (at, entity, kind, id)) in alarms.into_iter().enumerate() {
+    for (number, (at, entity, kind, id, severity)) in alarms.into_iter().enumerate() {
         let new = format!("a{number:05}");
-        events.push(Event::new(&new, kind, entity, Timestamp::from_millis(at)));
+        let event = Event::new(&new, kind, entity, Timestamp::from_millis(at));
+        events.push(event.with_value(SEVERITY, severity.as_str()));
         ids.insert(id, new);
     }
-    let faults = truth.into_iter().map(|truth| Fault {
-        events: truth
-            .alarms
-            .iter()
-            .filter_map(|id| ids.get(id.as_str()).cloned())
-            .collect(),
+    let mut members: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (alarm, incident) in relation(edges, "PART_OF") {
+        members.entry(incident).or_default().push(alarm);
+    }
+    let truth = truth
+        .into_iter()
+        .filter(|truth| !options.known_incidents || truth.split == "eval");
+    let faults = truth.map(|truth| Fault {
+        events: if options.known_incidents {
+            let incident = format!("inc:{}", truth.fault);
+            let alarms = members.get(incident.as_str()).into_iter().flatten();
+            alarms.filter_map(|id| ids.get(id).cloned()).collect()
+        } else {
+            let alarms = truth.alarms.iter();
+            alarms
+                .filter_map(|id| ids.get(id.as_str()).cloned())
+                .collect()
+        },
         locations: truth
             .resources
             .iter()
@@ -467,6 +489,7 @@ mod tests {
         /// Adds a fault with its alarms, which have a cause, an entity and a second.
         fn fault(&mut self, kind: &str, entity: &str, alarms: &[(&str, &str, i64)]) {
             let number = self.truth.len();
+            let split = if number == 0 { "history" } else { "eval" };
             let mut ids = Vec::new();
             for (cause, resource, second) in alarms {
                 let id = format!("{number}:{}", ids.len());
@@ -474,13 +497,15 @@ mod tests {
                 self.nodes.push(format!(
                     r#"{{"label": "Alarm", "id": "{id}", "alarm_type": "communicationsAlarm",
                         "probable_cause": "{cause}", "raised_at": {at},
+                        "perceived_severity": "critical",
                         "scenario": "test-{number:04}", "service_affecting": false}}"#
                 ));
                 self.edge(&id, "RAISED_ON", resource);
                 ids.push(id);
             }
             self.truth.push(format!(
-                r#"{{"alarms": {ids:?}, "fault_type": "{kind}", "resources": ["{entity}"]}}"#
+                r#"{{"alarms": {ids:?}, "fault": "{number}", "fault_type": "{kind}",
+                    "resources": ["{entity}"], "split": "{split}"}}"#
             ));
         }
 
@@ -499,6 +524,7 @@ mod tests {
         interval: None,
         unknown_cables: 0,
         single_path: false,
+        known_incidents: false,
     };
 
     #[test]
@@ -583,6 +609,27 @@ mod tests {
         let expected = |second| vec![("a00000".to_owned(), 5000), ("a00001".to_owned(), second)];
         assert_eq!(times(None), expected(3_607_000));
         assert_eq!(times(Some(20)), expected(1_207_000));
+    }
+
+    #[test]
+    fn known_incidents_contain_the_alarms_that_the_dataset_assigns_to_them() {
+        let mut files = Files::new();
+        for second in [5, 7, 9] {
+            let alarms = [("lossOfSignal", "b/agg/c/2", second)];
+            files.fault("port_failure", "b/acc/c/0", &alarms);
+        }
+        files.edge("2:0", "PART_OF", "inc:1");
+        files.edge("1:0", "PART_OF", "inc:1");
+        let events = |known_incidents| {
+            let case = files.case(&Options {
+                known_incidents,
+                ..OPTIONS
+            });
+            let faults = case.faults.into_iter().map(|fault| fault.events.join(" "));
+            faults.collect::<Vec<_>>()
+        };
+        assert_eq!(events(false), ["a00000", "a00001", "a00002"]);
+        assert_eq!(events(true), ["a00002 a00001", ""]);
     }
 
     #[test]
