@@ -54,7 +54,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chainette"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "chainette-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chainette",
  "serde",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "chainette-eval"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chainette",
  "serde",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "chainette-server"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chainette",
  "chainette-cli",
