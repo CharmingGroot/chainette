@@ -104,14 +104,14 @@ they are correct for others. The 39 recordings are all recordings of the pairs o
 for which the SHA-256 hash of `<service>_<fault>` is smallest: two pairs for each application in RE1
 and for RE2-SS, and one pair for RE3-SS. The rules were evaluated on the other 456 recordings.
 The first version was written with 43 of the recordings and evaluated on another 197. The
-[results](../../docs/EVALUATION.md) contain the commits of both versions.
+[results](../../docs/EVALUATION.md) contain the commits of all versions.
 
-The current version was changed after both evaluations, with all of these recordings and with 430
+The current version was changed after these evaluations, with all of these recordings and with 430
 recordings of [RCABench](https://doi.org/10.5281/zenodo.17105974), the dataset of *Rethinking the
 Evaluation of Microservice RCA with a Fault Propagation-Aware Benchmark*
-([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It has not been evaluated on other
-recordings. The weight 8 in the rules was selected with the same recordings. With larger weights, the
-first incident has the correct cause for more of them.
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It was evaluated on the other 992
+recordings of RCABench. The weight 8 in the rules was selected with the 430 recordings and those of
+RCAEval. With larger weights, the first incident has the correct cause for more of them.
 
 | Kind | Metric | Factor | Difference |
 |---|---|---|---|
