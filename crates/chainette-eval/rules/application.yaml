@@ -2,6 +2,21 @@ meta:
   name: Application
   description: Causes of slow and failing services in the recorded applications of the evaluation
 
+# A large change counts more than a small one. Restarts and failed calls are numbers of occurrences,
+# which cannot be compared with the size of a change. They count as much as a large change, because
+# the service does not answer.
+weights:
+  - kinds:
+      - slow
+      - errors
+      - connection_slow
+      - connections_high
+      - cpu_high
+      - memory_high
+      - disk_busy
+    value: excess
+  - { kinds: [calls_failed, restarted], weight: 8 }
+
 rules:
   # A service waits for the services that it calls. `added` contains the additional seconds, and
   # `added_tenth` a tenth of them. A much shorter delay does not explain the slow caller.
