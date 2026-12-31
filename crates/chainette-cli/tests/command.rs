@@ -151,12 +151,13 @@ rules:
         "incidents": [{
             "causes": [{
                 "id": "1", "kind": "peak", "entity": "db", "at": "2026-01-05T10:00:00.250Z",
-                "events": ["2"],
+                "events": ["2"], "weight": null,
             }],
             "tied": 1,
             "events": ["2"],
             "links": [{ "cause": "1", "effect": "2", "rule": "slow", "version": 4 }],
             "prefer_largest": null,
+            "weight": null,
         }],
         "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [],
@@ -875,6 +876,56 @@ rules:
         found["incidents"][0]["prefer_largest"],
         serde_json::json!({ "value": "<items>", "causes": { "a": 3.0, "b": 900.5, "c": 3.0 } })
     );
+}
+
+#[test]
+fn the_weights_of_the_causes_are_printed() {
+    let rules = "
+weights: [{ kinds: [short, late], value: days }]
+rules:
+  - id: delay
+    events: [{ as: s, kind: short }, { as: l, kind: late, count: { gte: 1 } }]
+    relate: [{ same: order, of: [s, l] }]
+    time: [{ from: s, to: l, max: 1d }]
+    cause: s
+";
+    let line = |id: &str, kind: &str, order: u32, days: u32| {
+        format!(
+            "{{\"id\": \"{id}\", \"at\": \"2026-01-05T10:00:00Z\", \"kind\": \"{kind}\", \"entity\": \"{id}\", \"values\": {{\"order\": {order}, \"days\": {days}}}}}\n"
+        )
+    };
+    let events = line("a", "short", 1, 1)
+        + &line("b", "late", 1, 1)
+        + &line("c", "short", 2, 2)
+        + &line("d", "short", 2, 30)
+        + &line("e", "late", 2, 30);
+    let (rules, page) = (file("weights.yaml", rules), file("weights.html", ""));
+    let options = ["run", "--rules", &rules, "--html", &page];
+    let (code, text, error) = result(&run_with_input(&options, &events));
+    assert_eq!((code, error.as_str()), (0, ""));
+    let causes: Vec<&str> = text.lines().filter(|line| line.contains("cause")).collect();
+    assert_eq!(
+        causes,
+        [
+            "  cause: d (short at d, 2026-01-05T10:00:00Z), weight 9.908, explains e",
+            "  other cause: c (short at c, 2026-01-05T10:00:00Z), weight 6.539, explains e",
+            "  cause: a (short at a, 2026-01-05T10:00:00Z), weight 2, explains b",
+        ]
+    );
+    let html = fs::read_to_string(&page).unwrap();
+    for expected in [
+        "Incidents in the order of weight",
+        "The weight of the incident is 9.908.",
+        "1 of 1, weight 6.539",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+
+    let options = ["run", "--rules", &rules, "--json"];
+    let (_, text, _) = result(&run_with_input(&options, &events));
+    let found: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(found["incidents"][0]["weight"], 9.908);
+    assert_eq!(found["incidents"][0]["causes"][1]["weight"], 6.539);
 }
 
 #[test]

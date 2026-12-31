@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Count, Field, Functions, Limit, Outcome, Pattern, Quantity, Range, Relation, Rule, RuleError,
-    RuleProblem,
+    RuleProblem, Weight,
 };
 use crate::{TimeSpan, Topology, Value};
 
@@ -102,6 +102,24 @@ pub(super) fn ignored(
         })
         .map(|(field, _)| RuleProblem::IgnoredNumber(field.clone()));
     unused.chain(numbers).map(RuleError::of_all).collect()
+}
+
+pub(super) fn weights(rules: &[Rule], weights: &[(String, Weight)]) -> Vec<RuleError> {
+    let patterns = rules.iter().flat_map(|rule| &rule.patterns);
+    let selects_any_kind = patterns.clone().any(|pattern| pattern.kinds.is_empty());
+    let mut found = Vec::new();
+    for (position, (kind, weight)) in weights.iter().enumerate() {
+        if !weight.is_valid() {
+            found.push(RuleProblem::InvalidWeight(kind.clone()));
+        }
+        if weights[..position].iter().any(|(other, _)| other == kind) {
+            found.push(RuleProblem::DuplicateWeight(kind.clone()));
+        } else if !selects_any_kind && !patterns.clone().any(|pattern| pattern.kinds.contains(kind))
+        {
+            found.push(RuleProblem::UnusedWeight(kind.clone()));
+        }
+    }
+    found.into_iter().map(RuleError::of_all).collect()
 }
 
 fn group_kind(field: &Field, topology: &Topology, found: &mut Vec<RuleProblem>) {

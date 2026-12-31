@@ -371,7 +371,8 @@ impl Incident {
     /// input events that do not belong to a higher-ranked incident. Of two causes
     /// with the same number, a cause with an event ranks higher than a cause
     /// without an event. If causes are still equal, the largest value of
-    /// [`Rule::prefer_largest`](crate::Rule::prefer_largest) decides.
+    /// [`Rule::prefer_largest`](crate::Rule::prefer_largest) decides. If the rule set defines a
+    /// weight, [`Cause::weight`] replaces the number of events.
     pub fn causes(&self) -> &[Cause] {
         &self.causes
     }
@@ -398,6 +399,12 @@ impl Incident {
     /// them.
     pub fn links(&self) -> &[Link] {
         &self.links
+    }
+
+    /// Returns the weight of the selected cause, or `None` if the rule set defines no weight. See
+    /// [`RuleSetBuilder::weight`](crate::RuleSetBuilder::weight).
+    pub fn weight(&self) -> Option<Number> {
+        self.selected().first()?.weight()
     }
 
     /// Returns the comparison that decided between equal causes, or `None` if no values were
@@ -436,6 +443,7 @@ pub struct Cause {
     pub(crate) entity: String,
     pub(crate) at: Option<Timestamp>,
     pub(crate) events: Vec<String>,
+    pub(crate) weight: Option<Number>,
 }
 
 impl Cause {
@@ -471,6 +479,12 @@ impl Cause {
     /// sorted by time.
     pub fn events(&self) -> &[String] {
         &self.events
+    }
+
+    /// Returns the total weight of [`Cause::events`] and of the event of the cause, or `None` if
+    /// the rule set defines no weight. The number is rounded to three decimals.
+    pub fn weight(&self) -> Option<Number> {
+        self.weight
     }
 }
 

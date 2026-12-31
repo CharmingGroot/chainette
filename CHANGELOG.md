@@ -25,6 +25,11 @@ chainette is at version 0.x.
 - `chainette`: `min_percent` in a relation and `Rule::relate_min_percent` require a minimum
   percentage of the linked entities or of the members of a group. The explanation contains the
   number of entities as `ConditionType::MinPercent` (#106)
+- `chainette`: `weights` in rule files and `RuleSetBuilder::weight` define how much the events of a
+  kind count for the selection of a cause, as a fixed number or by a value of the event. The
+  incidents are then sorted by weight. `Incident::weight`, `Cause::weight` and the keys `weight` of
+  the JSON output contain the totals (#108)
+- `chainette-cli`: `run` and the HTML report show the weights (#108)
 
 ## 0.6.0 (2026-12-30)
 

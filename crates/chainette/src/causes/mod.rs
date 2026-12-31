@@ -1,6 +1,8 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Number;
+use crate::rules::Thousandths;
 
 mod explained;
 
@@ -15,6 +17,8 @@ pub(crate) struct Graph {
     pub(crate) effects: BTreeMap<usize, BTreeSet<usize>>,
     /// The name and the number of the value that is compared if causes are equal.
     pub(crate) preferences: BTreeMap<usize, (String, Number)>,
+    /// The weight of each event, or `None` if all events count the same.
+    pub(crate) weights: Option<Vec<Thousandths>>,
 }
 
 /// The events explained by one cause, or by several tied causes.
@@ -22,7 +26,7 @@ pub(crate) struct Graph {
 pub(crate) struct Group {
     /// The causes with the input events of the group that they explain. The
     /// tied causes come first.
-    pub(crate) causes: Vec<(usize, Vec<usize>)>,
+    pub(crate) causes: Vec<(usize, BTreeSet<usize>)>,
     pub(crate) tied: usize,
     pub(crate) events: BTreeSet<usize>,
     pub(crate) created: BTreeSet<usize>,
@@ -52,6 +56,16 @@ impl Graph {
             .copied()
     }
 
+    /// Returns the weight of a cause that explains these events. The event of the cause itself is
+    /// included, and explained created events are not.
+    pub(crate) fn weight(&self, cause: usize, events: &BTreeSet<usize>) -> Option<Thousandths> {
+        let weights = self.weights.as_ref()?;
+        let explained = events.iter().copied();
+        let explained = explained.filter(|&event| event < self.input && event != cause);
+        let all = explained.chain([cause]);
+        Some(all.filter_map(|event| weights.get(event)).sum())
+    }
+
     /// Compares the values of equal causes. The result is `None` if a cause has no value, if the
     /// values have different names or if all numbers are equal.
     fn compared(&self, causes: &Explained) -> Option<Compared> {
@@ -79,32 +93,29 @@ impl Graph {
         groups
     }
 
-    /// Selects the cause that explains the most events, and repeats the
-    /// selection for the remaining events.
+    /// Selects the cause that explains the most events, or the cause with the largest weight, and
+    /// repeats the selection for the remaining events.
     fn divide(&self, explained: &Explained, groups: &mut Vec<Group>) {
         let start = groups.len();
-        let is_input = |event: &&usize| **event < self.input;
+        let number = |events: &BTreeSet<usize>| events.range(..self.input).count();
+        let rank = |cause: usize, events: &BTreeSet<usize>| {
+            let size = match self.weight(cause, events) {
+                Some(weight) => weight,
+                None => number(events) as Thousandths,
+            };
+            (size, !self.is_silent(cause))
+        };
         let mut left = explained.clone();
         loop {
             left.retain(|_, events| !events.is_empty());
-            let rank = |cause: usize, events: &BTreeSet<usize>| {
-                (
-                    events.iter().filter(is_input).count(),
-                    !self.is_silent(cause),
-                )
-            };
-            let Some(best) = left
-                .iter()
+            let candidates = || left.iter().filter(|(_, events)| number(events) > 0);
+            let Some(best) = candidates()
                 .map(|(&cause, events)| rank(cause, events))
                 .max()
             else {
                 break;
             };
-            if best.0 == 0 {
-                break;
-            }
-            let equal: Explained = left
-                .iter()
+            let equal: Explained = candidates()
                 .filter(|&(&cause, events)| rank(cause, events) == best)
                 .map(|(&cause, events)| (cause, events.clone()))
                 .collect();
@@ -127,14 +138,14 @@ impl Graph {
                 events.retain(|event| !all.contains(event));
             }
             let (events, created) = all.into_iter().partition(|event| *event < self.input);
-            let mut causes: Vec<(usize, Vec<usize>)> = explained
+            let mut causes: Vec<(usize, BTreeSet<usize>)> = explained
                 .iter()
                 .map(|(&cause, of)| (cause, of.intersection(&events).copied().collect()))
-                .filter(|(_, of): &(usize, Vec<usize>)| !of.is_empty())
+                .filter(|(_, of): &(usize, BTreeSet<usize>)| !of.is_empty())
                 .collect();
             causes.sort_by_key(|(cause, of)| {
                 let is_other = !selected.contains_key(cause);
-                (is_other, usize::MAX - of.len(), self.is_silent(*cause))
+                (is_other, Reverse(rank(*cause, of)))
             });
             groups.push(Group {
                 causes,

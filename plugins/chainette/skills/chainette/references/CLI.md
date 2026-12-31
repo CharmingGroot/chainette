@@ -143,12 +143,13 @@ incidents with the [impact](RULES.md#impact) of their causes, the findings, the
 |---|---|
 | `as_of` | time up to which the events are complete |
 | `settings` | applied values of the settings by name. A time is a text such as `5m` |
-| `incidents` | list of incidents, sorted by time |
-| `incidents[].causes` | possible causes by rank, with `id`, `kind`, `entity`, `at` and the explained `events`. `at` is `null` for a cause without an event |
+| `incidents` | list of incidents, sorted by time, or by weight if the rules contain [`weights`](RULES.md#weights) |
+| `incidents[].causes` | possible causes by rank, with `id`, `kind`, `entity`, `at`, the explained `events` and their `weight`. `at` is `null` for a cause without an event |
 | `incidents[].tied` | number of causes with the highest rank |
 | `incidents[].events` | ids of the explained input events. The events from which a cause was created are not included |
 | `incidents[].links` | links with `cause`, `effect`, `rule` and `version` |
 | `incidents[].prefer_largest` | `value` and `causes` if [`prefer_largest`](RULES.md#prefer_largest) decided between equal causes. `value` is the name of the value, and `causes` contains the number of each equal cause by its id. Otherwise `null` |
+| `incidents[].weight` | weight of the selected cause, or `null` without `weights`. This also applies to `weight` of a cause |
 | `impacts` | impact of a failure for the entity of each selected cause, sorted by `entity`, with `lost`, `dependent` and `rerouted`. The list is empty if the topology does not define an impact |
 | `created` | events created with `emit`, with `rule`, `version`, `event`, `decided_at`, `from` and `used` |
 | `created[].decided_at` | time at which all conditions of the rule were satisfied. It is later than the time of the event if the rule contains `at` |

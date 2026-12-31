@@ -58,6 +58,7 @@ rules:
             "causes": [{
                 "id": "p", "kind": "peak", "entity": "db", "at": "2026-01-05T10:00:00Z",
                 "events": ["s1", "s2"],
+                "weight": null,
             }],
             "tied": 1,
             "events": ["s1", "s2"],
@@ -66,6 +67,7 @@ rules:
                 { "cause": "p", "effect": "s2", "rule": "overload", "version": 1 },
             ],
             "prefer_largest": null,
+            "weight": null,
         }],
         "impacts": [{ "entity": "db", "lost": [], "dependent": ["web"], "rerouted": [] }],
         "created": [{

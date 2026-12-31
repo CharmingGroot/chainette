@@ -58,7 +58,8 @@ support are implemented as Rust functions and registered by the application.
 5. The events reachable from a cause form an incident.
 6. If several causes explain the same event, the cause that explains more events
    is selected. With equal counts, a cause with an event is preferred to a cause
-   without an event, and `prefer_largest` compares a value of the causes. The
+   without an event, and `prefer_largest` compares a value of the causes. With
+   `weights`, the total weight of the events replaces their number. The
    remaining causes are reported as a tie.
 7. The report contains incidents, findings, provisional results, pending rules and
    unexplained events, with the corresponding rules and paths.

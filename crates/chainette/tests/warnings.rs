@@ -385,6 +385,37 @@ fn a_comparison_of_values_without_numbers_is_reported() {
 }
 
 #[test]
+fn a_weight_without_numbers_is_reported() {
+    let rules = "
+weights: [{ kind: hot, value: degrees }, { kinds: [stop, idle], value: minutes }]
+rules:
+  - id: r
+    events: [{ as: a, kind: hot }, { as: b, kinds: [stop, idle], count: { gte: 1 } }]
+    time: [{ from: a, to: b, max: 10m }]
+    cause: a
+";
+    let found = |events: &[&str]| -> Vec<String> {
+        let rules = RuleSet::from_yaml(rules).unwrap();
+        let correlator = Correlator::new(rules, Topology::default()).unwrap();
+        let events = events.iter().map(|line| event(line));
+        let report = correlator
+            .run(events, Timestamp::from_millis(3_600_000))
+            .unwrap();
+        report.warnings().iter().map(ToString::to_string).collect()
+    };
+    let hot = "1 0 hot a degrees=3";
+    assert_eq!(found(&[hot, "2 1 stop a minutes=5", "3 2 idle a"]), [""; 0]);
+    assert_eq!(
+        found(&[hot, "2 1 stop a", "3 2 idle a"]),
+        ["rule `r`, entry `b`: no event has the value `minutes` (2 events, first `2`)"]
+    );
+    assert_eq!(
+        found(&["1 0 hot a degrees=\"3\"", "2 1 stop a minutes=5"]),
+        ["rule `r`, entry `a`: the value `degrees` is a text instead of a number (event `1`)"]
+    );
+}
+
+#[test]
 fn a_preferred_value_without_numbers_is_reported() {
     let rule = "
     events: [{ as: a, kind: hot }, { as: b, kind: stop, count: { gte: 1 } }]

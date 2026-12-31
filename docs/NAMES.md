@@ -211,6 +211,8 @@ the parameter of this name.
 | `version` | diff, explain, option, report, rule file, service option | version of a rule, or of the program |
 | `warning` | report | text of a warning |
 | `warnings` | report | possible errors in the rules, the topology or the events |
+| `weight` | report, rule file | how much an event counts for the selection of a cause. In the report, the total of a cause or of an incident |
+| `weights` | rule file | list of kinds with their weight |
 | `within` | rule file | time within which the members of a group are compared |
 | `within_ms` | explain | time for counted events in milliseconds |
 
@@ -229,7 +231,7 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 `RemovalReason`, `Removed`, `Report`, `ReportFile`, `Rule`, `RuleError`, `RuleFile`,
 `RuleProblem`, `RuleSet`, `RuleSetBuilder`, `Setting`, `Settings`, `SkipReason`, `Skipped`, `TimeLimit`,
 `TimeSpan`, `Timestamp`, `TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`,
-`Value`, `Warning`, `WarningKind`
+`Value`, `Warning`, `WarningKind`, `Weight`
 
 ## Planned names
 
