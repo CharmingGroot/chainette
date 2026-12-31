@@ -272,3 +272,19 @@ rules:
       - { from: cause, to: own, min: -1m, max: 3m }
       - { from: cause, to: effect, min: -1m, max: 3m }
     cause: cause
+
+  # A slow connection belongs to two services. If one of them has no reason of its own, the other can
+  # be the cause. If neither has one, both are causes.
+  - id: slow-connection-affects-other-service
+    events:
+      - { as: cause, kind: connection_slow, value: { excess: { gte: 3 } } }
+      - { as: effect, kind: connection_slow }
+      - { as: reason, kinds: [restarted, calls_failed, errors, slow], count: 0 }
+    relate:
+      - { different: entity, of: [cause, effect] }
+      - { same: connection, of: [cause, effect] }
+      - { same: entity, of: [effect, reason] }
+    time:
+      - { from: cause, to: effect, min: 0s, max: 0s }
+      - { from: effect, to: reason, min: -1m, max: 3m }
+    cause: cause

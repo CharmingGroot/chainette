@@ -106,12 +106,15 @@ and for RE2-SS, and one pair for RE3-SS. The rules were evaluated on the other 4
 The first version was written with 43 of the recordings and evaluated on another 197. The
 [results](../../docs/EVALUATION.md) contain the commits of all versions.
 
-The current version was changed after these evaluations, with all of these recordings and with 430
+The third version was changed after these evaluations, with all of these recordings and with 430
 recordings of [RCABench](https://doi.org/10.5281/zenodo.17105974), the dataset of *Rethinking the
 Evaluation of Microservice RCA with a Fault Propagation-Aware Benchmark*
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It was evaluated on the other 992
 recordings of RCABench. The weight 8 in the rules was selected with the 430 recordings and those of
 RCAEval. With larger weights, the first incident has the correct cause for more of them.
+
+After this evaluation, the rule `slow-connection-affects-other-service` was added with all recordings
+of RCABench. The rules with this change have not been evaluated on other recordings.
 
 | Kind | Metric | Factor | Difference |
 |---|---|---|---|
@@ -138,7 +141,8 @@ RCAEval. With larger weights, the first incident has the correct cause for more 
   `added_tenth` is a tenth of `added`.
 - The delay between two services is the time that the caller measured minus the time that the
   called service measured. The median and the 90th percentile of each period are used. The event
-  occurs at both services, and its value `peer` contains the other service.
+  occurs at both services. Its value `peer` contains the other service, and its value `connection`
+  is the same for both events.
 - A failed call has a status code of gRPC from 1 to 16 or a status code of HTTP from 400. If a
   failed call leads to further failures, only the call that failed first is counted.
 - Only services of the topology have events. The names of the services in the calls are compared
