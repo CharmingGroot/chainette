@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use chainette::{Event, LinkEnd, Number, Timestamp, Topology};
 
-use crate::calls::{calls, percentile};
+use crate::calls::{Call, calls, percentile};
 use crate::case::{Case, Fault, UNUSED};
 
 /// The names of the file with the metrics. The first existing file is used.
@@ -75,6 +75,9 @@ const METRICS_USED: [Metric; 10] = [
 
 const DELAY: Metric = metric("delay", "connection_slow", 6.0, 0.05);
 const FAILURES: Metric = metric("failures", "calls_failed", 2.0, 1.0);
+
+/// The number of consecutive failed calls that is an event even if there are only few calls.
+const FAILED_CALLS: usize = 5;
 
 const fn metric(name: &'static str, kind: &'static str, ratio: f64, difference: f64) -> Metric {
     Metric {
@@ -164,14 +167,20 @@ fn case(
     let (start, mut series) = metrics(files.metrics)?;
     let services: BTreeSet<&str> = topology.entities().collect();
     series.retain(|series| services.contains(series.entity.as_str()));
+    let mut failed = Vec::new();
     if let Some(traces) = files.traces {
-        series.extend(connections(traces, start, &topology)?);
+        let (connections, changes) = connections(traces, start, &topology, usual_periods)?;
+        series.extend(connections);
+        failed = changes;
     }
     let injected = files.injection.trim().parse::<i64>();
     let injected = injected.map_err(|_| format!("`{INJECTION}` does not contain a time"))?;
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    for (index, change) in changes(&series, usual_periods).into_iter().enumerate() {
+    for (index, change) in changes(&series, &failed, usual_periods)
+        .into_iter()
+        .enumerate()
+    {
         let id = format!("e{index:03}");
         let at = start + change.at;
         if at + PERIOD > injected && at <= injected + EFFECTS {
@@ -331,8 +340,14 @@ fn metrics(text: &str) -> Result<(i64, Vec<Series>), String> {
 }
 
 /// Returns the delays and the failures of the calls to and from the services of the topology.
-/// A delay belongs to both services of the connection.
-fn connections(traces: &str, start: i64, topology: &Topology) -> Result<Vec<Series>, String> {
+/// A delay belongs to both services of the connection. The changes are consecutive failed calls,
+/// which are also found if a service has only few calls.
+fn connections(
+    traces: &str,
+    start: i64,
+    topology: &Topology,
+    usual_periods: usize,
+) -> Result<(Vec<Series>, Vec<Change>), String> {
     let services: BTreeMap<String, &str> = topology
         .entities()
         .map(|service| (service.to_ascii_lowercase(), service))
@@ -365,7 +380,35 @@ fn connections(traces: &str, start: i64, topology: &Topology) -> Result<Vec<Seri
             });
         }
     }
-    Ok(series)
+    let mut changes = Vec::new();
+    let usual = i64::try_from(usual_periods).unwrap_or(i64::MAX / PERIOD / 1000) * PERIOD * 1000;
+    for (name, received) in &calls.received {
+        let Some(entity) = service(name) else {
+            continue;
+        };
+        if let Some((at, excess)) = failed_calls(received, usual) {
+            changes.push(Change {
+                at: at / 1000 / PERIOD * PERIOD,
+                kind: FAILURES.kind,
+                entity: entity.to_owned(),
+                peer: None,
+                excess,
+                added: None,
+            });
+        }
+    }
+    Ok((series, changes))
+}
+
+/// Returns the time of the first of several consecutive failed calls, and their number relative to
+/// the limit. Services that usually have as many consecutive failures are not included.
+fn failed_calls(calls: &[Call], usual: i64) -> Option<(i64, f64)> {
+    let mut failures = calls.split(|call| !call.has_failed);
+    let failures = failures.find(|failures| failures.len() >= FAILED_CALLS)?;
+    let is_usual = failures[FAILED_CALLS - 1].at < usual;
+    #[allow(clippy::cast_precision_loss)]
+    let excess = failures.len() as f64 / FAILED_CALLS as f64;
+    (!is_usual).then_some((failures[0].at, excess))
 }
 
 /// Returns the same name for both services of a connection.
@@ -376,8 +419,12 @@ fn connection(service: &str, peer: &str) -> String {
 }
 
 /// Returns the changes to high values in the order of their times.
-fn changes(series: &[Series], usual_periods: usize) -> Vec<Change> {
+fn changes(series: &[Series], others: &[Change], usual_periods: usize) -> Vec<Change> {
     let mut found = BTreeMap::new();
+    for change in others {
+        let key = (change.at, change.kind, &change.entity, &change.peer);
+        found.insert(key, (change.excess, change.added));
+    }
     for series in series {
         for (at, excess, added) in high_periods(&series.averages, usual_periods, series.metric) {
             let key = (at, series.metric.kind, &series.entity, &series.peer);
@@ -501,7 +548,7 @@ mod tests {
     }
 
     fn found(text: &str) -> Vec<(i64, &'static str, String)> {
-        let changes = changes(&super::metrics(text).unwrap().1, USUAL);
+        let changes = changes(&super::metrics(text).unwrap().1, &[], USUAL);
         let changes = changes.into_iter();
         changes
             .map(|change| (change.at, change.kind, change.entity))
@@ -586,7 +633,7 @@ mod tests {
         let text = metrics(&[("shop_latency", 0.02, 0.5, 330..END)]);
         let series = super::metrics(&text).unwrap().1;
         let times = |usual| -> Vec<i64> {
-            let changes = changes(&series, usual);
+            let changes = changes(&series, &[], usual);
             changes.iter().map(|change| change.at).collect()
         };
         assert_eq!(times(20), [330]);
@@ -820,12 +867,49 @@ mod tests {
     }
 
     #[test]
+    fn five_consecutive_failed_calls_are_an_event() {
+        let found = |outcomes: &str| {
+            let calls = outcomes.chars().zip(1..);
+            let calls = calls.map(|(outcome, minute)| Call {
+                at: minute * 60_000,
+                has_failed: outcome == 'x',
+            });
+            failed_calls(&calls.collect::<Vec<_>>(), 8 * 60_000)
+        };
+        assert_eq!(found("......xxxxx.xxxxxx"), Some((7 * 60_000, 1.0)));
+        assert_eq!(found("........xxxxxxxxxx"), Some((9 * 60_000, 2.0)));
+        assert_eq!(found("........xxxx.xxxx."), None);
+        assert_eq!(found("..xxxxx....xxxxxxx"), None);
+        assert_eq!(found("..xxxxxx"), None);
+        assert_eq!(found("...xxxxx"), Some((4 * 60_000, 1.0)));
+    }
+
+    #[test]
+    fn a_service_with_few_calls_can_have_failed_calls() {
+        let header = "spanID,parentSpanID,serviceName,operationName,startTimeMillis,duration,\
+                      statusCode\n";
+        let failed = |number: i64| {
+            let calls = (0..END / 60).map(|minute| {
+                let at = minute * 60;
+                let is_failed = at >= INJECTED && at < INJECTED + number * 60;
+                let status = if is_failed { 503 } else { 200 };
+                format!("{minute},,Bank,,{},5000,{status}\n", (START + at) * 1000)
+            });
+            let traces = format!("{header}{}", calls.collect::<String>());
+            let metrics = metrics(&[("web_latency-90", 0.1, 0.1, 0..END)]);
+            is_found_with(links(), "bank", &metrics, Some(&traces))[0]
+        };
+        assert!(failed(5));
+        assert!(!failed(4));
+    }
+
+    #[test]
     fn the_excess_is_the_change_relative_to_the_limit() {
         let text = metrics(&[
             ("a_cpu", 10.0, 22.0, 750..END),
             ("a_mem", 1e8, 4e8, 750..765),
         ]);
-        let changes = changes(&super::metrics(&text).unwrap().1, USUAL);
+        let changes = changes(&super::metrics(&text).unwrap().1, &[], USUAL);
         let changes: Vec<_> = changes.iter().map(|c| (c.kind, c.excess)).collect();
         assert_eq!(changes, [("cpu_high", 3.0)]);
     }
@@ -837,7 +921,7 @@ mod tests {
             ("a_latency-90", 0.5, 2.5, 750..END),
             ("b_cpu", 10.0, 90.0, 750..END),
         ]);
-        let changes = changes(&super::metrics(&text).unwrap().1, USUAL);
+        let changes = changes(&super::metrics(&text).unwrap().1, &[], USUAL);
         let changes: Vec<_> = changes.iter().map(|c| (c.kind, c.added)).collect();
         assert_eq!(changes, [("cpu_high", None), ("slow", Some(2.0))]);
     }
