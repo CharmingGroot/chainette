@@ -201,6 +201,42 @@ topology were written with the parts `writing` and `check`.
   request. The first three minutes define the usual calls.
 - The program that sends the test requests is not part of the application, and it has no events.
 
+### Conversion of OpenRCA 2.0
+
+[OpenRCA 2.0](https://huggingface.co/datasets/anon-ops/ops-lite) (revision `581eba3`, Apache-2.0)
+contains recordings of three applications. The publisher is anonymous. The 148 recordings of Hotel
+Reservation and the 32 recordings of the OpenTelemetry Demo are used. The recordings of Train Ticket
+are not used, because many of them are also part of RCABench. The script `openrca2.py` converts the
+recordings. The directory `cases` of the dataset contains their files, except for `label.json`, which
+is in the directory `answers`.
+
+```sh
+python3 crates/chainette-eval/scripts/openrca2.py --part evaluation <dataset> <output>
+cargo run --release -p chainette-eval -- application \
+  --rules crates/chainette-eval/rules/application.yaml \
+  --topology crates/chainette-eval/topologies/hotel-reservation.yaml \
+  --usual-time 5 <output>/hotel-reservation/*/*
+```
+
+The conversion and the topologies were written with the part `conversion`. The rules were not changed.
+
+| Part | Recordings | SHA-256 hash of the name, as a share of the largest value |
+|---|---|---|
+| `conversion` | 33 | less than 0.1 |
+| `evaluation` | 147 | from 0.1 |
+
+The conversion is the one of RCABench with these differences:
+
+- The usual values are defined by the 5 minutes that the dataset describes as the time before the
+  fault. The metrics are measured at irregular times, and 3 minutes often contain too few values.
+- A correct cause is a service with the role `required` or a service in `also_accept`. Services with
+  another role are not correct causes.
+- `restarts` keeps its value until the next measurement.
+- If a failed call has no answer, the called service is the only service that usually answers calls
+  with the same name. If several services answer such calls, the method for RCABench is used.
+- If a caller received an error without a status code of HTTP, the request of the called service has
+  failed, even if its own status is not set.
+
 ## Metrics
 
 Each fault is compared with the incident that contains most of its events. Causes are compared

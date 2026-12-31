@@ -469,11 +469,13 @@ mod tests {
     use crate::score::{Score, first_events, incidents};
 
     const RULES: &str = include_str!("../rules/application.yaml");
-    const TOPOLOGIES: [&str; 4] = [
+    const TOPOLOGIES: [&str; 6] = [
         include_str!("../topologies/online-boutique.yaml"),
         include_str!("../topologies/train-ticket.yaml"),
         include_str!("../topologies/train-ticket-rcabench.yaml"),
         include_str!("../topologies/sock-shop.yaml"),
+        include_str!("../topologies/hotel-reservation.yaml"),
+        include_str!("../topologies/opentelemetry-demo.yaml"),
     ];
     const LINKS: &str = "links: [[web, calls, shop], [web, calls, search], [shop, calls, mail], \
                          [shop, calls, bank], [shop, calls, stock], [search, calls, stock]]";

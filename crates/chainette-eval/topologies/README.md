@@ -6,6 +6,8 @@
 | `sock-shop.yaml` | [Sock Shop](https://github.com/microservices-demo/microservices-demo) (Apache-2.0) | 15 |
 | `train-ticket.yaml` | [Train Ticket](https://github.com/FudanSELab/train-ticket) (Apache-2.0) | 96 |
 | `train-ticket-rcabench.yaml` | another version of Train Ticket | 62 |
+| `hotel-reservation.yaml` | [Hotel Reservation](https://github.com/delimitrou/DeathStarBench/tree/master/hotelReservation) of DeathStarBench (Apache-2.0) | 27 |
+| `opentelemetry-demo.yaml` | [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo) (Apache-2.0) | 33 |
 
 The links of `sock-shop.yaml` were written from the source code and the deployment files of the
 application. `online-boutique.yaml` and `train-ticket.yaml` are derived from the traces in *RCAEval: A Benchmark for Root
@@ -23,3 +25,10 @@ Pinjia He, <https://doi.org/10.5281/zenodo.17105974>, which is licensed under
 in the first three minutes of 430 recordings were extracted. The program that sends the test
 requests was excluded. The file contains no other data of the recordings. The authors of RCABench do
 not endorse this project.
+
+The links of `hotel-reservation.yaml` were written from the configuration and the source code of the
+application, and the links of `opentelemetry-demo.yaml` from its
+[architecture](https://opentelemetry.io/docs/demo/architecture/). They contain only services of the
+recorded versions. A service that reads messages from a queue is linked to the queue, because it
+depends on it. All calls between two services in the 33 recordings for the conversion are contained
+in the links, except for those of the program that sends the test requests.
