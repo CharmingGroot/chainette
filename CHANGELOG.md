@@ -32,6 +32,12 @@ chainette is at version 0.x.
 - `chainette`: the selection of causes requires less time and memory if a cause explains many created
   events. The results are unchanged (#116)
 
+### Fixed
+
+- `chainette-server`: the message that a rule set was replaced is printed after the replacement.
+  Previously, a request that followed the message immediately could still use the previous rules
+  (#121)
+
 ## 0.7.0 (2026-12-31)
 
 ### Added
