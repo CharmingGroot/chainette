@@ -65,7 +65,7 @@ the parameter of this name.
 | `common` | explain | values that all events of a `same` relation have |
 | `conditions` | explain | conditions of a rule in the order of evaluation |
 | `context` | rule file | kinds of events that are not listed as unexplained |
-| `count` | explain, rule file | minimum number of events or of distinct values, or their actual number |
+| `count` | explain, report, rule file | minimum number of events or of distinct values, or their actual number |
 | `created` | report | events that rules have created |
 | `current` | diff | report of the current evaluation, or the id of a result in it |
 | `cut_off` | explain, rule file | relation: a failure of an entity disconnects the other |
@@ -132,6 +132,7 @@ the parameter of this name.
 | `max` | rule file | longest time of a time limit |
 | `max_body_bytes` | service option | largest request |
 | `max_comparisons` | option, parameter, report, service option | largest number of comparisons between events for a rule |
+| `max_listed_events` | rule file | largest number of events of an entry that a result lists |
 | `max_ms` | explain | `max` in milliseconds |
 | `max_requests` | service option | largest number of simultaneous evaluations |
 | `median` | explain | median of the members of a group |

@@ -154,6 +154,7 @@ incidents with the [impact](RULES.md#impact) of their causes, the findings, the
 | `created` | events created with `emit`, with `rule`, `version`, `event`, `decided_at`, `from` and `used` |
 | `created[].decided_at` | time at which all conditions of the rule were satisfied. It is later than the time of the event if the rule contains `at` |
 | `created[].from` | ids of the matched events for each entry of the rule |
+| `created[].count` | number of all matched events for each entry with [`max_listed_events`](RULES.md#max_listed_events), of which `from` lists the first. The key is omitted without such an entry. This also applies to `provisional`, `pending` and `excluded` |
 | `created[].used` | `true` if another rule uses the event, also for an excluded result |
 | `provisional` | results that a later event can change, sorted by the time of the decision, with `rule`, `version`, `event`, `until` and `from` |
 | `pending` | rules that are not decided yet, sorted by time, with `rule`, `version`, `until` and `from` |
@@ -328,6 +329,7 @@ rule repeated-failure matches
 | `explanations[].until` | time of the decision for a provisional result, or `null` |
 | `explanations[].matches` | `true` if all conditions are satisfied |
 | `explanations[].from` | ids of the matched events for each entry of the rule, empty if the rule does not match |
+| `explanations[].count` | number of all matched events for each entry with [`max_listed_events`](RULES.md#max_listed_events). The key is omitted without such an entry |
 | `explanations[].conditions` | conditions in the order of evaluation, with `type`, `entries`, `state`, `expected`, `found` and `text` |
 | `skipped` | skipped rules, as in the output of `run` |
 | `disabled` | disabled rules, as in the output of `run`. The list is empty with `--rule` or `--result` |
@@ -352,7 +354,7 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 
 | `type` | Condition | `expected` | `found` |
 |---|---|---|---|
-| `events` | an entry selects events | `kinds`, `tags`, `values` | `events` |
+| `events` | an entry selects events | `kinds`, `tags`, `values` | `events`, and `count` if `max_listed_events` shortens the list |
 | `silent` | the entity of `--silent` is not an origin | `entity` | |
 | `time` | time limit | `min_ms`, `max_ms` | `min_ms`, `max_ms` |
 | `same` | relation `same` | `field` | `common`, or `values` and `ignored` if failed |
@@ -469,7 +471,7 @@ and the new result in `added`.
 | `id` | the id |
 | `version` | version of the rule |
 | `kind`, `entity`, `at`, `values` | the created event |
-| `events` | matched events of a result, or explained events of an incident |
+| `events` | matched events of a result or their number, or explained events of an incident |
 | `decided` | a provisional result has been decided, or a decided result is provisional |
 | `decided_at`, `until` | time of the decision |
 | `used` | another rule uses the created event, or no longer uses it |
@@ -496,6 +498,8 @@ can still be valid if the application passes only the events of the last hours.
 
 An event with a kind in [`context`](RULES.md#context) is listed as missing if no result of the
 current report contains it, because a report does not list it as unexplained.
+The same applies to an event that a result contains but does not list because of
+[`max_listed_events`](RULES.md#max_listed_events).
 
 ### Changed rules
 

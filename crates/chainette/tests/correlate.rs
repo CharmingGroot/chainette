@@ -5463,3 +5463,37 @@ rules:
         .collect();
     assert_eq!(causes, ["small"]);
 }
+
+#[test]
+fn the_latest_event_of_all_entries_provides_a_value() {
+    let kept = |key: &str| {
+        let rules = format!(
+            "
+rules:
+  - id: jams
+    events:
+      - {{ as: a, kind: start }}
+      - {{ as: b, kind: jam, count: {{ gte: 1 }}{key} }}
+      - {{ as: c, kind: stop, count: {{ gte: 1 }}{key} }}
+    relate: [{{ same: entity, of: [a, b, c] }}]
+    time: [{{ from: a, to: b, max: 10m }}, {{ from: a, to: c, max: 10m }}]
+    emit: {{ kind: jams, entity: a, keep: [size] }}
+"
+        );
+        let correlator =
+            Correlator::new(RuleSet::from_yaml(&rules).unwrap(), Topology::default()).unwrap();
+        let sized = |line: &str, size: &str| event(line).with_value("size", size);
+        let events = [
+            event("s 0 start e"),
+            sized("1 1 jam e", "first"),
+            sized("2 4 jam e", "last"),
+            event("3 5 jam e"),
+            sized("4 3 stop e", "other"),
+        ];
+        let report = correlator.run(events, minute(60)).unwrap();
+        report.created()[0].event().value("size").cloned()
+    };
+    let last = Some(chainette::Value::from("last"));
+    assert_eq!(kept(""), last);
+    assert_eq!(kept(", max_listed_events: 1"), last);
+}

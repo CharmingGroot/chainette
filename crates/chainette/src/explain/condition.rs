@@ -19,6 +19,7 @@ pub struct Explanation {
     pub(crate) result: Option<String>,
     pub(crate) until: Option<Timestamp>,
     pub(crate) events: BTreeMap<String, Vec<String>>,
+    pub(crate) count: BTreeMap<String, usize>,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) selects_events: bool,
 }
@@ -55,8 +56,16 @@ impl Explanation {
 
     /// Returns the ids of the events of one match for each pattern name. The
     /// result is empty if the rule does not match.
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) limits the length of
+    /// each list.
     pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
         &self.events
+    }
+
+    /// Returns the number of all events of the match for each pattern with
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events).
+    pub fn count(&self) -> &BTreeMap<String, usize> {
+        &self.count
     }
 
     /// Returns all conditions in the order of evaluation.

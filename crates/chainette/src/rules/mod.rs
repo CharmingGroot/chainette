@@ -248,6 +248,7 @@ pub struct Pattern {
     pub(crate) quantity: Quantity,
     pub(crate) silent: bool,
     pub(crate) once: bool,
+    pub(crate) max_listed_events: Option<u32>,
 }
 
 impl Pattern {
@@ -260,6 +261,7 @@ impl Pattern {
             quantity,
             silent: false,
             once: false,
+            max_listed_events: None,
         }
     }
 
@@ -303,6 +305,48 @@ impl Pattern {
     /// for the cause of a rule.
     pub fn or_silent(mut self) -> Self {
         self.silent = true;
+        self
+    }
+
+    /// Limits the number of events of the pattern that a result lists. This setting requires a
+    /// count and [`Outcome::Emit`].
+    ///
+    /// The earliest events are listed, and [`Finding::count`](crate::Finding::count) returns the
+    /// number of all events. The other events are still part of the result: they are not
+    /// unexplained, and a rule that uses the created event refers to all of them. The setting does
+    /// not change which results a rule has.
+    ///
+    /// If many events of one entity occur within the time limits, the memory and the number of
+    /// comparisons no longer grow with the square of their number. The [reference] describes the
+    /// rules to which this applies.
+    ///
+    /// [reference]: https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md#max_listed_events
+    ///
+    /// ```
+    /// use chainette::{
+    ///     Correlator, Count, Event, Field, Outcome, Pattern, Relation, Rule, RuleSet, TimeLimit,
+    ///     TimeSpan, Timestamp, Topology,
+    /// };
+    ///
+    /// let jams = Rule::new("repeated-jam", Outcome::emit("unstable_press", "first").at("first"))
+    ///     .event(Pattern::one("first").kind("jam"))
+    ///     .event(Pattern::many("more", Count::at_least(3)).kind("jam").max_listed_events(2))
+    ///     .relate(Relation::same(Field::Entity, ["first", "more"]))
+    ///     .time(TimeLimit::new("first", "more", TimeSpan::from_mins(10)));
+    /// let correlator = Correlator::new(RuleSet::builder().rule(jams).build()?, Topology::default())?;
+    ///
+    /// let minute = |minute: i64| Timestamp::from_millis(minute * 60_000);
+    /// let events = (0..5).map(|i| Event::new(format!("j{i}"), "jam", "press-1", minute(i)));
+    /// let report = correlator.run(events, minute(60))?;
+    ///
+    /// let first = &report.created()[0];
+    /// assert_eq!(first.events()["more"], ["j1", "j2"]);
+    /// assert_eq!(first.count()["more"], 4);
+    /// assert!(report.unexplained().is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn max_listed_events(mut self, events: u32) -> Self {
+        self.max_listed_events = Some(events);
         self
     }
 

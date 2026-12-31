@@ -46,6 +46,8 @@ pub(super) struct ResultEntry {
     pub(super) decided_at: Option<Time>,
     pub(super) until: Option<Time>,
     pub(super) from: Matched,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(super) count: BTreeMap<String, usize>,
     pub(super) used: Option<bool>,
 }
 
@@ -188,6 +190,7 @@ impl From<&Finding> for ResultEntry {
             decided_at: Some(Time(finding.decided_at)),
             until: None,
             from: finding.events.clone(),
+            count: finding.count.clone(),
             used: Some(finding.is_used),
         }
     }
@@ -202,6 +205,7 @@ impl From<&Provisional> for ResultEntry {
             decided_at: None,
             until: Some(Time(provisional.until)),
             from: provisional.events.clone(),
+            count: provisional.count.clone(),
             used: None,
         }
     }

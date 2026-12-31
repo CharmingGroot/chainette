@@ -6,7 +6,8 @@ use std::error::Error;
 use std::fmt;
 
 use crate::budget::Budget;
-use crate::correlate::{Applied, Previous, decision, first_result};
+use crate::correlate::{Applied, Previous, decision, first_result, listed};
+use crate::matched::{self, Matched};
 use crate::matching::{self, Given, Match, Settings, SilentMatch};
 use crate::once::Used;
 use crate::rules::{Period, Range, Share, Sum};
@@ -36,7 +37,7 @@ impl Correlator {
             positions: ids.zip(0..).collect(),
             provisional: provisional
                 .into_iter()
-                .map(|result| (result.event.id().to_owned(), result))
+                .map(|(result, of)| (result.event.id().to_owned(), (result, of)))
                 .collect(),
             applied,
             disabled: self.disabled(),
@@ -81,7 +82,7 @@ pub struct Explainer<'a> {
     /// The index of each event by id.
     positions: BTreeMap<String, usize>,
     /// The provisional results by id.
-    provisional: BTreeMap<String, Provisional>,
+    provisional: BTreeMap<String, (Provisional, Vec<Matched>)>,
     disabled: Vec<Disabled>,
     as_of: Timestamp,
 }
@@ -129,21 +130,20 @@ impl Explainer<'_> {
     /// decision.
     pub fn explain_result(&self, id: &str) -> Result<Explanation, ExplainError> {
         let created = self.positions.get(id).and_then(|&position| {
-            let created = &self.applied.created[position.checked_sub(self.applied.given)?];
-            Some((created.rule(), created.events(), None))
+            let position = position.checked_sub(self.applied.given)?;
+            let created = &self.applied.created[position];
+            Some((created.rule(), &self.applied.sources[position], None))
         });
         let provisional = || {
-            let found = self.provisional.get(id)?;
-            Some((found.rule(), found.events(), Some(found.until())))
+            let (found, of) = self.provisional.get(id)?;
+            Some((found.rule(), of, Some(found.until())))
         };
         let found = created.or_else(provisional);
-        let (rule, events, until) =
-            found.ok_or_else(|| ExplainError::UnknownResult(id.to_owned()))?;
-        let events = events.iter().map(|(name, ids)| {
-            let positions = ids.iter().filter_map(|id| self.positions.get(id));
-            (name.clone(), positions.copied().collect())
-        });
-        let case = self.case(self.rule(rule)?, None, &[]);
+        let (rule, of, until) = found.ok_or_else(|| ExplainError::UnknownResult(id.to_owned()))?;
+        let rule = self.rule(rule)?;
+        let events = rule.patterns.iter().zip(of);
+        let events = events.map(|(pattern, of)| (pattern.name.clone(), of.iter().collect()));
+        let case = self.case(rule, None, &[]);
         Ok(Explanation {
             result: Some(id.to_owned()),
             until,
@@ -306,7 +306,7 @@ impl<'a> Case<'a> {
         let mut events: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         if let (Some(found), Some(rule)) = (found, rule) {
             let names = rule.patterns.into_iter().map(|pattern| pattern.name);
-            events.extend(names.zip(found.events));
+            events.extend(names.zip(found.events.iter().map(|of| of.iter().collect())));
         }
         if passed == steps.len() {
             return self.matched(&steps, events);
@@ -330,8 +330,12 @@ impl<'a> Case<'a> {
     /// Returns the explanation of a match with these events for each pattern.
     fn matched(&self, steps: &[Step<'a>], events: BTreeMap<String, Vec<usize>>) -> Explanation {
         let conditions = self.conditions(steps, &events, &events, None);
-        let ids = |of: Vec<usize>| self.real(&of).map(|event| event.id().to_owned()).collect();
-        let events = events.into_iter().map(|(name, of)| (name, ids(of)));
+        let (mut ids, mut count) = (BTreeMap::new(), BTreeMap::new());
+        for (name, of) in events {
+            let (listed, all) = self.listed(&name, &of);
+            count.extend(all.map(|all| (name.clone(), all)));
+            ids.insert(name, listed.into_iter().map(str::to_owned).collect());
+        }
         Explanation {
             rule: self.rule.id.clone(),
             version: self.rule.version,
@@ -339,8 +343,19 @@ impl<'a> Case<'a> {
             until: None,
             conditions,
             selects_events: true,
-            events: events.collect(),
+            events: ids,
+            count,
         }
+    }
+
+    /// Returns the ids of the events that a result lists for the pattern, and the number of all
+    /// events if the number of listed events is limited.
+    fn listed<'s>(&'s self, name: &str, of: &'s [usize]) -> (Vec<&'s str>, Option<usize>) {
+        let limit = self.rule.pattern(name).and_then(|of| of.max_listed_events);
+        let mut ids: Vec<&str> = self.real(of).map(Event::id).collect();
+        let all = limit.map(|_| ids.len());
+        ids.truncate(limit.map_or(usize::MAX, |limit| limit as usize));
+        (ids, all)
     }
 
     /// `all` contains the events that satisfy the conditions before the failed step, whose
@@ -596,7 +611,7 @@ impl<'a> Case<'a> {
     fn base(&self, name: &str, found: &Match) -> Option<usize> {
         let mut patterns = self.rule.patterns.iter().zip(&found.events);
         let (_, of) = patterns.find(|(pattern, _)| pattern.name == name)?;
-        of.first().copied()
+        of.first()
     }
 
     /// Returns the previous rule with a result for the event, and the created event.
@@ -893,9 +908,15 @@ impl<'a> Case<'a> {
         let of = |name: &String| -> &[usize] { events.get(name).map_or(&[], Vec::as_slice) };
         match step {
             Step::Pattern(pattern) => {
-                let ids: Vec<&str> = self.real(of(&pattern.name)).map(Event::id).collect();
+                let (ids, all) = self.listed(&pattern.name, of(&pattern.name));
                 if ids.is_empty() {
                     return Found::default();
+                }
+                if let Some(all) = all.filter(|&all| all > ids.len()) {
+                    let text = format!("{}, {} of {all} events", ids.join(", "), ids.len());
+                    return Found::text(text)
+                        .with("events", ConditionValue::from_iter(ids))
+                        .with("count", all);
                 }
                 Found::text(ids.join(", ")).with("events", ConditionValue::from_iter(ids))
             }
@@ -1157,7 +1178,7 @@ impl<'a> Case<'a> {
             let of_pattern = |name: &str| {
                 let mut patterns = rule.patterns.iter().zip(&found.events);
                 let events = patterns.find(|(pattern, _)| pattern.name == name);
-                events.map_or_else(Vec::new, |(_, events)| events.clone())
+                events.map_or_else(Vec::new, |(_, events)| events.iter().collect())
             };
             Some(self.share_of(share, &rule, of_pattern)?.1)
         };
@@ -1201,7 +1222,8 @@ impl<'a> Case<'a> {
             }
             let given = self.given(self.explainer.as_of);
             let found = matching::first_match(&rule, &given, assigned)?;
-            let events: Vec<&Event> = self.real(&found.events[position]).collect();
+            let events: Vec<usize> = found.events[position].iter().collect();
+            let events: Vec<&Event> = self.real(&events).collect();
             let sums = matching::sums(&events, &sum.value, count.within, at_least);
             sums.into_iter().min_by(f64::total_cmp)
         };
@@ -1522,7 +1544,8 @@ impl<'a> Case<'a> {
             rule.patterns[absent].quantity = Quantity::One;
             let given = self.given(self.explainer.as_of);
             if let Some(found) = matching::first_match(&rule, &given, assigned) {
-                let ids: Vec<&str> = self.real(&found.events[absent]).map(Event::id).collect();
+                let events: Vec<usize> = found.events[absent].iter().collect();
+                let ids: Vec<&str> = self.real(&events).map(Event::id).collect();
                 return Found::text(ids.join(", ")).with("events", ConditionValue::from_iter(ids));
             }
         }
@@ -1538,7 +1561,9 @@ impl<'a> Case<'a> {
             return Found::text("another match contains the event");
         };
         let event = self.events[event].id();
-        let of = used.events.concat();
+        let of_patterns = self.rule.patterns.iter().zip(&used.events);
+        let of = of_patterns.flat_map(|(pattern, of)| listed(pattern, of));
+        let of: Vec<usize> = of.collect();
         let ids: Vec<&str> = self.real(&of).map(Event::id).collect();
         let text = format!("the match with {} contains {event}", ids.join(", "));
         let Some(created) = used.created else {
@@ -1609,9 +1634,13 @@ impl<'a> Case<'a> {
         let silent = self.rule.patterns.iter().position(|pattern| pattern.silent);
         let mut causes: BTreeSet<usize> = BTreeSet::new();
         for found in found {
-            let all = found.events.concat();
+            let all: BTreeSet<usize> = matched::all(&found.events).collect();
             if assigned.iter().any(|(event, _)| all.contains(event)) {
-                causes.extend(silent.into_iter().flat_map(|silent| &found.events[silent]));
+                causes.extend(
+                    silent
+                        .into_iter()
+                        .flat_map(|silent| found.events[silent].iter()),
+                );
             }
         }
         causes
@@ -2022,7 +2051,7 @@ mod tests {
                         let ids = [one.id(), other.id()];
                         let explanation = explainer.explain(&rule.id, &ids).unwrap();
                         let is_found = found.iter().any(|found| {
-                            let all = found.events.concat();
+                            let all: Vec<usize> = matched::all(&found.events).collect();
                             contains(&all, i, false) && contains(&all, j, false)
                         });
                         assert_eq!(explanation.is_match(), is_found, "{explanation:?}");

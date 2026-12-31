@@ -68,17 +68,17 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
         } else {
             format!(", decided at {decided_at}")
         };
-        let from = ids_text(finding.events());
+        let from = ids_text(finding.events(), finding.count());
         lines.push(format!("finding: {event}{decided}, from {from}"));
     }
     for provisional in report.provisional() {
         let (event, until) = (event_text(provisional.event()), provisional.until());
-        let from = ids_text(provisional.events());
+        let from = ids_text(provisional.events(), provisional.count());
         lines.push(format!("provisional: {event}, until {until}, from {from}"));
     }
     for pending in report.pending() {
         let (rule, until) = (pending.rule(), pending.until());
-        let from = ids_text(pending.events());
+        let from = ids_text(pending.events(), pending.count());
         lines.push(format!("pending: rule {rule}, until {until}, from {from}"));
     }
     for excluded in report.excluded() {
@@ -86,6 +86,7 @@ pub fn report_text(report: &Report, events: &[Event]) -> String {
         let at = excluded.at();
         let at = at.map_or_else(|| "no event".to_owned(), |at| at.to_string());
         let (from, reason) = (excluded.events().join(", "), excluded.reason());
+        let from = from + &total_text(excluded.count(), None);
         lines.push(format!(
             "excluded: rule {rule} at {entity}, {at}, from {from}, reason: {reason}"
         ));
@@ -209,9 +210,28 @@ pub fn disabled_text(disabled: &Disabled) -> String {
     format!("disabled: rule `{}`", disabled.rule())
 }
 
-fn ids_text(events: &BTreeMap<String, Vec<String>>) -> String {
+fn ids_text(events: &BTreeMap<String, Vec<String>>, count: &BTreeMap<String, usize>) -> String {
     let ids: Vec<&str> = events.values().flatten().map(String::as_str).collect();
-    ids.join(", ")
+    ids.join(", ") + &total_text(count, Some(events))
+}
+
+/// Returns the number of all events of each entry with `max_listed_events`. Entries of which
+/// `listed` contains all events are omitted.
+pub fn total_text(
+    count: &BTreeMap<String, usize>,
+    listed: Option<&BTreeMap<String, Vec<String>>>,
+) -> String {
+    let listed = |name: &String| listed.and_then(|listed| listed.get(name)).map(Vec::len);
+    let limited = count
+        .iter()
+        .filter(|&(name, &all)| listed(name) != Some(all));
+    let entries: Vec<String> = limited
+        .map(|(name, all)| format!("{name}: {all} events in total"))
+        .collect();
+    if entries.is_empty() {
+        return String::new();
+    }
+    format!(" ({})", entries.join(", "))
 }
 
 fn event_text(event: &Event) -> String {

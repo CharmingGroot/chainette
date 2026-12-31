@@ -12,14 +12,20 @@ use crate::{
 
 /// Implements `Serialize` with the listed keys. The keys are part of the output format,
 /// which docs/CLI.md describes.
+///
+/// The key after the braces is only part of the output if its value is not empty.
 macro_rules! object {
-    ($type:ident $(<$life:lifetime>)?, |$value:ident| { $($key:tt: $field:expr,)* }) => {
+    ($type:ident $(<$life:lifetime>)?, |$value:ident| { $($key:tt: $field:expr,)* }
+        $(, $optional:tt: $of:expr)?) => {
         impl Serialize for $type $(<$life>)? {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 let $value = self;
-                let length = [$(stringify!($key)),*].len();
+                let length = [$(stringify!($key)),*].len() $(+ usize::from(!$of.is_empty()))?;
                 let mut object = serializer.serialize_struct(stringify!($type), length)?;
                 $(object.serialize_field(stringify!($key), &$field)?;)*
+                $(if !$of.is_empty() {
+                    object.serialize_field(stringify!($optional), &$of)?;
+                })?
                 object.end()
             }
         }
@@ -80,7 +86,7 @@ object!(Finding, |finding| {
     decided_at: Text(finding.decided_at),
     from: finding.events,
     used: finding.is_used,
-});
+}, count: finding.count);
 
 object!(Provisional, |provisional| {
     rule: provisional.rule,
@@ -88,14 +94,14 @@ object!(Provisional, |provisional| {
     event: Created(&provisional.event),
     until: Text(provisional.until),
     from: provisional.events,
-});
+}, count: provisional.count);
 
 object!(Pending, |pending| {
     rule: pending.rule,
     version: pending.version,
     until: Text(pending.until),
     from: pending.events,
-});
+}, count: pending.count);
 
 object!(Excluded, |excluded| {
     rule: excluded.rule,
@@ -104,7 +110,7 @@ object!(Excluded, |excluded| {
     entity: excluded.entity,
     at: excluded.at.map(Text),
     events: excluded.events,
-});
+}, count: excluded.count);
 
 object!(IgnoredValue, |ignored| {
     field: Text(&ignored.field),
@@ -164,7 +170,7 @@ object!(Explanation, |explanation| {
     matches: explanation.is_match(),
     from: explanation.events,
     conditions: explanation.conditions,
-});
+}, count: explanation.count);
 
 object!(Condition, |condition| {
     type: Text(condition.condition_type),

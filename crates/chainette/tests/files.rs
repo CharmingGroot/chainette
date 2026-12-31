@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 40);
+    assert_eq!(rules, 41);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -1584,6 +1584,51 @@ fn errors_in_once_have_a_line_and_a_reason() {
     }
     let counted = rule("count: { gte: 1 }, once: false", "", emit);
     assert!(RuleSet::from_yaml(&counted).is_ok());
+}
+
+#[test]
+fn errors_in_max_listed_events_have_a_line_and_a_reason() {
+    let rule = |entry: &str, outcome: &str| {
+        format!(
+            "settings: {{ listed: 3 }}\nrules:\n  - {{ id: b, events: [{{ as: m, kind: k, \
+             count: {{ gte: $listed }}, span: 1m }}], emit: {{ kind: p, entity: m }} }}\n  \
+             - {{ id: a, events: [{{ as: j, kind: k }}, \
+             {{ as: x, kind: l, {entry} }}], relate: [{{ linked: on, from: j, to: x }}], \
+             time: [{{ from: j, to: x, max: 1m }}], {outcome} }}\n"
+        )
+    };
+    let emit = "emit: { kind: o, entity: j }";
+    for (text, expected) in [
+        (
+            rule("count: { gte: 1 }, max_listed_events: 0", emit),
+            "line 4: rule `a`: `max_listed_events` of event `x` is zero",
+        ),
+        (
+            rule("max_listed_events: 3", emit),
+            "line 4: rule `a`: `max_listed_events` of event `x` requires `count` or `sum`",
+        ),
+        (
+            rule("count: 0, max_listed_events: 3", emit),
+            "line 4: rule `a`: `max_listed_events` of event `x` requires `count` or `sum`",
+        ),
+        (
+            rule("count: { gte: 1 }, max_listed_events: 3", "cause: j"),
+            "line 4: rule `a`: `max_listed_events` of event `x` requires `emit`",
+        ),
+        (
+            rule("count: { gte: 1 }, max_listed_events: -1", emit),
+            "line 4: ",
+        ),
+    ] {
+        let errors = RuleSet::from_yaml(&text).unwrap_err().to_string();
+        assert!(errors.starts_with(expected), "{text}: {errors}");
+        assert!(!errors.contains('\n'), "{errors}");
+    }
+    let limited = |value: &str| {
+        let entry = format!("sum: {{ v: {{ gte: 1 }} }}, max_listed_events: {value}");
+        RuleSet::from_yaml(&rule(&entry, emit)).unwrap()
+    };
+    assert_eq!(limited("$listed").rules(), limited("3").rules());
 }
 
 #[test]

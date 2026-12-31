@@ -588,3 +588,26 @@ rules:
     );
     assert_eq!(found["incidents"]["removed"][0]["type"], "disabled");
 }
+
+#[test]
+fn the_number_of_events_that_are_not_listed_is_compared() {
+    let rules = "
+rules:
+  - id: repeated
+    events:
+      - { as: first, kind: jam }
+      - { as: more, kind: jam, count: { gte: 1 }, max_listed_events: 1 }
+    relate: [{ same: entity, of: [first, more] }]
+    time: [{ from: first, to: more, max: 10m }]
+    emit: { kind: repeated, entity: first, at: first }
+";
+    let events = ["a 0 jam p", "b 5 jam p", "c 9 jam p"];
+    let run = |events: &[&str]| limited(rules, 60, events, 1000);
+    let changed = diff(&run(&events[..2]), &run(&events));
+    let changed = &changed["results"]["changed"];
+    assert_eq!(changed[0]["parts"], json!(["events"]), "{changed}");
+    assert_eq!(
+        diff(&run(&events), &run(&events))["results"]["changed"],
+        json!([])
+    );
+}

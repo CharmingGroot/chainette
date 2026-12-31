@@ -2037,3 +2037,59 @@ rules:
     assert_eq!((code, text.as_str()), (1, ""));
     assert!(errors.contains("rule `old` is disabled"), "{errors}");
 }
+
+#[test]
+fn the_number_of_all_events_is_part_of_each_output() {
+    let rules = file(
+        "listed.yaml",
+        "
+exceptions: [{ entities: [press-2], reason: test machine }]
+rules:
+  - id: repeated-jam
+    events:
+      - { as: first, kind: jam }
+      - { as: more, kind: jam, count: { gte: 3 }, max_listed_events: 2 }
+    relate: [{ same: entity, of: [first, more] }]
+    time: [{ from: first, to: more, max: 10m }]
+    emit: { kind: unstable_press, entity: first, at: first }
+",
+    );
+    let events: Vec<String> = (0..10)
+        .map(|i| {
+            let (entity, minute) = (1 + i / 5, i % 5);
+            format!(
+                r#"{{"id": "j{i}", "at": "2026-01-05T10:0{minute}:00Z", "kind": "jam", "entity": "press-{entity}"}}"#
+            )
+        })
+        .collect();
+    let run = |arguments: &[&str]| {
+        let mut all = arguments.to_vec();
+        all.extend(["--rules", &rules]);
+        let (code, text, errors) = result(&run_with_input(&all, &events.join("\n")));
+        assert_eq!((code, errors), (0, String::new()));
+        text
+    };
+    let page = directory("listed").join("report.html");
+    let html = format!("--html={}", page.display());
+    let text = run(&["run", &html]);
+    let from = "from j0, j1, j2 (more: 4 events in total)\n";
+    assert!(text.contains(from), "{text}");
+    let from = "from j5, j6, j7 (more: 4 events in total), reason: test machine\n";
+    assert!(text.contains(from), "{text}");
+    assert!(!text.contains("unexplained"), "{text}");
+    let page = fs::read_to_string(page).unwrap();
+    assert!(page.contains("<td>j0, j1, j2 (more: 4 events in total)</td>"));
+    assert!(page.contains("<td>j5, j6, j7 (more: 4 events in total)</td>"));
+
+    let count = serde_json::json!({ "more": 4 });
+    let found: Value = serde_json::from_str(&run(&["run", "--json"])).unwrap();
+    for part in ["created", "excluded"] {
+        assert_eq!(found[part][0]["count"], count, "{part}");
+    }
+    let explain = ["explain", "--result", "repeated-jam#j0"];
+    let found: Value =
+        serde_json::from_str(&run(&[&explain[..], &["--json", "-"]].concat())).unwrap();
+    assert_eq!(found["explanations"][0]["count"], count);
+    let text = run(&[&explain[..], &["-"]].concat());
+    assert!(text.contains("j1, j2, 2 of 4 events"), "{text}");
+}

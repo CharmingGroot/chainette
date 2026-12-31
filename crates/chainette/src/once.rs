@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::matched::Matched;
 use crate::matching::Match;
 use crate::{Event, Rule, TimeSpan, Timestamp, ids};
 
@@ -14,21 +15,21 @@ pub(crate) struct Once {
 #[derive(Clone)]
 pub(crate) struct Used {
     /// The events of the match for each pattern.
-    pub(crate) events: Vec<Vec<usize>>,
+    pub(crate) events: Vec<Matched>,
     /// The created event, or `None` for an excluded result and for a cause.
     pub(crate) created: Option<usize>,
 }
 
 impl Once {
     /// Returns an event that is already part of a different match, and this match.
-    pub(crate) fn conflict(&self, rule: &Rule, of: &[Vec<usize>]) -> Option<(usize, &Used)> {
+    pub(crate) fn conflict(&self, rule: &Rule, of: &[Matched]) -> Option<(usize, &Used)> {
         events(rule, of).find_map(|(pattern, event)| {
             let used = self.used.get(&(pattern, event))?;
             (used.events != of).then_some((event, used))
         })
     }
 
-    pub(crate) fn add(&mut self, rule: &Rule, of: &[Vec<usize>], created: Option<usize>) {
+    pub(crate) fn add(&mut self, rule: &Rule, of: &[Matched], created: Option<usize>) {
         for key in events(rule, of) {
             let events = of.to_vec();
             self.used.insert(key, Used { events, created });
@@ -37,10 +38,10 @@ impl Once {
 }
 
 /// Returns the events of the patterns with `once`, with the position of the pattern.
-fn events<'a>(rule: &'a Rule, of: &'a [Vec<usize>]) -> impl Iterator<Item = (usize, usize)> + 'a {
+fn events<'a>(rule: &'a Rule, of: &'a [Matched]) -> impl Iterator<Item = (usize, usize)> + 'a {
     let patterns = rule.patterns.iter().zip(of).enumerate();
     let patterns = patterns.filter(|(_, (pattern, _))| pattern.once);
-    patterns.flat_map(|(position, (_, of))| of.iter().map(move |&event| (position, event)))
+    patterns.flat_map(|(position, (_, of))| of.iter().map(move |event| (position, event)))
 }
 
 /// Sorts the matches by priority if the rule has a pattern with `once`.
