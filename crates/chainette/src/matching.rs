@@ -1,10 +1,14 @@
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::binary_heap::PeekMut;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::{ControlFlow, Range};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::budget::Budget;
 use crate::delay::Delays;
+use crate::matched::{self, Matched};
 use crate::rules::{Period, Share};
 use crate::select::Selection;
 use crate::{
@@ -41,8 +45,8 @@ impl Settings<'_> {
 pub(crate) struct Match {
     /// The time at which all conditions were satisfied.
     pub(crate) at: Timestamp,
-    /// The indices of the events for each pattern, sorted by time.
-    pub(crate) events: Vec<Vec<usize>>,
+    /// The events for each pattern.
+    pub(crate) events: Vec<Matched>,
 }
 
 /// Returns the values of a field. Tags and groups can have several values.
@@ -177,7 +181,7 @@ pub(crate) fn first_match_where(
     let mut take = |one: Match| {
         let is_wanted = wanted.iter().all(|&(event, name)| {
             let pattern = search.position(name);
-            pattern.is_some_and(|pattern| one.events[pattern].contains(&event))
+            pattern.is_some_and(|pattern| one.events[pattern].contains(event))
         });
         if is_wanted && accepts(&one) {
             first = Some(one);
@@ -240,9 +244,9 @@ pub(crate) fn silent_matches(
         BTreeSet::new()
     };
     for of in found.iter().chain(&outside).map(|found| &found.events) {
-        for &cause in &of[silent] {
+        for cause in of[silent].iter() {
             let of_entity = covered.entry(events[cause].entity()).or_default();
-            of_entity.extend(of.iter().flatten().filter(|&&event| event != cause));
+            of_entity.extend(matched::all(of).filter(|&event| event != cause));
         }
     }
 
@@ -276,10 +280,10 @@ pub(crate) fn silent_matches(
             ControlFlow::Continue(())
         });
         for Match { events: mut of, .. } in found {
-            of[silent].clear();
+            of[silent] = Matched::from(Vec::new());
             let (first, last) = possible_times(rule, silent, events, &of);
-            let start = of.iter().flatten().map(|&event| events[event].at()).min();
-            let events: BTreeSet<usize> = of.into_iter().flatten().collect();
+            let start = matched::all(&of).map(|event| events[event].at()).min();
+            let events: BTreeSet<usize> = matched::all(&of).collect();
             covered.extend(&events);
             if !start.is_some_and(|start| rule.valid.contains(start)) {
                 continue;
@@ -434,7 +438,7 @@ fn possible_times(
     rule: &Rule,
     silent: usize,
     events: &[Event],
-    of: &[Vec<usize>],
+    of: &[Matched],
 ) -> (Timestamp, Timestamp) {
     let name = &rule.patterns[silent].name;
     let mut first = Timestamp::from_millis(i64::MIN);
@@ -449,7 +453,7 @@ fn possible_times(
         };
         let matched = rule.patterns.iter().zip(of);
         for (_, of) in matched.filter(|(pattern, _)| pattern.name == *other) {
-            for &event in of {
+            for event in of.iter() {
                 let (from, to) = limit_of_cause(limit, name, events[event].at());
                 first = first.max(from);
                 last = last.min(to);
@@ -492,6 +496,42 @@ impl<T: Ord> Numbers<T> {
 /// The positions of the candidates of a pattern for each value, sorted by time.
 type Positions = BTreeMap<usize, Vec<usize>>;
 
+/// The properties of the assigned events that determine the related events of a pattern, except
+/// for their time and their source.
+type Properties = Vec<Vec<usize>>;
+
+/// The evaluation of a count for assigned events with the same properties.
+enum Counting {
+    /// The events are compared for each match.
+    Compared {
+        /// The number of events compared so far.
+        compared: usize,
+        /// The number of events to compare for the list.
+        all: usize,
+    },
+    /// The events are counted by their positions in the list. [`Search::required`] creates no
+    /// list.
+    Listed(Option<Rc<List>>),
+}
+
+/// The next step for a count.
+enum Step {
+    Compare,
+    CreateList,
+    UseList,
+}
+
+/// All candidates of a pattern that are related to assigned events with the same properties,
+/// sorted by time.
+struct List {
+    /// The indices of the events.
+    events: Arc<[usize]>,
+    /// The positions within the candidates of the pattern.
+    candidates: Vec<usize>,
+    /// The positions within the list for each source.
+    of_record: BTreeMap<usize, Vec<usize>>,
+}
+
 struct Search<'a> {
     rule: &'a Rule,
     events: &'a [&'a Event],
@@ -516,6 +556,9 @@ struct Search<'a> {
     /// The number of related entities for each minimum share, by the value of the relation or
     /// by the entity of the other pattern.
     totals: Vec<BTreeMap<usize, usize>>,
+    /// The patterns with a count that depends only on the positions of the events.
+    is_countable: Vec<bool>,
+    counting: RefCell<BTreeMap<(usize, Properties), Counting>>,
 }
 
 /// Related entities by entity.
@@ -640,6 +683,8 @@ impl<'a> Search<'a> {
             reaching: Vec::new(),
             singles: Vec::new(),
             totals: Vec::new(),
+            is_countable: Vec::new(),
+            counting: RefCell::default(),
         };
         search.totals = rule
             .shares
@@ -656,6 +701,9 @@ impl<'a> Search<'a> {
             .map(|pattern| search.positions_of(pattern))
             .collect();
         search.singles = search.order();
+        search.is_countable = (0..rule.patterns.len())
+            .map(|pattern| search.is_countable(pattern))
+            .collect();
         if real < events.len() {
             search
                 .singles
@@ -918,8 +966,16 @@ impl<'a> Search<'a> {
             }
             for (pattern, of) in self.rule.patterns.iter().enumerate() {
                 if matches!(of.quantity, Quantity::Many(_)) {
-                    let related = self.related(pattern, bound, &chosen);
-                    counted = counted.saturating_add(related.at_least());
+                    let related = || self.related(pattern, bound, &chosen).at_least();
+                    counted = counted.saturating_add(match self.step(pattern, bound, &chosen) {
+                        Step::Compare => related(),
+                        Step::CreateList => {
+                            let all = 0..self.candidates[pattern].len();
+                            let all = self.related_within(pattern, bound, &chosen, all);
+                            all.at_least().saturating_add(1)
+                        }
+                        Step::UseList => 1,
+                    });
                 }
             }
         }
@@ -964,7 +1020,11 @@ impl<'a> Search<'a> {
                     (Quantity::Many(count), _) => self.several(pattern, count, bound, &chosen),
                     (_, single) => vec![Run {
                         at: single.map(|candidate| candidate.decided_at),
-                        events: single.iter().map(|candidate| candidate.index).collect(),
+                        events: single
+                            .iter()
+                            .map(|candidate| candidate.index)
+                            .collect::<Vec<_>>()
+                            .into(),
                     }],
                 })
                 .collect();
@@ -991,6 +1051,11 @@ impl<'a> Search<'a> {
         bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> Vec<Run> {
+        let step = self.step(pattern, bound, chosen);
+        if !matches!(step, Step::Compare) {
+            let run = self.counted_by_position(pattern, count, bound, chosen);
+            return run.into_iter().collect();
+        }
         let alone: Vec<usize> = (0..self.rule.relations.len())
             .filter(|&relation| {
                 self.compares(relation, pattern) && self.agreed(relation, bound).is_none()
@@ -1021,11 +1086,202 @@ impl<'a> Search<'a> {
             } else if !runs.is_empty() {
                 reached.push(Run {
                     at: runs.iter().filter_map(|run| run.at).min(),
-                    events: runs.into_iter().flat_map(|run| run.events).collect(),
+                    events: runs
+                        .iter()
+                        .flat_map(|run| run.events.iter())
+                        .collect::<Vec<_>>()
+                        .into(),
                 });
             }
         }
         reached
+    }
+
+    /// Returns `true` if the pattern has [`Pattern::max_listed_events`], and the relations and the
+    /// count depend only on the properties and the time of the assigned events.
+    fn is_countable(&self, pattern: usize) -> bool {
+        let of = &self.rule.patterns[pattern];
+        let Quantity::Many(count) = &of.quantity else {
+            return false;
+        };
+        let depends_on_event = |relation: &Relation| match relation {
+            Relation::Value { first, second, .. } => [&first.of, &second.of].contains(&&of.name),
+            Relation::Function { of: names, .. } => names.contains(&of.name),
+            Relation::Same { of: names, .. } => {
+                let is_single = |name: &String| {
+                    let position = self.position(name);
+                    position.is_some_and(|position| self.is_single(position))
+                };
+                names.contains(&of.name) && !names.iter().any(is_single)
+            }
+            _ => false,
+        };
+        of.max_listed_events.is_some()
+            && self.has_single()
+            && count.distinct.is_none()
+            && count.sums.is_empty()
+            && count.within.is_none()
+            && !self.rule.relations.iter().any(depends_on_event)
+            && !self
+                .rule
+                .shares
+                .iter()
+                .any(|share| share.names().contains(&&of.name))
+            && self.candidates[pattern].is_sorted_by_key(|candidate| candidate.decided_at)
+    }
+
+    /// Returns the properties of the assigned events that the relations of the pattern refer to.
+    fn properties(
+        &self,
+        pattern: usize,
+        bound: &Bound<'_>,
+        chosen: &[Option<usize>],
+    ) -> Properties {
+        let name = &self.rule.patterns[pattern].name;
+        let mut properties = Properties::new();
+        for (number, relation) in self.rule.relations.iter().enumerate() {
+            let names = match relation {
+                Relation::Same { of, .. }
+                | Relation::Different { of, .. }
+                | Relation::Shared { of, .. } => of,
+                _ => {
+                    let other = self.other_end(relation, pattern);
+                    let other = other.and_then(|(other, _)| bound[other]);
+                    properties.extend(other.map(|other| vec![other.entity]));
+                    continue;
+                }
+            };
+            if !names.contains(name) {
+                continue;
+            }
+            if let Some(&Some(value)) = chosen.get(number) {
+                properties.push(vec![value]);
+            }
+            let of_relation = bound.iter().enumerate().filter_map(|(position, other)| {
+                let is_named = names.contains(&self.rule.patterns[position].name);
+                other.filter(|_| is_named)
+            });
+            properties.extend(of_relation.map(|other| other.shared[number].clone()));
+        }
+        properties
+    }
+
+    /// Selects how the related events are counted. A list is created if the comparisons without
+    /// the list have reached the number of comparisons for the list. The number of comparisons
+    /// is therefore at most doubled if later matches do not use the list.
+    fn step(&self, pattern: usize, bound: &Bound<'_>, chosen: &[Option<usize>]) -> Step {
+        if !self.is_countable[pattern] {
+            return Step::Compare;
+        }
+        let mut counting = self.counting.borrow_mut();
+        let key = (pattern, self.properties(pattern, bound, chosen));
+        let counting = counting.entry(key).or_insert_with(|| {
+            let all = 0..self.candidates[pattern].len();
+            Counting::Compared {
+                compared: 0,
+                all: self.related_within(pattern, bound, chosen, all).at_most(),
+            }
+        });
+        match counting {
+            Counting::Listed(_) => Step::UseList,
+            Counting::Compared { compared, all } => {
+                if *compared < *all {
+                    *compared += self.related(pattern, bound, chosen).at_most();
+                    return Step::Compare;
+                }
+                *counting = Counting::Listed(None);
+                Step::CreateList
+            }
+        }
+    }
+
+    /// Returns the list for the assigned events, or `None` if the budget is exceeded.
+    fn list(
+        &self,
+        pattern: usize,
+        bound: &Bound<'_>,
+        chosen: &[Option<usize>],
+    ) -> Option<Rc<List>> {
+        let key = (pattern, self.properties(pattern, bound, chosen));
+        if let Some(Counting::Listed(Some(list))) = self.counting.borrow().get(&key) {
+            return Some(Rc::clone(list));
+        }
+        let candidates = &self.candidates[pattern];
+        let mut list = Vec::new();
+        let mut related = self.related_within(pattern, bound, chosen, 0..candidates.len());
+        while let Some(position) = related.next_position() {
+            let candidate = &candidates[position];
+            if !self.budget.take(1) {
+                return None;
+            }
+            if self.has_chosen(pattern, candidate, chosen)
+                && self.has_relations(pattern, candidate, bound)
+            {
+                list.push(position);
+            }
+        }
+        let mut of_record: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (position, &candidate) in list.iter().enumerate() {
+            let record = candidates[candidate].record;
+            of_record.entry(record).or_default().push(position);
+        }
+        let list = Rc::new(List {
+            events: list.iter().map(|&one| candidates[one].index).collect(),
+            candidates: list,
+            of_record,
+        });
+        let listed = Counting::Listed(Some(Rc::clone(&list)));
+        self.counting.borrow_mut().insert(key, listed);
+        Some(list)
+    }
+
+    /// Returns the related events within the time limits if they reach the count.
+    fn counted_by_position(
+        &self,
+        pattern: usize,
+        count: &Count,
+        bound: &Bound<'_>,
+        chosen: &[Option<usize>],
+    ) -> Option<Run> {
+        let list = self.list(pattern, bound, chosen)?;
+        if !self.budget.take(1) {
+            return None;
+        }
+        let candidate = |position: usize| &self.candidates[pattern][list.candidates[position]];
+        let (first, last) = self.window(pattern, bound);
+        let position_of = |is_before: &dyn Fn(Timestamp) -> bool| {
+            let candidates = &self.candidates[pattern];
+            let is_before = |&position: &usize| is_before(candidates[position].at);
+            list.candidates.partition_point(is_before)
+        };
+        let start = position_of(&|at| at < first);
+        let end = position_of(&|at| at <= last).max(start);
+        let own = bound.iter().flatten();
+        let own = own.filter_map(|other| list.of_record.get(&other.record));
+        let own: BTreeSet<usize> = own
+            .flat_map(|positions| within(positions, start..end))
+            .copied()
+            .collect();
+
+        let at_least = usize::try_from(count.at_least).unwrap_or(usize::MAX).max(1);
+        let last = if list.of_record.len() == list.events.len() {
+            let mut last = start.saturating_add(at_least - 1);
+            for &position in &own {
+                last = last.saturating_add(usize::from(position <= last));
+            }
+            last
+        } else {
+            let mut records = BTreeSet::new();
+            let mut positions = (start..end).filter(|position| !own.contains(position));
+            positions.find(|&position| {
+                records.insert(candidate(position).record);
+                !self.budget.take(1) || records.len() == at_least
+            })?
+        };
+        (last < end).then(|| Run {
+            at: Some(candidate(last).decided_at),
+            events: Matched::part_of(&list.events, start..end, own.into_iter().collect()),
+        })
     }
 
     /// Returns the time at which the absence of the event is confirmed. Returns
@@ -1055,22 +1311,30 @@ impl<'a> Search<'a> {
         bound: &Bound<'_>,
         chosen: &[Option<usize>],
     ) -> bool {
-        let has_chosen = chosen.iter().enumerate().all(|(relation, value)| {
+        self.has_chosen(pattern, candidate, chosen) && self.fits(pattern, candidate, bound)
+    }
+
+    fn has_chosen(&self, pattern: usize, candidate: &Candidate, chosen: &[Option<usize>]) -> bool {
+        chosen.iter().enumerate().all(|(relation, value)| {
             value.is_none_or(|value| {
                 !self.compares(relation, pattern) || candidate.shared[relation].contains(&value)
             })
-        });
-        has_chosen && self.fits(pattern, candidate, bound)
+        })
     }
 
     /// Returns `true` if the relations accept the event together with the assigned events.
     fn fits(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
         self.is_other_record(candidate, bound)
-            && self.is_linked(pattern, candidate, bound)
+            && self.has_relations(pattern, candidate, bound)
+            && self.is_accepted(pattern, candidate, bound)
+    }
+
+    /// Evaluates the relations that depend only on the properties of the assigned events.
+    fn has_relations(&self, pattern: usize, candidate: &Candidate, bound: &Bound<'_>) -> bool {
+        self.is_linked(pattern, candidate, bound)
             && self.agrees(pattern, candidate, bound)
             && self.differs(pattern, candidate, bound)
             && self.has_common(pattern, candidate, bound)
-            && self.is_accepted(pattern, candidate, bound)
     }
 
     /// Evaluates each comparison of values and each function that refers to the pattern,
@@ -1291,8 +1555,18 @@ impl<'a> Search<'a> {
         let candidates = self.candidates[pattern].as_slice();
         let start = candidates.partition_point(|candidate| candidate.at < first);
         let end = candidates.partition_point(|candidate| candidate.at <= last);
-        let end = end.max(start);
+        self.related_within(pattern, bound, chosen, start..end.max(start))
+    }
 
+    /// Returns the candidates within the positions that can satisfy one of the relations.
+    fn related_within<'s>(
+        &'s self,
+        pattern: usize,
+        bound: &Bound<'_>,
+        chosen: &[Option<usize>],
+        Range { start, end }: Range<usize>,
+    ) -> Related<'s> {
+        let candidates = self.candidates[pattern].as_slice();
         let relations = self.rule.relations.iter().enumerate();
         let selections = relations.filter_map(|(number, relation)| {
             let positions = &self.positions[pattern][number];
@@ -1455,14 +1729,21 @@ impl Related<'_> {
         });
         (self.unselected.len() + selected) as u64
     }
-}
 
-impl<'s> Iterator for Related<'s> {
-    type Item = &'s Candidate;
+    /// Returns a maximum for the number of candidates.
+    fn at_most(&self) -> usize {
+        let selected = self.selection.as_ref().map_or(0, |(values, positions)| {
+            let lists = values.iter().filter_map(|value| positions.get(&value));
+            let sizes = lists.map(|positions| within(positions, self.selected.clone()).len());
+            sizes.sum()
+        });
+        self.unselected.len() + selected
+    }
 
-    fn next(&mut self) -> Option<Self::Item> {
+    /// Returns the position of the next candidate.
+    fn next_position(&mut self) -> Option<usize> {
         if let Some(position) = self.unselected.next() {
-            return self.candidates.get(position);
+            return Some(position);
         }
         if let Some((values, positions)) = self.selection.take()
             && !self.selected.is_empty()
@@ -1488,6 +1769,15 @@ impl<'s> Iterator for Related<'s> {
                 }
             }
         }
+        Some(position)
+    }
+}
+
+impl<'s> Iterator for Related<'s> {
+    type Item = &'s Candidate;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let position = self.next_position()?;
         self.candidates.get(position)
     }
 }
@@ -1502,7 +1792,7 @@ fn is_wanted_tag(pattern: &Pattern, tag: &Value) -> bool {
 struct Run {
     /// The time at which the pattern was satisfied. `None` for an absent event.
     at: Option<Timestamp>,
-    events: Vec<usize>,
+    events: Matched,
 }
 
 /// The conditions for the events within a time span.
@@ -1660,7 +1950,7 @@ fn runs(minimum: Minimum<'_>, group: &[&Candidate]) -> Vec<Run> {
             };
             Run {
                 at,
-                events: run.iter().map(|one| one.index).collect(),
+                events: run.iter().map(|one| one.index).collect::<Vec<_>>().into(),
             }
         })
         .collect()

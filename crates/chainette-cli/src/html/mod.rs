@@ -8,6 +8,8 @@ use std::fmt::Write;
 
 use chainette::{Cause, Event, Finding, Impact, Incident, Report, Timestamp, Topology};
 
+use crate::output::total_text;
+
 const STYLE: &str = include_str!("report.css");
 
 /// The number of incidents with drawings. Further incidents are listed in a table.
@@ -445,7 +447,7 @@ fn findings(body: &mut String, report: &Report) {
             time,
             created_cell(event),
             escaped(finding.rule()),
-            ids(finding.events().values().flatten()),
+            matched(finding.events(), finding.count()),
         ]
     });
     table(body, ["Time", "Finding", "Rule", "From the events"], rows);
@@ -485,7 +487,7 @@ fn provisional(body: &mut String, report: &Report) {
             created_cell(provisional.event()),
             escaped(provisional.rule()),
             time_cell(Some(provisional.until())),
-            ids(provisional.events().values().flatten()),
+            matched(provisional.events(), provisional.count()),
         ]
     });
     let titles = ["Time", "Result", "Rule", "Decided at", "From the events"];
@@ -502,7 +504,7 @@ fn pending(body: &mut String, report: &Report) {
         [
             time_cell(Some(pending.until())),
             escaped(pending.rule()),
-            ids(pending.events().values().flatten()),
+            matched(pending.events(), pending.count()),
         ]
     });
     table(body, ["Decided at", "Rule", "From the events"], rows);
@@ -520,7 +522,7 @@ fn excluded(body: &mut String, report: &Report) {
             escaped(excluded.rule()),
             escaped(excluded.entity()),
             escaped(excluded.reason()),
-            ids(excluded.events()),
+            ids(excluded.events()) + &escaped(&total_text(excluded.count(), None)),
         ]
     });
     table(body, ["Time", "Rule", "Entity", "Reason", "Events"], rows);
@@ -619,6 +621,11 @@ fn table<const N: usize>(
             count(omitted, "further row")
         );
     }
+}
+
+/// Returns the ids of the listed events, and the number of all events if some are not listed.
+fn matched(events: &BTreeMap<String, Vec<String>>, count: &BTreeMap<String, usize>) -> String {
+    ids(events.values().flatten()) + &escaped(&total_text(count, Some(events)))
 }
 
 fn ids<'a>(events: impl IntoIterator<Item = &'a String>) -> String {

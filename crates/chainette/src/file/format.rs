@@ -263,6 +263,7 @@ struct EventEntry {
     silent: Option<Silent>,
     #[serde(default)]
     once: bool,
+    max_listed_events: Option<Given<u32>>,
 }
 
 #[derive(Deserialize)]
@@ -594,6 +595,9 @@ impl EventEntry {
         }
         if self.once {
             pattern = pattern.once();
+        }
+        if let Some(events) = self.max_listed_events {
+            pattern = pattern.max_listed_events(context.value(events));
         }
         match self.silent {
             Some(Silent::Allowed) => pattern.or_silent(),

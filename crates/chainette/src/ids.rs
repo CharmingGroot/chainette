@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::matched::Matched;
 use crate::{Event, Quantity, Relation, Rule};
 
 /// The maximum length of a list of event ids within an id.
@@ -58,7 +59,7 @@ fn hash(text: &str) -> u64 {
 
 /// Returns the events that identify a match: the events of the patterns with a single
 /// event, and the first event of each group that these events do not determine.
-pub(crate) fn identifying(rule: &Rule, of: &[Vec<usize>]) -> Vec<usize> {
+pub(crate) fn identifying(rule: &Rule, of: &[Matched]) -> Vec<usize> {
     let is_single = |name: &String| {
         let pattern = rule.pattern(name);
         pattern.is_some_and(|pattern| pattern.quantity == Quantity::One)
@@ -77,7 +78,7 @@ pub(crate) fn identifying(rule: &Rule, of: &[Vec<usize>]) -> Vec<usize> {
             Quantity::Many(_) => !has_single || has_own_groups(&pattern.name),
             Quantity::None => false,
         })
-        .filter_map(|(_, of)| of.first().copied())
+        .filter_map(|(_, of)| of.first())
         .collect()
 }
 

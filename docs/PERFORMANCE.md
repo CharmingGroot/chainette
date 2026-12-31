@@ -86,6 +86,20 @@ rule exceeds the limit and is listed in the report as skipped. The time and the 
 limited, because the rule stops at this point. The section
 [skipped rules](RULES.md#skipped-rules) describes how to reduce the number of comparisons.
 
+The following values apply to the same rule and events with
+[`max_listed_events: 10`](RULES.md#max_listed_events). They were measured on 2026-12-31 with the
+version after 0.7.0:
+
+| Events | Time | Range | Peak memory | Rule |
+|---|---|---|---|---|
+| 500 | 0.011 s | 0.011 to 0.012 s | 9 MB | applied |
+| 1,000 | 0.016 s | 0.016 to 0.017 s | 12 MB | applied |
+| 2,000 | 0.027 s | 0.027 to 0.029 s | 18 MB | applied |
+| 8,000 | 0.094 s | 0.084 to 0.095 s | 54 MB | applied |
+
+The related events are compared once, and each result refers to a part of the same list. The time
+and the memory therefore no longer grow with the square of the number of events.
+
 ## Examples
 
 | Example | Events | Time | Peak memory |

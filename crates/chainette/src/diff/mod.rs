@@ -565,7 +565,10 @@ fn result_parts(
         (ChangedPart::Entity, event.entity != other.entity),
         (ChangedPart::At, event.at != other.at),
         (ChangedPart::Values, event.values != other.values),
-        (ChangedPart::Events, previous.from != current.from),
+        (
+            ChangedPart::Events,
+            (&previous.from, &previous.count) != (&current.from, &current.count),
+        ),
         (ChangedPart::Decided, is_decided[0] != is_decided[1]),
         (
             ChangedPart::DecidedAt,

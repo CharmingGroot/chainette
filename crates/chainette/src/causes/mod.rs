@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Number;
+use crate::matched::{self, Matched};
 use crate::rules::Thousandths;
 
 mod explained;
@@ -11,8 +12,8 @@ mod explained;
 #[derive(Debug, Default)]
 pub(crate) struct Graph {
     pub(crate) input: usize,
-    /// The events that each created event was created from.
-    pub(crate) created: Vec<BTreeSet<usize>>,
+    /// The events that each created event was created from, for each pattern.
+    pub(crate) created: Vec<Vec<Matched>>,
     /// The effects of each cause.
     pub(crate) effects: BTreeMap<usize, BTreeSet<usize>>,
     /// The name and the number of the value that is compared if causes are equal.
@@ -52,8 +53,7 @@ impl Graph {
         created
             .and_then(|created| self.created.get(created))
             .into_iter()
-            .flatten()
-            .copied()
+            .flat_map(|of| matched::all(of))
     }
 
     /// Returns the weight of a cause that explains these events. The event of the cause itself is
@@ -156,7 +156,7 @@ impl Graph {
             });
         }
         for event in left.into_values().flatten().collect::<BTreeSet<_>>() {
-            let last = self.sources(event).last();
+            let last = self.sources(event).max();
             let group = groups[start..]
                 .iter_mut()
                 .find(|group| last.is_some_and(|last| group.contains(last)));

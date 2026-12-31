@@ -16,6 +16,20 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `max_listed_events` in rule files and `Pattern::max_listed_events` limit the number of
+  events of an entry that a result lists. `count` in the JSON output and `count()` of each result
+  contain the number of all events. For an entry with `count: { gte: n }`, the time, the memory and
+  the number of comparisons no longer grow with the square of the number of events of one
+  entity (#116)
+- `chainette-cli`: `run`, `explain` and the HTML report show the number of all events (#116)
+
+### Changed
+
+- `chainette`: the selection of causes requires less time and memory if a cause explains many created
+  events. The results are unchanged (#116)
+
 ## 0.7.0 (2026-12-31)
 
 ### Added

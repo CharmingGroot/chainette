@@ -181,10 +181,11 @@ def workload(directory: Path, events: int, entities: int, rules: dict[str, str])
     return directory
 
 
-def dense(directory: Path, events: int) -> Path:
-    """Events of one kind at one entity within 20 minutes."""
+def dense(directory: Path, events: int, key: str = "") -> Path:
+    """Events of one kind at one entity within 20 minutes. `key` is added to the count."""
     directory.mkdir(parents=True)
-    (directory / "rules.yaml").write_text(rule_file({"many-errors": DENSE_RULE}))
+    rule = DENSE_RULE.replace("{ gte: 100 }", "{ gte: 100 }" + key)
+    (directory / "rules.yaml").write_text(rule_file({"many-errors": rule}))
     with (directory / "events.jsonl").open("w") as file:
         for number in range(events):
             second = number * 20 * 60 / events
@@ -260,6 +261,10 @@ def main() -> None:
             else:
                 for events in (500, 1_000, 2_000, 8_000):
                     cases.append(("1 entity", dense(base / f"dense-{events}", events)))
+                for events in (500, 1_000, 2_000, 8_000):
+                    directory = base / f"dense-listed-{events}"
+                    directory = dense(directory, events, ", max_listed_events: 10")
+                    cases.append(("1 entity, `max_listed_events`", directory))
             for name, directory in cases:
                 measure(name, directory, arguments.runs)
 

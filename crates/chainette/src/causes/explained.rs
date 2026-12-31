@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use super::{Explained, Graph};
+use crate::matched::{Part, Parts};
 
 /// Returns the causes that no other cause explains, with the events that each of
 /// them explains. Causes that explain each other are included.
@@ -11,13 +12,16 @@ use super::{Explained, Graph};
 pub(super) fn first_causes(graph: &Graph) -> Explained {
     let nodes = Nodes::new(graph);
     let sets = Sets::new(&nodes);
-    let reached = sets.reached(&nodes);
+    let causes: BTreeSet<usize> = graph.effects.keys().map(|&cause| sets.of[cause]).collect();
+    let reached = sets.reached(&nodes, &causes);
 
     let mut is_explained = vec![false; sets.members.len()];
-    let causes: BTreeSet<usize> = graph.effects.keys().map(|&cause| sets.of[cause]).collect();
     for &set in &causes {
         for &node in &reached[set] {
             let other = sets.of[node];
+            if !causes.contains(&other) {
+                continue;
+            }
             let is_mutual = || {
                 let mut members = sets.members[set].iter();
                 sets.together[other] == sets.together[set]
@@ -44,6 +48,10 @@ pub(super) fn first_causes(graph: &Graph) -> Explained {
 /// The conditions under which an event is explained. A created event has a second
 /// node after the events. It is reached if a cause explains the created event
 /// directly, and leads to the events that the created event was created from.
+///
+/// Created events can refer to common parts of a list of events. Each part has two further nodes:
+/// the first one is reached if all events of the part are reached, and the second one leads to
+/// all events of the part.
 struct Nodes {
     events: usize,
     /// The nodes that are reached from each node.
@@ -81,21 +89,51 @@ impl Nodes {
                 nodes.next[cause].push(as_effect(effect));
             }
         }
-        for (event, sources) in created.clone().zip(&graph.created).rev() {
+        let mut parts = Parts::default();
+        let first_part = nodes.next.len();
+        let nodes_of = |part: Part| match part {
+            Part::Event(source) => [source, as_effect(source)],
+            Part::Several(number) => [0, 1].map(|node| first_part + 2 * number + node),
+        };
+        for (event, of) in created.clone().zip(&graph.created).rev() {
             if !is_relevant[event] {
                 continue;
             }
+            let (shared, single): (Vec<_>, Vec<_>) = of.iter().partition(|of| of.is_shared());
+            let single = single.into_iter().flat_map(|of| of.iter());
+            let mut sources: BTreeSet<Part> = single.map(Part::Event).collect();
+            for of in shared {
+                sources.extend(parts.of(of, |halves| {
+                    let node = nodes.next.len();
+                    nodes.next.extend([Vec::new(), Vec::new()]);
+                    nodes.part_of.extend([Vec::new(), Vec::new()]);
+                    nodes.parts.insert(node, halves.len());
+                    for half in halves {
+                        let [reached, effect] = nodes_of(half);
+                        nodes.part_of[reached].push(node);
+                        nodes.next[node + 1].push(effect);
+                        if let Part::Event(source) = half {
+                            is_relevant[source] = true;
+                        }
+                    }
+                    (node - first_part) / 2
+                }));
+            }
             nodes.next[as_effect(event)].push(event);
-            for &source in sources {
-                is_relevant[source] = true;
-                nodes.next[as_effect(event)].push(as_effect(source));
-                if sources.len() == 1 {
-                    nodes.next[source].push(event);
+            nodes.parts.insert(event, sources.len());
+            let has_one = sources.len() == 1;
+            for source in sources {
+                let [reached, effect] = nodes_of(source);
+                nodes.next[as_effect(event)].push(effect);
+                if has_one {
+                    nodes.next[reached].push(event);
                 } else {
-                    nodes.part_of[source].push(event);
+                    nodes.part_of[reached].push(event);
+                }
+                if let Part::Event(source) = source {
+                    is_relevant[source] = true;
                 }
             }
-            nodes.parts.insert(event, sources.len());
         }
         nodes
     }
@@ -132,13 +170,13 @@ impl Sets {
         }
     }
 
-    /// Returns the sorted nodes that each set reaches.
-    fn reached(&self, nodes: &Nodes) -> Vec<Vec<usize>> {
-        let mut known: Vec<Vec<usize>> = Vec::with_capacity(self.members.len());
+    /// Returns the sorted nodes that each of the sets in `from` reaches. The lists of the other
+    /// sets are empty.
+    fn reached(&self, nodes: &Nodes, from: &BTreeSet<usize>) -> Vec<Vec<usize>> {
+        let mut known: Vec<Vec<usize>> = vec![Vec::new(); self.members.len()];
         let mut walk = Walk::new(nodes, self);
-        for set in 0..self.members.len() {
-            let reached = walk.from(set, &known);
-            known.push(reached);
+        for &set in from {
+            known[set] = walk.from(set, &known);
         }
         known
     }
@@ -175,7 +213,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `known` contains the results of the previous sets.
+    /// `known` contains the results of the previous sets, or an empty list for a set without a
+    /// result.
     fn from(&mut self, set: usize, known: &[Vec<usize>]) -> Vec<usize> {
         let (nodes, sets) = (self.nodes, self.sets);
         self.set = set;
@@ -188,8 +227,8 @@ impl<'a> Walk<'a> {
             if self.is_expanded[set].replace(self.set) == Some(self.set) {
                 continue;
             }
-            if let Some(known) = known.get(set) {
-                for &node in known {
+            if !known[set].is_empty() {
+                for &node in &known[set] {
                     self.is_expanded[sets.of[node]] = Some(self.set);
                     self.reach(node);
                 }
@@ -290,7 +329,10 @@ fn components(edges: &[Vec<usize>], more: Option<&Vec<Vec<usize>>>) -> Vec<usize
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::matched::{self, Matched};
 
     /// Applies the definition repeatedly until no other event is explained.
     fn explained_by(graph: &Graph, cause: usize) -> BTreeSet<usize> {
@@ -302,12 +344,10 @@ mod tests {
             let effects = graph.effects.iter().filter(|(event, _)| explains(event));
             direct.extend(effects.flat_map(|(_, effects)| effects).copied());
             let of_created = direct.iter().filter_map(|&event| sources(event));
-            let of_created: Vec<usize> = of_created.flatten().copied().collect();
+            let of_created: Vec<usize> = of_created.flat_map(|of| matched::all(of)).collect();
             direct.extend(of_created);
             let complete = graph.created.iter().enumerate().filter(|(_, sources)| {
-                sources
-                    .iter()
-                    .all(|event| *event == cause || all.contains(event))
+                matched::all(sources).all(|event| event == cause || all.contains(&event))
             });
             let complete: Vec<usize> = complete.map(|(i, _)| graph.input + i).collect();
             all.extend(complete);
@@ -332,8 +372,25 @@ mod tests {
                 input,
                 ..Graph::default()
             };
+            let mut lists: Vec<Arc<[usize]>> = Vec::new();
             for i in 0..random(5) {
-                let sources = (0..=random(3)).map(|_| random(input + i)).collect();
+                let mut sources = Vec::new();
+                if random(2) == 0 {
+                    if lists.is_empty() || random(3) == 0 {
+                        let start = random(input + i);
+                        let list = (0..input + i).map(|event| (event + start) % (input + i));
+                        lists.push(list.collect());
+                    }
+                    let list = &lists[random(lists.len())];
+                    let start = random(list.len());
+                    let end = start + 1 + random(list.len() - start);
+                    let without = (start + 1..end).filter(|_| random(4) == 0).collect();
+                    sources.push(Matched::part_of(list, start..end, without));
+                }
+                if sources.is_empty() || random(2) == 0 {
+                    let events = (0..=random(3)).map(|_| random(input + i));
+                    sources.push(Matched::from(events.collect::<Vec<_>>()));
+                }
                 graph.created.push(sources);
             }
             let events = input + graph.created.len();
@@ -378,7 +435,7 @@ mod tests {
             }));
             over_created += usize::from(created.clone().any(|event| {
                 let sources = &graph.created[event - input];
-                sources.len() > 1
+                matched::all(sources).count() > 1
                     && all.iter().any(|(_, events)| {
                         events.contains(&event) && graph.effects.contains_key(&event)
                     })

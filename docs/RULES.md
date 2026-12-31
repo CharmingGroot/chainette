@@ -108,6 +108,7 @@ defined in [`settings`](#settings).
 | `count`, `sum`, `span` | required number of events, required sum of a value, and the time in which they must be reached |
 | `silent` | `allowed` includes entities without the event |
 | `once` | `true` uses each event for at most one match of the rule |
+| `max_listed_events` | number of events of an entry with `count` or `sum` that a result lists |
 
 Each entry requires a kind or a tag. If both are given, an event must match
 both.
@@ -281,6 +282,43 @@ at 10:01. Without `once`, it also has a result with the start at 10:00.
   first of them is listed as a [provisional result](#provisional).
 - An entry with `count` or `sum` does not accept the key, and neither does a rule with
   `silent: allowed`.
+
+### max_listed_events
+
+A result lists all events of an entry with `count`. If many events of one entity occur within the
+time limits, each of the results contains almost the same long list. `max_listed_events` limits the
+list to the earliest events, and the result contains the number of all events:
+
+```yaml
+rules:
+  - id: repeated-jam
+    events:
+      - { as: first, kind: jam }
+      - { as: more, kind: jam, count: { gte: 3 }, max_listed_events: 10 }
+    relate: [{ same: entity, of: [first, more] }]
+    time: [{ from: first, to: more, max: 10m }]
+    emit: { kind: unstable_press, entity: first, at: first }
+```
+
+- The key does not change which results a rule has, or their entity, time and values. Only the
+  lists of events differ.
+- The number of all events is in `count` of the [JSON output](CLI.md#json-output), and `explain` prints it.
+- The events that are not listed remain part of the result. They are not unexplained, and a rule that
+  uses the created event refers to all of them.
+- The key requires `count` or `sum`, and `emit`.
+
+With the key, the events with the same properties are compared once, and the following results
+only determine which of them are within the time limits. The time, the memory and the number of
+comparisons then grow approximately in proportion to the number of events. In the following cases,
+the key limits only the lists, and each event is compared for each result:
+
+- all entries of the rule have a `count` or a `sum`
+- the entry contains `sum`, `distinct` or `span`
+- `same` refers only to this entry
+- `value`, `function` or `min_percent` in `relate` refers to the entry
+- the entry selects created events that are not decided in the order of their time
+
+With `different`, the events are compared once for each value of the other entry.
 
 ## relate
 
@@ -1426,7 +1464,9 @@ entries, the number is exact. For rules with three or more entries, with `count:
 
 If a rule relates `n` events of one entity to each other, the number of comparisons
 grows with the square of `n`. A shorter time limit, a relation with a more specific
-field or an additional `value` limit reduces the number. Rules with `count: 0` or
+field or an additional `value` limit reduces the number. For an entry with `count`,
+[`max_listed_events`](#max_listed_events) prevents this growth without a change of the results.
+Rules with `count: 0` or
 `peers` are evaluated a second time to find pending matches, and both evaluations
 are counted. The comparison with the median of a group is not counted.
 

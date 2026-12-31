@@ -19,6 +19,7 @@ pub(super) fn rule(rule: &Rule, functions: &Functions) -> Vec<RuleError> {
     }
     silent(rule, &mut found);
     once(rule, &mut found);
+    max_listed_events(rule, &mut found);
     errors(rule, found)
 }
 
@@ -525,6 +526,24 @@ fn once(rule: &Rule, found: &mut Vec<RuleProblem>) {
         }
         if has_silent {
             found.push(RuleProblem::OnceWithSilent(pattern.name.clone()));
+        }
+    }
+}
+
+fn max_listed_events(rule: &Rule, found: &mut Vec<RuleProblem>) {
+    for pattern in &rule.patterns {
+        let Some(events) = pattern.max_listed_events else {
+            continue;
+        };
+        let name = || pattern.name.clone();
+        if events == 0 {
+            found.push(RuleProblem::ZeroListedEvents(name()));
+        }
+        if is_single(pattern) || pattern.quantity == Quantity::None {
+            found.push(RuleProblem::ListedEventsWithoutCount(name()));
+        }
+        if matches!(rule.outcome, Outcome::Cause(_)) {
+            found.push(RuleProblem::ListedEventsWithCause(name()));
         }
     }
 }

@@ -76,8 +76,10 @@ def used() -> dict[str, set[str]]:
     add("event file", keys(source(f"{LIBRARY}/event_file.rs"))["EventEntry"])
 
     json = source(f"{LIBRARY}/json.rs")
-    for name, body in re.findall(r"object!\((\w+)[^|]*\|\w+\| \{(.*?)\n\}\);", json, re.DOTALL):
+    objects = rf"object!\((\w+)[^|]*\|\w+\| \{{(.*?)\n\}}(?:, ({NAME}): [^\n]*)?\);"
+    for name, body, optional in re.findall(objects, json, re.DOTALL):
         place = OUTPUTS.get(name, "report")
+        add(place, [optional] if optional else [])
         add(place, re.findall(rf"^    ({NAME}):", body, re.MULTILINE))
         add(place, re.findall(rf'=> "({NAME})"', body))
     add("explain", keys(source(f"{COMMAND}/evaluation.rs"))["Explained"])

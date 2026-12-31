@@ -5,6 +5,7 @@ use crate::budget::Budget;
 use crate::causes::{Graph, Group};
 use crate::delay::Delays;
 use crate::ids::{self, Ids};
+use crate::matched::{self, LastWith, Matched, Visited};
 use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
 use crate::once::{self, Once};
 use crate::rules::{Base, Period, Thousandths};
@@ -70,8 +71,8 @@ pub(crate) struct Applied {
     in_excluded: BTreeSet<usize>,
     pub(crate) skipped: Vec<Skipped>,
     warnings: Vec<Warning>,
-    /// The events of each created event.
-    sources: Vec<BTreeSet<usize>>,
+    /// The events of each created event for each pattern.
+    pub(crate) sources: Vec<Vec<Matched>>,
     /// The cause, the effect and the position of the rule.
     links: BTreeSet<(usize, usize, usize)>,
     silent: BTreeSet<(SilentMatch, usize)>,
@@ -188,7 +189,7 @@ impl Correlator {
             unexplained: self.unexplained(&events, &graph, &groups, in_excluded),
             incidents: self.incidents(&events, &silent, &graph, groups, &links),
             created,
-            provisional,
+            provisional: provisional.into_iter().map(|(result, _)| result).collect(),
             pending,
             excluded,
             ignored: reported,
@@ -229,7 +230,7 @@ impl Correlator {
         let mut in_excluded: BTreeSet<usize> = BTreeSet::new();
         let mut skipped: Vec<Skipped> = Vec::new();
         let mut warnings: Vec<Warning> = Vec::new();
-        let mut sources: Vec<BTreeSet<usize>> = Vec::new();
+        let mut sources: Vec<Vec<Matched>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
         let mut delays = Delays::default();
@@ -270,6 +271,7 @@ impl Correlator {
                 skip(SkipReason::MaxComparisons(limit), Some(required));
                 continue;
             }
+            let mut visited_in_excluded = Visited::default();
             let mut once = Once::default();
             let mut found: Vec<Match> = found.into_iter().collect();
             if matches!(rule.outcome, Outcome::Cause(_)) {
@@ -280,8 +282,16 @@ impl Correlator {
                     };
                     let mut of: Vec<usize> = found.events.iter().copied().collect();
                     of.sort_unstable_by_key(|&event| (events[event].at(), event));
-                    let base = (found.entity.as_str(), None);
-                    excluded.push(excluded_result(rule, exception, base, &of, &events));
+                    let ids = of.iter().map(|&event| events[event].id().to_owned());
+                    excluded.push(Excluded {
+                        rule: rule.id.clone(),
+                        version: rule.version,
+                        reason: exception.reason().to_owned(),
+                        entity: found.entity,
+                        at: None,
+                        events: ids.collect(),
+                        count: BTreeMap::new(),
+                    });
                     in_excluded.extend(of);
                 }
                 once::sort(rule, &mut found, |found| found, &events);
@@ -291,11 +301,10 @@ impl Correlator {
                     }
                     once.add(rule, &of, None);
                     if let Some(exception) = self.exception(rule, &of, &events)
-                        && let Some((place, all)) = placed(rule, &of, &events)
+                        && let Some(base) = base_event(rule, &of)
                     {
-                        let base = (events[place].entity(), Some(events[place].at()));
-                        excluded.push(excluded_result(rule, exception, base, &all, &events));
-                        in_excluded.extend(all);
+                        excluded.push(excluded_result(rule, exception, base, &of, &events));
+                        in_excluded.extend(matched::all(&of));
                         continue;
                     }
                     links.extend(causal_links(rule, &of).map(|(from, to)| (from, to, position)));
@@ -314,11 +323,9 @@ impl Correlator {
                 continue;
             }
             let applied_to = events.len();
-            let key = |place: usize, all: &[usize], of: &[Vec<usize>], events: &[Event]| {
-                let entity = events[place].entity().to_owned();
-                (entity, single_events(rule, of), all.to_vec())
-            };
-            let mut seen: BTreeMap<_, Option<usize>> = BTreeMap::new();
+            let mut seen = Seen::new(rule);
+            let mut visited = Visited::default();
+            let mut kept: BTreeMap<&str, LastWith> = BTreeMap::new();
             let mut of_rule: BTreeMap<usize, Option<usize>> = BTreeMap::new();
             let longest = previous.iter().map(|previous| previous.longest).max();
             delays.add_rule(rule, longest.unwrap_or(TimeSpan::ZERO));
@@ -328,7 +335,7 @@ impl Correlator {
                 .collect();
             let all = undecided.iter_mut().map(|(_, found)| found);
             for found in all.chain(&mut found) {
-                if let Some((place, _)) = placed(rule, &found.events, &events) {
+                if let Some(place) = base_event(rule, &found.events) {
                     found.at = found.at.max(decision(&previous, &events[place]));
                 }
             }
@@ -339,7 +346,7 @@ impl Correlator {
                 events: of,
             } in found
             {
-                let Some((place, all)) = placed(rule, &of, &events) else {
+                let Some(place) = base_event(rule, &of) else {
                     continue;
                 };
                 if decision(&previous, &events[place]) > as_of {
@@ -350,8 +357,8 @@ impl Correlator {
                 if first_result(&previous, &results, place).is_some() {
                     continue;
                 }
-                let key = key(place, &all, &of, &events);
-                if let Some(&known) = seen.get(&key) {
+                let key = seen.key(rule, events[place].entity(), &of);
+                if let Some(known) = seen.get(&key, &of) {
                     of_rule.entry(place).or_insert(known);
                     continue;
                 }
@@ -360,11 +367,15 @@ impl Correlator {
                 }
                 let exception = self.exception(rule, &of, &events);
                 let result = exception.is_none().then_some(events.len());
-                seen.insert(key, result);
+                seen.insert(key, &of, result);
                 once.add(rule, &of, result);
                 of_rule.entry(place).or_insert(result);
-                for used in all.iter().filter_map(|event| event.checked_sub(given)) {
-                    created[used].is_used = true;
+                for of in &of {
+                    visited.visit(of, |event| {
+                        if let Some(used) = event.checked_sub(given) {
+                            created[used].is_used = true;
+                        }
+                    });
                 }
                 let identifying = ids::identifying(rule, &of);
                 let id = ids.add(
@@ -372,17 +383,21 @@ impl Correlator {
                     identifying.into_iter().map(|event| &events[event]),
                 );
                 if let Some(exception) = exception {
-                    let base = (events[place].entity(), Some(events[place].at()));
-                    excluded.push(excluded_result(rule, exception, base, &all, &events));
-                    in_excluded.extend(all);
+                    excluded.push(excluded_result(rule, exception, place, &of, &events));
+                    for of in &of {
+                        visited_in_excluded.visit(of, |event| {
+                            in_excluded.insert(event);
+                        });
+                    }
                     continue;
                 }
-                let Some(event) = created_event(rule, id, &of, decided_at, &events) else {
+                let event = created_event(rule, id, &of, decided_at, &events, &mut kept);
+                let Some(event) = event else {
                     continue;
                 };
                 delays.add_event(&event, decided_at);
                 created.push(finding(rule, event.clone(), decided_at, &of, &events));
-                sources.push(all.into_iter().collect());
+                sources.push(of);
                 events.push(event);
             }
             results.insert(rule.id.clone(), of_rule);
@@ -391,17 +406,17 @@ impl Correlator {
             let mut undecided: Vec<_> = waits_for_previous.into_iter().chain(undecided).collect();
             once::sort(rule, &mut undecided, |(_, found)| found, &events);
             for (is_provisional, found) in undecided {
-                let Some((place, all)) = placed(rule, &found.events, &events) else {
+                let Some(place) = base_event(rule, &found.events) else {
                     continue;
                 };
-                let key = key(place, &all, &found.events, &events);
+                let key = seen.key(rule, events[place].entity(), &found.events);
                 if first_result(&previous, &results, place).is_some()
-                    || seen.contains_key(&key)
+                    || seen.get(&key, &found.events).is_some()
                     || once.conflict(rule, &found.events).is_some()
                 {
                     continue;
                 }
-                seen.insert(key, None);
+                seen.insert(key, &found.events, None);
                 pending.push(waiting(rule, &found, &events));
                 let mut previous_bases = previous
                     .iter()
@@ -466,7 +481,10 @@ impl Correlator {
 
     /// Returns the causes without an event and the provisional results. Their ids are
     /// assigned after the ids of all created events.
-    pub(crate) fn complete(&self, applied: &mut Applied) -> (Vec<Cause>, Vec<Provisional>) {
+    pub(crate) fn complete(
+        &self,
+        applied: &mut Applied,
+    ) -> (Vec<Cause>, Vec<(Provisional, Vec<Matched>)>) {
         let Applied {
             events, links, ids, ..
         } = applied;
@@ -476,29 +494,32 @@ impl Correlator {
         (silent, self.provisional(provisional, events, ids))
     }
 
-    /// Returns the provisional results, sorted by the time of the decision.
+    /// Returns the provisional results with their events, sorted by the time of the decision.
     fn provisional(
         &self,
         found: Vec<(usize, Match)>,
         events: &[Event],
         ids: &mut Ids,
-    ) -> Vec<Provisional> {
+    ) -> Vec<(Provisional, Vec<Matched>)> {
+        let mut kept: BTreeMap<&str, LastWith> = BTreeMap::new();
         let results = found
             .into_iter()
             .filter_map(|(position, Match { at, events: of })| {
                 let rule = &self.rules.rules()[position];
                 let identifying = ids::identifying(rule, &of).into_iter();
                 let id = ids.add(&rule.id, identifying.map(|event| &events[event]));
-                Some(Provisional {
-                    event: created_event(rule, id, &of, at, events)?,
+                let result = Provisional {
+                    event: created_event(rule, id, &of, at, events, &mut kept)?,
                     until: at,
                     rule: rule.id.clone(),
                     version: rule.version,
                     events: ids_by_pattern(rule, &of, events),
-                })
+                    count: count(rule, &of),
+                };
+                Some((result, of))
             });
-        let mut results: Vec<Provisional> = results.collect();
-        results.sort_by(|a, b| (a.until, &a.rule).cmp(&(b.until, &b.rule)));
+        let mut results: Vec<(Provisional, Vec<Matched>)> = results.collect();
+        results.sort_by(|(a, _), (b, _)| (a.until, &a.rule).cmp(&(b.until, &b.rule)));
         results
     }
 
@@ -506,11 +527,11 @@ impl Correlator {
     pub(crate) fn exception(
         &self,
         rule: &Rule,
-        of: &[Vec<usize>],
+        of: &[Matched],
         events: &[impl Borrow<Event>],
     ) -> Option<&Exception> {
         let base = &of[base_pattern(rule)?];
-        let base = base.iter().map(|&event| events[event].borrow());
+        let base = base.iter().map(|event| events[event].borrow());
         self.rules.exception(rule, base)
     }
 
@@ -681,7 +702,12 @@ impl Correlator {
         groups: &[Group],
         mut known: BTreeSet<usize>,
     ) -> Vec<String> {
-        known.extend(graph.created.iter().flatten());
+        let mut visited = Visited::default();
+        for of in graph.created.iter().flatten() {
+            visited.visit(of, |event| {
+                known.insert(event);
+            });
+        }
         for group in groups {
             known.extend(&group.events);
             known.extend(group.causes.iter().map(|(cause, _)| cause));
@@ -767,13 +793,13 @@ pub(crate) fn first_result<'a>(
 }
 
 /// Returns the cause and the effect of each link of a match.
-fn causal_links(rule: &Rule, of: &[Vec<usize>]) -> impl Iterator<Item = (usize, usize)> {
+fn causal_links(rule: &Rule, of: &[Matched]) -> impl Iterator<Item = (usize, usize)> {
     let mut causes = Vec::new();
     let mut effects = Vec::new();
     for (pattern, of) in rule.patterns.iter().zip(of) {
         match &rule.outcome {
-            Outcome::Cause(cause) if *cause == pattern.name => causes.extend(of),
-            _ => effects.extend(of),
+            Outcome::Cause(cause) if *cause == pattern.name => causes.extend(of.iter()),
+            _ => effects.extend(of.iter()),
         }
     }
     let effects_of = move |cause| effects.clone().into_iter().map(move |to| (cause, to));
@@ -836,67 +862,125 @@ fn base_pattern(rule: &Rule) -> Option<usize> {
     patterns.position(|pattern| pattern.name == *rule.base())
 }
 
-/// `base` contains the entity and the time of the result.
+/// `base` is the event that provides the entity of the created event, or the cause.
 fn excluded_result(
     rule: &Rule,
     exception: &Exception,
-    (entity, at): (&str, Option<Timestamp>),
-    of: &[usize],
+    base: usize,
+    of: &[Matched],
     events: &[Event],
 ) -> Excluded {
+    let of_patterns = rule.patterns.iter().zip(of);
+    let mut listed: Vec<usize> = of_patterns
+        .flat_map(|(pattern, of)| listed(pattern, of))
+        .collect();
+    listed.sort_unstable_by_key(|&event| (events[event].at(), event));
+    let ids = listed.iter().map(|&event| events[event].id().to_owned());
     Excluded {
         rule: rule.id.clone(),
         version: rule.version,
         reason: exception.reason().to_owned(),
-        entity: entity.to_owned(),
-        at,
-        events: of
-            .iter()
-            .map(|&event| events[event].id().to_owned())
-            .collect(),
+        entity: events[base].entity().to_owned(),
+        at: Some(events[base].at()),
+        events: ids.collect(),
+        count: count(rule, of),
     }
 }
 
-/// Returns the event that provides the entity of the created event, or the cause, and all
-/// events of the match sorted by time.
-fn placed(rule: &Rule, of: &[Vec<usize>], events: &[Event]) -> Option<(usize, Vec<usize>)> {
-    let place = *of[base_pattern(rule)?].last()?;
-    let mut all: Vec<usize> = of.concat();
-    all.sort_unstable_by_key(|&event| (events[event].at(), event));
-    Some((place, all))
+/// Returns the event that provides the entity of the created event, or the cause.
+fn base_event(rule: &Rule, of: &[Matched]) -> Option<usize> {
+    of[base_pattern(rule)?].last()
+}
+
+/// The results of a rule. Two matches have the same result if they contain the same events, and
+/// the events of the patterns with a single event are the same as well.
+struct Seen {
+    /// Compares the events of matches that can refer to a common list. The other matches are
+    /// distinguished by the sorted events in the key.
+    has_lists: bool,
+    results: BTreeMap<SeenKey, Vec<SeenMatch>>,
+}
+
+/// The events of a match, if they are compared, and the created event.
+type SeenMatch = (Vec<Matched>, Option<usize>);
+
+/// The entity, the single events and the other events of a match.
+type SeenKey = (String, BTreeSet<usize>, Vec<usize>);
+
+impl Seen {
+    fn new(rule: &Rule) -> Self {
+        let mut patterns = rule.patterns.iter();
+        let has_single = patterns.clone().any(|one| one.quantity == Quantity::One);
+        Self {
+            has_lists: has_single && patterns.any(|one| one.max_listed_events.is_some()),
+            results: BTreeMap::new(),
+        }
+    }
+
+    fn key(&self, rule: &Rule, entity: &str, of: &[Matched]) -> SeenKey {
+        let mut events = Vec::new();
+        if !self.has_lists {
+            events.extend(matched::all(of));
+            events.sort_unstable();
+        }
+        (entity.to_owned(), single_events(rule, of), events)
+    }
+
+    fn get(&self, key: &SeenKey, of: &[Matched]) -> Option<Option<usize>> {
+        let mut results = self.results.get(key)?.iter();
+        let is_same = |seen: &[Matched]| !self.has_lists || matched::has_same_events(seen, of);
+        let (_, result) = results.find(|(seen, _)| is_same(seen))?;
+        Some(*result)
+    }
+
+    fn insert(&mut self, key: SeenKey, of: &[Matched], result: Option<usize>) {
+        let of = if self.has_lists {
+            of.to_vec()
+        } else {
+            Vec::new()
+        };
+        self.results.entry(key).or_default().push((of, result));
+    }
 }
 
 /// Returns the events of the patterns with a single event.
-fn single_events(rule: &Rule, of: &[Vec<usize>]) -> BTreeSet<usize> {
+fn single_events(rule: &Rule, of: &[Matched]) -> BTreeSet<usize> {
     let patterns = rule.patterns.iter().zip(of);
     patterns
         .filter(|(pattern, _)| pattern.quantity == Quantity::One)
-        .flat_map(|(_, of)| of.iter().copied())
+        .flat_map(|(_, of)| of.iter())
         .collect()
 }
 
-/// Returns the event that a rule with [`Outcome::Emit`] creates for a match.
-fn created_event(
-    rule: &Rule,
+/// Returns the event that a rule with [`Outcome::Emit`] creates for a match. `kept` contains the
+/// last events with each value.
+fn created_event<'a>(
+    rule: &'a Rule,
     id: String,
-    of: &[Vec<usize>],
+    of: &[Matched],
     decided_at: Timestamp,
     events: &[Event],
+    kept: &mut BTreeMap<&'a str, LastWith>,
 ) -> Option<Event> {
     let Outcome::Emit { kind, at, keep, .. } = &rule.outcome else {
         return None;
     };
-    let (place, all) = placed(rule, of, events)?;
+    let place = base_event(rule, of)?;
     let occurred = at.as_ref().and_then(|name| {
         let mut patterns = rule.patterns.iter().zip(of);
         let (_, of) = patterns.find(|(pattern, _)| pattern.name == *name)?;
-        of.first().map(|&event| events[event].at())
+        of.first().map(|event| events[event].at())
     });
     let at = occurred.unwrap_or(decided_at);
     let mut event = Event::new(id, kind, events[place].entity(), at);
     for name in keep {
-        let mut sources = [&place].into_iter().chain(all.iter().rev());
-        let value = sources.find_map(|&event| events[event].value(name));
+        let value = events[place].value(name).or_else(|| {
+            let last = kept.entry(name).or_default();
+            let has_value = |event: usize| events[event].value(name).is_some();
+            let sources = of.iter().filter_map(|of| last.find(of, has_value));
+            let source = sources.max_by_key(|&event| (events[event].at(), event))?;
+            events[source].value(name)
+        });
         if let Some(value) = value {
             event = event.with_value(name, value.clone());
         }
@@ -908,7 +992,7 @@ fn finding(
     rule: &Rule,
     event: Event,
     decided_at: Timestamp,
-    of: &[Vec<usize>],
+    of: &[Matched],
     events: &[Event],
 ) -> Finding {
     Finding {
@@ -917,6 +1001,7 @@ fn finding(
         rule: rule.id.clone(),
         version: rule.version,
         events: ids_by_pattern(rule, of, events),
+        count: count(rule, of),
         is_used: false,
     }
 }
@@ -927,18 +1012,34 @@ fn waiting(rule: &Rule, found: &Match, events: &[Event]) -> Pending {
         rule: rule.id.clone(),
         version: rule.version,
         events: ids_by_pattern(rule, &found.events, events),
+        count: count(rule, &found.events),
     }
 }
 
-fn ids_by_pattern(
-    rule: &Rule,
-    of: &[Vec<usize>],
-    events: &[Event],
-) -> BTreeMap<String, Vec<String>> {
-    let ids = |of: &Vec<usize>| of.iter().map(|&i| events[i].id().to_owned()).collect();
+fn ids_by_pattern(rule: &Rule, of: &[Matched], events: &[Event]) -> BTreeMap<String, Vec<String>> {
     let of_patterns = rule.patterns.iter().zip(of);
     of_patterns
-        .map(|(pattern, of)| (pattern.name.clone(), ids(of)))
+        .map(|(pattern, of)| {
+            let ids = listed(pattern, of).map(|event| events[event].id().to_owned());
+            (pattern.name.clone(), ids.collect())
+        })
+        .collect()
+}
+
+/// Returns the events of the pattern that a result lists.
+pub(crate) fn listed(pattern: &Pattern, of: &Matched) -> impl Iterator<Item = usize> {
+    let limit = pattern.max_listed_events;
+    of.iter()
+        .take(limit.map_or(usize::MAX, |limit| limit as usize))
+}
+
+/// Returns the number of all events of each pattern for which the number of listed events is
+/// limited.
+pub(crate) fn count(rule: &Rule, of: &[Matched]) -> BTreeMap<String, usize> {
+    let of_patterns = rule.patterns.iter().zip(of);
+    let limited = of_patterns.filter(|(pattern, _)| pattern.max_listed_events.is_some());
+    limited
+        .map(|(pattern, of)| (pattern.name.clone(), of.len()))
         .collect()
 }
 

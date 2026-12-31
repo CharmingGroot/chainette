@@ -130,6 +130,14 @@ pub enum RuleProblem {
     /// The minimum count is zero. Use [`Pattern::none`](crate::Pattern::none) for
     /// an absent event.
     ZeroCount(String),
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) is zero.
+    ZeroListedEvents(String),
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) is set for a pattern
+    /// without a count.
+    ListedEventsWithoutCount(String),
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) is set in a rule with
+    /// [`Outcome::Cause`](crate::Outcome::Cause).
+    ListedEventsWithCause(String),
     /// The minimum of a sum is not a positive number.
     InvalidSum {
         /// The pattern with the sum.
@@ -294,6 +302,16 @@ impl fmt::Display for RuleProblem {
                 "the minimum time from `{from}` to `{to}` exceeds the maximum"
             ),
             Self::ZeroCount(name) => write!(f, "event `{name}` has a minimum count of zero"),
+            Self::ZeroListedEvents(name) => {
+                write!(f, "`max_listed_events` of event `{name}` is zero")
+            }
+            Self::ListedEventsWithoutCount(name) => write!(
+                f,
+                "`max_listed_events` of event `{name}` requires `count` or `sum`"
+            ),
+            Self::ListedEventsWithCause(name) => {
+                write!(f, "`max_listed_events` of event `{name}` requires `emit`")
+            }
             Self::InvalidSum { event, value } => write!(
                 f,
                 "the sum of `{value}` of event `{event}` requires a positive minimum"

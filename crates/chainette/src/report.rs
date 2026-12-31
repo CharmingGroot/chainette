@@ -153,6 +153,7 @@ pub struct Finding {
     pub(crate) rule: String,
     pub(crate) version: u32,
     pub(crate) events: BTreeMap<String, Vec<String>>,
+    pub(crate) count: BTreeMap<String, usize>,
     pub(crate) is_used: bool,
 }
 
@@ -188,8 +189,15 @@ impl Finding {
 
     /// Returns the ids of the matched events for each pattern name, sorted by
     /// time. The list is empty for an absent event.
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) limits its length.
     pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
         &self.events
+    }
+
+    /// Returns the number of all matched events for each pattern with
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events).
+    pub fn count(&self) -> &BTreeMap<String, usize> {
+        &self.count
     }
 
     /// Returns `true` if another rule uses the created event, also for an excluded result.
@@ -209,6 +217,7 @@ pub struct Provisional {
     pub(crate) rule: String,
     pub(crate) version: u32,
     pub(crate) events: BTreeMap<String, Vec<String>>,
+    pub(crate) count: BTreeMap<String, usize>,
 }
 
 impl Provisional {
@@ -237,8 +246,15 @@ impl Provisional {
 
     /// Returns the ids of the matched events for each pattern name, sorted by
     /// time. The list is empty for an absent event.
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) limits its length.
     pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
         &self.events
+    }
+
+    /// Returns the number of all matched events for each pattern with
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events).
+    pub fn count(&self) -> &BTreeMap<String, usize> {
+        &self.count
     }
 }
 
@@ -253,6 +269,7 @@ pub struct Pending {
     pub(crate) rule: String,
     pub(crate) version: u32,
     pub(crate) events: BTreeMap<String, Vec<String>>,
+    pub(crate) count: BTreeMap<String, usize>,
 }
 
 impl Pending {
@@ -274,8 +291,15 @@ impl Pending {
 
     /// Returns the ids of the matched events for each pattern name, sorted by
     /// time. The list is empty for an absent event.
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) limits its length.
     pub fn events(&self) -> &BTreeMap<String, Vec<String>> {
         &self.events
+    }
+
+    /// Returns the number of all matched events for each pattern with
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events).
+    pub fn count(&self) -> &BTreeMap<String, usize> {
+        &self.count
     }
 }
 
@@ -288,6 +312,7 @@ pub struct Excluded {
     pub(crate) entity: String,
     pub(crate) at: Option<Timestamp>,
     pub(crate) events: Vec<String>,
+    pub(crate) count: BTreeMap<String, usize>,
 }
 
 impl Excluded {
@@ -319,8 +344,15 @@ impl Excluded {
     }
 
     /// Returns the ids of the matched events, sorted by time.
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events) limits their number.
     pub fn events(&self) -> &[String] {
         &self.events
+    }
+
+    /// Returns the number of all matched events for each pattern with
+    /// [`Pattern::max_listed_events`](crate::Pattern::max_listed_events).
+    pub fn count(&self) -> &BTreeMap<String, usize> {
+        &self.count
     }
 }
 
