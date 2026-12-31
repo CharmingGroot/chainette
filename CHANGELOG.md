@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.7.0 (2026-12-31)
+
 ### Added
 
 - `chainette`: `prefer_largest` in rule files and `Rule::prefer_largest` decide between equal causes

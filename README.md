@@ -39,6 +39,32 @@ change the public API and the file formats. Each change is listed in the
 - [docs/PERFORMANCE.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PERFORMANCE.md): time and memory for up to 100,000 events
 - [docs/PLAN.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PLAN.md): scope and next steps
 
+## Evaluation
+
+The rules for three domains were applied to datasets with known causes. The data with which the rules
+were written are not included. The table shows how often the first cause is correct, compared with
+selecting the entity of the first event.
+
+| Dataset | Rules | First event |
+|---|---|---|
+| faults in synthetic networks | 1,777 of 2,032 (87.5%) | 718 of 2,032 (35.3%) |
+| recorded faults in a Kubernetes cluster | 13 of 28 (46.4%) | 21 of 28 (75.0%) |
+| recorded faults in applications, first evaluation | 155 of 197 (78.7%) | 138 of 197 (70.1%) |
+| recorded faults in applications, second evaluation | 390 of 456 (85.5%) | 326 of 456 (71.5%) |
+| recorded faults in applications, third evaluation | 865 of 992 (87.2%) | 716 of 992 (72.2%) |
+
+- All faults were created on purpose in test environments or by a generator. The result for another
+  system depends on its rules, events and topology.
+- The rules for applications were changed between the evaluations, and each evaluation uses other
+  recordings. In the third one, the time of the fault is not used to select the incident. It contains
+  only one application. For pairs of service and fault that were not used for writing the rules, 81.6%
+  of the causes are correct.
+- For delayed requests and faults of the network in the third evaluation, selecting the service whose
+  changes have the largest total weight is correct more often than the rules.
+
+[docs/EVALUATION.md](https://github.com/CharmingGroot/chainette/blob/main/docs/EVALUATION.md) contains
+the sources and licenses of the datasets, the thresholds, the incorrect results and the limits.
+
 ## Library
 
 ```sh
