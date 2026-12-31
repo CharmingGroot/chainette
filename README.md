@@ -58,12 +58,12 @@ selecting the entity of the first event.
   system depends on its rules, events and topology.
 - The rules for applications were changed between the evaluations, and each evaluation uses other
   recordings. In the third and the fourth one, the time of the fault is not used to select the
-  incident. The third one contains only one application. For its pairs of service and fault that were not used for writing the rules, 81.6%
-  of the causes are correct.
+  incident. The third one contains only one application. For its pairs of service and fault that were
+  not used for writing the rules, 81.6% of the causes are correct.
 - For delayed requests and faults of the network in the third evaluation, selecting the service whose
   changes have the largest total weight is correct more often than the rules.
-- The fourth evaluation contains two applications to which the rules had not been applied before. Two of
-  its three thresholds are not reached. Its difference to the first event depends on 37 similar
+- The fourth evaluation contains two applications that were not used for writing the rules. Two of its
+  three thresholds are not reached. Its difference to the first event depends on 37 similar
   recordings. Without them, the rules are correct for 90 of 110 recordings and the first event for 89.
   For the smaller application, the rules are correct for 9 of 25 recordings and the first event for 14.
 

@@ -4,8 +4,8 @@ This document describes how often the rules for one domain find the correct caus
 simple methods. On synthetic networks, the rules find the correct cause more often than both
 methods. On recordings of a Kubernetes cluster, they find it less often than the method that
 selects the first event of the same incident. In three evaluations on recordings of applications,
-they find it more often than the simple methods. In a fourth evaluation, with two applications to
-which the rules had not been applied before, two of three thresholds are not reached. The tool, the
+they find it more often than the simple methods. In a fourth evaluation, with two applications
+that were not used for writing these rules, two of three thresholds are not reached. The tool, the
 rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
@@ -658,9 +658,9 @@ The MD5 hash of the archive `rcabench-absolute_anomaly.tar.gz` is
 
 [OpenRCA 2.0](https://huggingface.co/datasets/anon-ops/ops-lite) (revision `581eba3`, Apache-2.0).
 The publisher is anonymous, and the dataset does not refer to a published article. Two of its three
-applications are used, Hotel Reservation and the OpenTelemetry Demo. The rules had not been applied
-to either of them before. Events were created from the metrics and the calls between the services.
-The recordings are not part of this repository.
+applications are used, Hotel Reservation and the OpenTelemetry Demo. Neither of them was used for
+writing the rules for applications. Events were created from the metrics and the calls between the
+services. The recordings are not part of this repository.
 
 | Part | Hotel Reservation | OpenTelemetry Demo | All |
 |---|---|---|---|
@@ -679,7 +679,7 @@ The recordings are not part of this repository.
 2. The conversion, the topologies (hashes `106a3387bca6e715` and `00b0f46afb8fc2c1`), the script for the
    comparison and the thresholds were merged before the evaluation (commit `e5d5b58`).
 3. The usual time and the third threshold were defined after the 33 recordings of the first part had
-   been read. The other two thresholds were defined before the dataset was read.
+   been read. The other two thresholds were defined before the recordings were read.
 4. The evaluation was run once. All 147 recordings were converted.
 
 ### Result
@@ -737,7 +737,7 @@ A recording with faults of several kinds is included in the row of each kind.
 | recordings with an incident in the 5 minutes before the fault | 0 of 147 |
 | recordings with an event in the 5 minutes before the fault | 4 of 147 |
 | recordings with several faults, all of which are causes of incidents | 4 of 7 |
-| recordings with an incident whose cause has no fault with an effect | 17 of 147 |
+| recordings with an incident whose cause is neither correct nor `optional` | 17 of 147 |
 
 The rules of version 0.7.0 are correct for 119 of the 147 recordings (81.0%) and reach the same
 threshold.
