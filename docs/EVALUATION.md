@@ -1,10 +1,10 @@
 # Evaluation
 
 This document describes how often the rules for one domain find the correct cause, compared with
-two simple methods. On synthetic networks, the rules find the correct cause more often than both
+simple methods. On synthetic networks, the rules find the correct cause more often than both
 methods. On recordings of a Kubernetes cluster, they find it less often than the method that
-selects the first event of the same incident. In two evaluations on recordings of applications, they
-find it more often than both methods. The tool, the rules and the definitions of the metrics are in
+selects the first event of the same incident. In three evaluations on recordings of applications,
+they find it more often than the simple methods. The tool, the rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
 ## Synthetic networks (2026-12-30)
@@ -511,3 +511,138 @@ archives:
 | `RE1-SS.zip` | `d2b15cbd3bb3cf6ec5f3cc65f7fac225` |
 | `RE2-SS.zip` | `bd747a8fc7c5be00c613e13fbf9dd74b` |
 | `RE3-SS.zip` | `467964eddb2a4fef4d6486c4679e749b` |
+
+## Recordings of RCABench (2026-12-31)
+
+### Data
+
+RCABench, the dataset of
+[Rethinking the Evaluation of Microservice RCA with a Fault Propagation-Aware Benchmark](https://doi.org/10.5281/zenodo.17105974)
+by Aoyang Fang, Songhan Zhang, Yifan Yang, Haotong Wu, Junjielong Xu, Xuyang Wang, Rui Wang, Manyi
+Wang, Qisheng Lu and Pinjia He
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It contains 1,422 recordings of the
+application Train Ticket, each with one fault. Events were created from the metrics and the calls
+between the services. The authors do not endorse this project. The recordings are not part of this
+repository.
+
+| Part | Recordings |
+|---|---|
+| writing the rules | 140 |
+| check of the rules, and changes after the check | 290 |
+| evaluation | 992 |
+
+- The SHA-256 hash of the name of a recording defines its part. One recording that was used before
+  the parts were defined belongs to the first part.
+- Of the 992 recordings, 253 have one correct service. The other 739 have two, because their fault
+  is in the calls between two services. For these recordings, each of the two services is correct.
+
+### Procedure
+
+1. The rules, the conversion, the limits of the metrics and the topology were merged before the
+   evaluation (commit `95bd0e1`, hash of the rules `40153964019f8b6f`, hash of the topology
+   `ece66e66bf2a15dd`).
+2. The thresholds below were defined before the 290 recordings of the check were read.
+3. The weight of restarts and failed calls was changed after the check. The 430 recordings of the
+   first two parts are not included in the result.
+4. Before the evaluation, only the names of the 992 recordings had been read.
+5. The evaluation was run once. All 992 recordings were converted.
+
+### Result
+
+The result is the cause of the first incident in the report. The time of the fault is not used. This
+differs from the previous sections, in which the known time selects the incident. A tie, a recording
+without an incident and a recording without events are counted as incorrect. The three methods for
+comparison use neither rules nor a topology.
+
+| Method | Correct cause |
+|---|---|
+| rules, first incident | 865 of 992 (87.2%) |
+| first of all events | 716 of 992 (72.2%) |
+| service with the largest weight of its events | 677 of 992 (68.2%) |
+| service with the largest change | 483 of 992 (48.7%) |
+
+| Metric | Threshold | Result | |
+|---|---|---|---|
+| correct cause | at least 80% | 87.2% | reached |
+| correct cause | more often than each of the three methods, with a 95% interval of the difference above 0 | see below | reached |
+
+The recordings of one pair of service and fault are similar. The intervals are therefore calculated
+by drawing the 488 pairs again at random with replacement. 95% of the results of the rules are
+between 84.7% and 89.5%.
+
+| Difference of the rules to | Percentage points | 95% interval | Only the rules correct | Only the other method correct |
+|---|---|---|---|---|
+| first of all events | 15.0 | 11.7 to 18.4 | 198 | 49 |
+| largest weight | 19.0 | 14.4 to 23.5 | 246 | 58 |
+| largest change | 38.5 | 33.8 to 43.1 | 425 | 43 |
+
+| Recordings | Number | Rules | First event | Largest weight | Largest change |
+|---|---|---|---|---|---|
+| one correct service | 253 | 233 (92.1%) | 165 (65.2%) | 147 (58.1%) | 80 (31.6%) |
+| two correct services | 739 | 632 (85.5%) | 551 (74.6%) | 530 (71.7%) | 403 (54.5%) |
+| pair of service and fault also in the first two parts | 508 | 470 (92.5%) | 373 (73.4%) | 331 (65.2%) | 225 (44.3%) |
+| pair only in the evaluation | 484 | 395 (81.6%) | 343 (70.9%) | 346 (71.5%) | 258 (53.3%) |
+
+- The rules are correct less often for the pairs that were not used for writing or for the check. For
+  these pairs, 95% of the results are between 77.4% and 85.5%, and the difference to the first event
+  is between 6.0 and 15.5 percentage points.
+
+| Fault | Number | Rules | First event | Largest weight | Largest change |
+|---|---|---|---|---|---|
+| stopped container | 84 | 78 (92.9%) | 56 (66.7%) | 46 (54.8%) | 24 (28.6%) |
+| resource load (`stress`) | 119 | 114 (95.8%) | 78 (65.5%) | 68 (57.1%) | 34 (28.6%) |
+| changed HTTP request or response | 371 | 344 (92.7%) | 301 (81.1%) | 233 (62.8%) | 163 (43.9%) |
+| aborted HTTP request or response | 71 | 60 (84.5%) | 54 (76.1%) | 39 (54.9%) | 27 (38.0%) |
+| delayed HTTP request or response | 125 | 103 (82.4%) | 102 (81.6%) | 122 (97.6%) | 103 (82.4%) |
+| network | 171 | 125 (73.1%) | 94 (55.0%) | 136 (79.5%) | 110 (64.3%) |
+| exception, changed result or delay in a method | 50 | 41 (82.0%) | 30 (60.0%) | 33 (66.0%) | 22 (44.0%) |
+| changed clock | 1 | 0 | 1 | 0 | 0 |
+
+- For delayed HTTP requests and for faults of the network, the service with the largest weight is
+  correct more often than the rules.
+
+With the definitions of the previous sections, the first cause of the incident of the fault is
+correct for 830 of 992 recordings (83.7%). The first event of the same incident is correct for 715 of
+992 (72.1%), and the groups by time for 715 of 992 (72.1%).
+
+### Incorrect results
+
+| Reason | Number |
+|---|---|
+| no event on a correct service since the fault | 48 |
+| the correct service has an event, but is not a cause | 37 |
+| the correct service is the first cause of another incident | 34 |
+| the correct service is a further cause of the first incident | 8 |
+
+- Changed rules cannot find the cause for the 48 recordings without an event on a correct service.
+- For 49 of the 127 recordings, the first of all events is correct.
+
+### Limits
+
+- The faults were created on purpose in a test environment with artificial requests. They are not
+  failures of a production system.
+- All recordings are of one application. The rules were also written with recordings of another
+  version of the same application, and all services with a fault in the evaluation also occur in the
+  first two parts. The result does not show how often the rules are correct for other applications.
+- For 739 recordings, one of two services is sufficient, which is easier for all methods.
+- The first three minutes of a recording define the usual values. The faults start after four
+  minutes. The exception is one recording, whose fault starts after one minute. It is included in the
+  result, and all methods are incorrect for it, because it has no events.
+- The weights in the rules were selected with the first two parts and the recordings of the previous
+  sections.
+- The known causes were read after the evaluation to describe the incorrect results. The
+  recordings are not used to evaluate changed rules.
+
+### Reproduction
+
+```sh
+git checkout 95bd0e1
+python3 crates/chainette-eval/scripts/rcabench.py --part evaluation <archive> <output>
+cargo run --release -p chainette-eval -- application \
+  --rules crates/chainette-eval/rules/application.yaml \
+  --topology crates/chainette-eval/topologies/train-ticket-rcabench.yaml \
+  --usual-time 3 <output>/*/*
+```
+
+The MD5 hash of the archive `rcabench-absolute_anomaly.tar.gz` is
+`96d32ae290e06be7d4e251be02b36cb8`.
