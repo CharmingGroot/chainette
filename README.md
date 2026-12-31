@@ -52,15 +52,20 @@ selecting the entity of the first event.
 | recorded faults in applications, first evaluation | 155 of 197 (78.7%) | 138 of 197 (70.1%) |
 | recorded faults in applications, second evaluation | 390 of 456 (85.5%) | 326 of 456 (71.5%) |
 | recorded faults in applications, third evaluation | 865 of 992 (87.2%) | 716 of 992 (72.2%) |
+| recorded faults in applications, fourth evaluation | 120 of 147 (81.6%) | 89 of 147 (60.5%) |
 
 - All faults were created on purpose in test environments or by a generator. The result for another
   system depends on its rules, events and topology.
 - The rules for applications were changed between the evaluations, and each evaluation uses other
-  recordings. In the third one, the time of the fault is not used to select the incident. It contains
-  only one application. For pairs of service and fault that were not used for writing the rules, 81.6%
-  of the causes are correct.
+  recordings. In the third and the fourth one, the time of the fault is not used to select the
+  incident. The third one contains only one application. For its pairs of service and fault that were
+  not used for writing the rules, 81.6% of the causes are correct.
 - For delayed requests and faults of the network in the third evaluation, selecting the service whose
   changes have the largest total weight is correct more often than the rules.
+- The fourth evaluation contains two applications that were not used for writing the rules. Two of its
+  three thresholds are not reached. Its difference to the first event depends on 37 similar
+  recordings. Without them, the rules are correct for 90 of 110 recordings and the first event for 89.
+  For the smaller application, the rules are correct for 9 of 25 recordings and the first event for 14.
 
 [docs/EVALUATION.md](https://github.com/CharmingGroot/chainette/blob/main/docs/EVALUATION.md) contains
 the sources and licenses of the datasets, the thresholds, the incorrect results and the limits.

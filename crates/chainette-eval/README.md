@@ -241,10 +241,10 @@ The conversion is the one of RCABench with these differences:
   failed, even if its own status is not set.
 
 Most recordings of the part `conversion` contain a stopped container, whose cause is easier to find,
-and most recordings of the dataset are from Hotel Reservation. The script `compare_openrca2.py` therefore also prints the results for each
-kind of fault and for each application, and the average in which each kind has the same weight. The
-following criteria were defined before the evaluation. The compared methods are `first of all
-events`, `largest change` and `largest weight`.
+and most recordings of the dataset are from Hotel Reservation. The script `compare_openrca2.py`
+therefore also prints the results for each kind of fault and for each application, and the average in
+which each kind has the same weight. The following criteria were defined before the evaluation. The
+compared methods are `first of all events`, `largest change` and `largest weight`.
 
 1. The first incident has a correct cause for at least 80% of all recordings.
 2. The first incident is correct more often than each of the three methods. The 95% intervals of the

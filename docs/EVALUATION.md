@@ -4,7 +4,9 @@ This document describes how often the rules for one domain find the correct caus
 simple methods. On synthetic networks, the rules find the correct cause more often than both
 methods. On recordings of a Kubernetes cluster, they find it less often than the method that
 selects the first event of the same incident. In three evaluations on recordings of applications,
-they find it more often than the simple methods. The tool, the rules and the definitions of the metrics are in
+they find it more often than the simple methods. In a fourth evaluation, with two applications
+that were not used for writing these rules, two of three thresholds are not reached. The tool, the
+rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
 ## Synthetic networks (2026-12-30)
@@ -649,3 +651,138 @@ cargo run --release -p chainette-eval -- application \
 
 The MD5 hash of the archive `rcabench-absolute_anomaly.tar.gz` is
 `96d32ae290e06be7d4e251be02b36cb8`.
+
+## Recordings of OpenRCA 2.0 (2026-12-31)
+
+### Data
+
+[OpenRCA 2.0](https://huggingface.co/datasets/anon-ops/ops-lite) (revision `581eba3`, Apache-2.0).
+The publisher is anonymous, and the dataset does not refer to a published article. Two of its three
+applications are used, Hotel Reservation and the OpenTelemetry Demo. Neither of them was used for
+writing the rules for applications. Events were created from the metrics and the calls between the
+services. The recordings are not part of this repository.
+
+| Part | Hotel Reservation | OpenTelemetry Demo | All |
+|---|---|---|---|
+| writing the conversion and the topologies | 26 | 7 | 33 |
+| evaluation | 122 | 25 | 147 |
+
+- The SHA-256 hash of the name of a recording defines its part.
+- The 147 recordings contain 37 different pairs of service and fault. One pair, a network delay of the
+  service `search` in Hotel Reservation, has 37 recordings.
+- Seven recordings have several faults. For these recordings, one correct cause is sufficient.
+
+### Procedure
+
+1. The rules were not changed for this dataset (hash of the rules `3a24d3929553dc88`). They are the
+   rules of version 0.7.0 with one additional rule, which was written with RCABench.
+2. The conversion, the topologies (hashes `106a3387bca6e715` and `00b0f46afb8fc2c1`), the script for the
+   comparison and the thresholds were merged before the evaluation (commit `e5d5b58`).
+3. The usual time and the third threshold were defined after the 33 recordings of the first part had
+   been read. The other two thresholds were defined before the recordings were read.
+4. The evaluation was run once. All 147 recordings were converted.
+
+### Result
+
+Two of the three thresholds are not reached. As in the previous section, the result is the cause of
+the first incident, and the time of the fault is not used.
+
+| Threshold | Result | |
+|---|---|---|
+| correct cause for at least 80% of the recordings | 120 of 147 (81.6%) | reached |
+| correct more often than each of the three methods, with a 95% interval of the difference above 0 | only for the largest change | not reached |
+| without stopped containers, correct more often than each of the three methods | 40 of 61, largest weight 41 of 61 | not reached |
+
+| Recordings | Number | Rules | First event | Largest weight | Largest change |
+|---|---|---|---|---|---|
+| all | 147 | 120 (81.6%) | 89 (60.5%) | 112 (76.2%) | 89 (60.5%) |
+| all except the pair with 37 recordings | 110 | 90 (81.8%) | 89 (80.9%) | 83 (75.5%) | 77 (70.0%) |
+| Hotel Reservation | 122 | 111 (91.0%) | 75 (61.5%) | 104 (85.2%) | 80 (65.6%) |
+| OpenTelemetry Demo | 25 | 9 (36.0%) | 14 (56.0%) | 8 (32.0%) | 9 (36.0%) |
+| stopped container | 86 | 80 (93.0%) | 76 (88.4%) | 71 (82.6%) | 68 (79.1%) |
+| other faults | 61 | 40 (65.6%) | 13 (21.3%) | 41 (67.2%) | 21 (34.4%) |
+| pair of service and fault also in the first part | 95 | 86 (90.5%) | 54 (56.8%) | 81 (85.3%) | 60 (63.2%) |
+| pair only in the evaluation | 52 | 34 (65.4%) | 35 (67.3%) | 31 (59.6%) | 29 (55.8%) |
+
+- The difference to the first event depends on one pair. Without this pair, the rules are correct for
+  90 recordings and the first event for 89.
+- In the OpenTelemetry Demo, the first event is correct more often than the rules.
+
+The intervals are calculated by drawing the 37 pairs again at random with replacement. 95% of the
+results of the rules are between 69.5% and 90.2%.
+
+| Difference of the rules to | Percentage points | 95% interval | Only the rules correct | Only the other method correct |
+|---|---|---|---|---|
+| first of all events | 21.1 | -5.0 to 46.0 | 37 | 6 |
+| largest weight | 5.4 | -4.7 to 15.9 | 14 | 6 |
+| largest change | 21.1 | 6.5 to 32.5 | 33 | 2 |
+
+A recording with faults of several kinds is included in the row of each kind.
+
+| Fault | Number | Rules | First event | Largest weight | Largest change |
+|---|---|---|---|---|---|
+| `PodFailure` | 82 | 78 (95.1%) | 74 (90.2%) | 70 (85.4%) | 67 (81.7%) |
+| `NetworkDelay` | 46 | 34 (73.9%) | 2 (4.3%) | 33 (71.7%) | 14 (30.4%) |
+| `NetworkPartition` | 9 | 2 (22.2%) | 4 (44.4%) | 5 (55.6%) | 2 (22.2%) |
+| `MemoryStress` | 5 | 5 | 5 | 5 | 5 |
+| `CPUStress` | 4 | 4 | 4 | 4 | 4 |
+| `PodKill` | 3 | 2 | 1 | 1 | 1 |
+| `NetworkCorrupt` | 2 | 0 | 1 | 0 | 0 |
+| `ContainerKill` | 1 | 0 | 1 | 0 | 0 |
+| `NetworkLoss` | 1 | 0 | 0 | 0 | 0 |
+| average in which each kind has the same weight | 9 kinds | 50.9% | 58.0% | 49.6% | 40.9% |
+
+| Further measurement | Result |
+|---|---|
+| recordings with an incident in the 5 minutes before the fault | 0 of 147 |
+| recordings with an event in the 5 minutes before the fault | 4 of 147 |
+| recordings with several faults, all of which are causes of incidents | 4 of 7 |
+| recordings with an incident whose cause is neither correct nor `optional` | 17 of 147 |
+
+The rules of version 0.7.0 are correct for 119 of the 147 recordings (81.0%) and reach the same
+threshold.
+
+### Incorrect results
+
+| Reason | Number |
+|---|---|
+| no events | 3 |
+| events, but no incident | 8 |
+| incidents, but the correct service is not a cause | 12 |
+| the correct service is the cause of another incident | 3 |
+| tie with an incorrect service | 1 |
+
+- 16 of the 27 incorrect results are from the OpenTelemetry Demo, among them all 8 recordings with
+  events and without an incident. For 4 of these 8 recordings, the first of all events is correct.
+- 7 of the 11 incorrect results of Hotel Reservation belong to the pair with 37 recordings. They have
+  at most two events.
+
+### Limits
+
+- The faults were created on purpose in test environments with artificial requests. They are not
+  failures of a production system.
+- Most recordings are of one application, and 86 of 147 contain a stopped container. The total share
+  therefore mainly describes these recordings. The share for the OpenTelemetry Demo is based on only
+  25 recordings.
+- All recordings are of applications that consist of services. The result does not describe other
+  domains.
+- The known causes were created by the publisher of the dataset and were not checked.
+- The known causes were read after the evaluation to describe the incorrect results. The
+  recordings are not used to evaluate changed rules.
+
+### Reproduction
+
+```sh
+git checkout e5d5b58
+python3 crates/chainette-eval/scripts/openrca2.py --part evaluation <dataset> <output>
+for application in hotel-reservation opentelemetry-demo; do
+  cargo run --release -p chainette-eval -- application \
+    --rules crates/chainette-eval/rules/application.yaml \
+    --topology crates/chainette-eval/topologies/$application.yaml \
+    --usual-time 4 <output>/$application/*/* > $application.txt
+done
+python3 crates/chainette-eval/scripts/compare_openrca2.py \
+  <dataset> hotel-reservation.txt opentelemetry-demo.txt
+```
+
+With the option `--before-fault`, `openrca2.py` converts the time before the fault.
