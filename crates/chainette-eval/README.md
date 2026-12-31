@@ -158,6 +158,45 @@ first incident has the correct cause for more of them.
 - The recordings contain no changes of the configuration and no records of the injection, so
   that the cause must be found from its effects.
 
+### Conversion of RCABench
+
+The archive `rcabench-absolute_anomaly.tar.gz` of
+[RCABench](https://doi.org/10.5281/zenodo.17105974) contains 1,422 recordings of Train Ticket. The
+script `rcabench.py` converts them to the files above. It requires
+[pyarrow](https://pypi.org/project/pyarrow/).
+
+```sh
+python3 crates/chainette-eval/scripts/rcabench.py --part check <archive> <output>
+cargo run --release -p chainette-eval -- application \
+  --rules crates/chainette-eval/rules/application.yaml \
+  --topology crates/chainette-eval/topologies/train-ticket-rcabench.yaml \
+  --usual-time 3 <output>/*/*
+```
+
+The SHA-256 hash of the name of a recording defines its part. The rules, the conversion and the
+topology were written with the parts `writing` and `check`.
+
+| Part | Recordings | Hash, as a share of the largest value |
+|---|---|---|
+| `writing` | 140 | less than 0.1, and one recording that was used before the parts were defined |
+| `check` | 290 | from 0.1 to less than 0.3 |
+| `evaluation` | 992 | from 0.3 |
+
+- The known causes are used only for the name of the directory, and the time of the injection only
+  for `inject_time.txt`. Most recordings have two correct causes, because the fault is in the calls
+  between two services.
+- The processor and the memory of a service are the sums of its pods. If a recording contains the
+  use of the processor relative to the limit, it replaces the absolute use.
+- `restarts` counts restarts of containers since the start of the recording. A pod that replaces
+  another pod of the same service is also a restart.
+- The metrics of the requests are the median and the 90th percentile of their durations and the
+  number of errors per second, in periods of 15 seconds.
+- The traces do not contain the called service if a call has no answer. The called service is the
+  first service that the same operation usually calls and that did not answer. If a gateway without
+  traces answers 502, 503 or 504, the called service is the one that usually answers the same
+  request. The first three minutes define the usual calls.
+- The program that sends the test requests is not part of the application, and it has no events.
+
 ## Metrics
 
 Each fault is compared with the incident that contains most of its events. Causes are compared
