@@ -1490,7 +1490,7 @@ fn weights(report: &Report) -> Vec<String> {
 
 #[test]
 fn the_largest_weight_selects_the_cause_and_the_first_incident() {
-    let cases: [(&[&str], &[&str], &[&str]); 13] = [
+    let cases: [(&[&str], &[&str], &[&str]); 15] = [
         // One large effect outweighs several small ones.
         (
             &[
@@ -1523,6 +1523,30 @@ fn the_largest_weight_selects_the_cause_and_the_first_incident() {
             ],
             &["x2: e2", "x1: e1", "x3: e3", ""],
             &["x2=3", "x1=2", "x3=2"],
+        ),
+        // The time of an incident is the time of its first event, which can precede the cause.
+        (
+            &[
+                "e1 0 e a size=1",
+                "m2 5 m a size=1",
+                "m1 2 m b size=1",
+                "e2 3 e b size=1",
+            ],
+            &["m2: e1", "m1: e2", ""],
+            &["m2=2", "m1=2"],
+        ),
+        // The other causes are sorted by weight.
+        (
+            &[
+                "x1 0 x a size=1",
+                "x2 9 x a size=1",
+                "e1 9 e a size=1",
+                "e2 10 e a size=1",
+                "x3 12 x a size=1",
+                "e3 19 e a size=1023",
+            ],
+            &["x2 (x3 x1): e1 e2 e3", ""],
+            &["x2=13 x3=11 x1=3"],
         ),
         // No definition, no value, a text and a negative number.
         (
