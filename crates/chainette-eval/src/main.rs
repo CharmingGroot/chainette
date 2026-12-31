@@ -17,7 +17,10 @@ mod network;
 mod score;
 
 use case::Case;
-use score::{Score, by_time, first_events, group_of, incidents, ratio};
+use score::{
+    Score, by_time, first_event, first_events, first_incident, group_of, incidents, largest_change,
+    largest_weight, ratio,
+};
 
 const USAGE: &str = "\
 Usage: chainette-eval <format> --rules <file> [options] <dataset>...
@@ -180,6 +183,8 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
     }
     let has_known_events = arguments.format.has_known_events();
     let mut totals = [(); 3].map(|()| Score::default());
+    let mut totals_of_one = [(); 4].map(|()| Score::default());
+    let is_application = matches!(arguments.format, Format::Application(_));
     for directory in &arguments.datasets {
         let name = arguments.format.name(directory);
         let case = arguments.format.read(directory)?;
@@ -208,6 +213,18 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
         let events = case.events.len();
         let _ = writeln!(lines, "\ndataset {name}, {events} events, {hash}");
         lines += &table(&methods, has_known_events);
+        if is_application {
+            let methods = [
+                Score::of_one(&case, first_incident(&groups)),
+                Score::of_one(&case, Some(&first_event(&case))),
+                Score::of_one(&case, Some(&largest_change(&case, application::EXCESS))),
+                Score::of_one(&case, Some(&largest_weight(&case, application::EXCESS))),
+            ];
+            lines += &table_of_one(&methods);
+            for (total, score) in totals_of_one.iter_mut().zip(&methods) {
+                total.add(score);
+            }
+        }
         if let [fault] = case.faults.as_slice() {
             let selected = group_of(fault, &groups).map(|group| &group.causes[..group.tied]);
             let selected = selected.map_or_else(|| "none".to_owned(), |causes| causes.join(", "));
@@ -221,11 +238,22 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
     if arguments.datasets.len() > 1 {
         lines += "\nall datasets\n";
         lines += &table(&totals, has_known_events);
+        if is_application {
+            lines += &table_of_one(&totals_of_one);
+        }
     }
     lines += "\ncorrect first causes for each kind of fault\n";
     for (kind, hits) in &totals[0].kinds {
         let first = percentage(hits.first, hits.faults);
         let _ = writeln!(lines, "  {kind:<16} {first}, {} tied", hits.tied);
+    }
+    if is_application {
+        lines += "\ncorrect causes of the first incident for each kind of fault\n";
+        for (kind, hits) in &totals_of_one[0].kinds {
+            let first = percentage(hits.first, hits.faults);
+            let event = percentage(totals_of_one[1].kinds[kind].first, hits.faults);
+            let _ = writeln!(lines, "  {kind:<16} {first}, first event {event}");
+        }
     }
     Ok(lines)
 }
@@ -252,6 +280,23 @@ fn table(methods: &[Score; 3], has_known_events: bool) -> String {
             all.tied,
             percentage(all.first_three, all.faults),
         );
+    }
+    lines
+}
+
+/// Prints the methods that do not use the known time of the fault.
+fn table_of_one(methods: &[Score; 4]) -> String {
+    let names = [
+        "first incident",
+        "first of all events",
+        "largest change",
+        "largest weight",
+    ];
+    let mut lines = "  without the known time of the fault\n".to_owned();
+    for (name, score) in names.iter().zip(methods) {
+        let all = score.all;
+        let first = percentage(all.first, all.faults);
+        let _ = writeln!(lines, "    {name:<20} {first}, tied {}", all.tied);
     }
     lines
 }
