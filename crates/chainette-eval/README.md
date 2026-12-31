@@ -168,3 +168,15 @@ by location: a card or a port has the location of its device.
 | `rules` | incidents of the rules | cause selected by the library |
 | `first event` | incidents of the rules | entity of the first event |
 | `time` | events with at most 5 minutes between two consecutive events | entity of the first event |
+
+For recorded applications, the output also contains results that do not use the known time of the
+fault. They include recordings without events, which are counted as incorrect.
+
+| Method | Cause |
+|---|---|
+| `first incident` | selected cause of the first incident in the report |
+| `first of all events` | entity of the first event of the recording |
+| `largest change` | entity with the event that has the largest `excess` |
+| `largest weight` | entity with the largest sum of log2(1 + `excess`) over its events |
+
+The last three methods use neither rules nor a topology.

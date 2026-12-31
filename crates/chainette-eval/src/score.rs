@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use chainette::{Event, Report};
+use chainette::{Event, Report, Value};
 
 use crate::case::{Case, Fault};
 
@@ -100,6 +100,55 @@ pub fn by_time(case: &Case, ignored: &BTreeSet<&str>, gap: i64) -> Vec<Group> {
     groups
 }
 
+/// Returns the incident that the report lists first. It does not depend on the known fault.
+pub fn first_incident(groups: &[Group]) -> Option<&Group> {
+    groups.first().filter(|group| !group.is_unexplained)
+}
+
+/// Returns the location of the first event.
+pub fn first_event(case: &Case) -> Group {
+    alone(
+        case.events
+            .first()
+            .map(|event| case.location(event.entity())),
+    )
+}
+
+/// Returns the location with the event that has the largest value.
+pub fn largest_change(case: &Case, value: &str) -> Group {
+    largest(case, value, |all, one| all.max(one))
+}
+
+/// Returns the location with the largest total weight of its events. The weight of an event is
+/// log2(1 + value), as in the key `weights` of a rule file.
+pub fn largest_weight(case: &Case, value: &str) -> Group {
+    largest(case, value, |all, one| all + (1.0 + one).log2())
+}
+
+fn largest(case: &Case, value: &str, add: impl Fn(f64, f64) -> f64) -> Group {
+    let mut totals: BTreeMap<&str, f64> = BTreeMap::new();
+    for event in &case.events {
+        if let Some(Value::Number(number)) = event.value(value) {
+            let total = totals.entry(case.location(event.entity())).or_default();
+            *total = add(*total, number.get().max(0.0));
+        }
+    }
+    let largest = totals.values().copied().fold(0.0, f64::max);
+    let equal = totals.iter().filter(|(_, total)| **total >= largest);
+    alone(equal.map(|(location, _)| *location))
+}
+
+/// Returns a result that consists only of equal causes.
+fn alone<'a>(locations: impl IntoIterator<Item = &'a str>) -> Group {
+    let causes = distinct(locations);
+    Group {
+        events: BTreeSet::new(),
+        tied: causes.len(),
+        causes,
+        is_unexplained: false,
+    }
+}
+
 /// Returns the group with the most events of the fault. If several groups have the same number,
 /// the group with the earliest event is returned.
 pub fn group_of<'a>(fault: &Fault, groups: &'a [Group]) -> Option<&'a Group> {
@@ -166,6 +215,18 @@ impl Score {
         score
     }
 
+    /// Compares each fault with the same group. A fault without events is included.
+    pub fn of_one(case: &Case, group: Option<&Group>) -> Self {
+        let mut score = Self::default();
+        for fault in &case.faults {
+            let hits = Hits::new(fault, group);
+            score.all.add(hits);
+            let kind = score.kinds.entry(fault.kind.clone()).or_default();
+            kind.add(hits);
+        }
+        score
+    }
+
     pub fn add(&mut self, other: &Self) {
         self.all.add(other.all);
         for (kind, hits) in &other.kinds {
@@ -221,7 +282,7 @@ pub fn ratio(part: u64, all: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use chainette::{Timestamp, Topology};
+    use chainette::{Number, Timestamp, Topology};
 
     use super::*;
 
@@ -258,6 +319,46 @@ mod tests {
             tied,
             is_unexplained: false,
         }
+    }
+
+    #[test]
+    fn simple_methods_do_not_depend_on_the_fault() {
+        let with_sizes = |sizes: &[f64]| {
+            let mut case = case();
+            let events = case.events.into_iter().zip(sizes);
+            let events =
+                events.map(|(event, &size)| event.with_value("size", Number::new(size).unwrap()));
+            case.events = events.collect();
+            case
+        };
+        let causes = |group: Group| (group.causes.join(" "), group.tied);
+        let one = |name: &str| (name.to_owned(), 1);
+        let case = with_sizes(&[2.0, 5.0, 3.0, 3.0]);
+        assert_eq!(causes(first_event(&case)), one("a"));
+        assert_eq!(causes(largest_change(&case, "size")), one("b"));
+        let case = with_sizes(&[2.0, 7.0, 3.0, 3.0]);
+        assert_eq!(causes(largest_weight(&case, "size")), one("c"));
+        let case = with_sizes(&[3.0, 1.0, 3.0]);
+        assert_eq!(causes(largest_weight(&case, "size")), ("a c".to_owned(), 2));
+        let case = with_sizes(&[]);
+        assert_eq!(causes(first_event(&case)), (String::new(), 0));
+        assert_eq!(causes(largest_change(&case, "size")), (String::new(), 0));
+    }
+
+    #[test]
+    fn one_result_is_compared_with_faults_without_events() {
+        let mut case = case();
+        case.faults = vec![fault(&[], &["a"]), fault(&["e1"], &["b"])];
+        let all = |group: Option<&Group>| {
+            let all = Score::of_one(&case, group).all;
+            (all.faults, all.first)
+        };
+        assert_eq!(all(Some(&group(&[], &["a"], 1))), (2, 1));
+        assert_eq!(all(None), (2, 0));
+        let mut groups = vec![group(&["e4"], &["c"], 1), group(&["e1"], &["a"], 1)];
+        assert_eq!(first_incident(&groups).unwrap().causes, ["c"]);
+        groups[0].is_unexplained = true;
+        assert!(first_incident(&groups).is_none());
     }
 
     #[test]

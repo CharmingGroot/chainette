@@ -25,7 +25,7 @@ const MACHINE: &str = "machine";
 
 /// The value of an event that contains the size of the change: 1 is the limit, and 0 is the
 /// median of the usual values.
-const EXCESS: &str = "excess";
+pub const EXCESS: &str = "excess";
 /// The value of an event that contains the other service of a slow connection.
 const PEER: &str = "peer";
 
