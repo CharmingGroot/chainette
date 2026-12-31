@@ -215,7 +215,9 @@ python3 crates/chainette-eval/scripts/openrca2.py --part evaluation <dataset> <o
 cargo run --release -p chainette-eval -- application \
   --rules crates/chainette-eval/rules/application.yaml \
   --topology crates/chainette-eval/topologies/hotel-reservation.yaml \
-  --usual-time 5 <output>/hotel-reservation/*/*
+  --usual-time 4 <output>/hotel-reservation/*/* > hotel-reservation.txt
+python3 crates/chainette-eval/scripts/compare_openrca2.py \
+  <dataset> hotel-reservation.txt opentelemetry-demo.txt
 ```
 
 The conversion and the topologies were written with the part `conversion`. The rules were not changed.
@@ -227,8 +229,9 @@ The conversion and the topologies were written with the part `conversion`. The r
 
 The conversion is the one of RCABench with these differences:
 
-- The usual values are defined by the 5 minutes that the dataset describes as the time before the
-  fault. The metrics are measured at irregular times, and 3 minutes often contain too few values.
+- The first 4 minutes define the usual values, because the fault starts after 5 minutes. The metrics
+  are measured at irregular times, and 3 minutes often contain too few values. The minute before the
+  fault can contain events that do not belong to it.
 - A correct cause is a service with the role `required` or a service in `also_accept`. Services with
   another role are not correct causes.
 - `restarts` keeps its value until the next measurement.
@@ -236,6 +239,25 @@ The conversion is the one of RCABench with these differences:
   with the same name. If several services answer such calls, the method for RCABench is used.
 - If a caller received an error without a status code of HTTP, the request of the called service has
   failed, even if its own status is not set.
+
+Most recordings of the part `conversion` contain a stopped container, whose cause is easier to find,
+and most recordings of the dataset are from Hotel Reservation. The script `compare_openrca2.py` therefore also prints the results for each
+kind of fault and for each application, and the average in which each kind has the same weight. The
+following criteria were defined before the evaluation. The compared methods are `first of all
+events`, `largest change` and `largest weight`.
+
+1. The first incident has a correct cause for at least 80% of all recordings.
+2. The first incident is correct more often than each of the three methods. The 95% intervals of the
+   differences are above 0. The pairs of service and fault are resampled, because their recordings
+   are similar.
+3. In the recordings without a stopped container, the first incident is correct more often than each
+   of the three methods.
+
+A recording with several faults counts as correct if one of them is found. The script also prints for
+how many of these recordings all faults are causes of incidents, and how many recordings have an
+incident with a cause that is neither correct nor `optional`. With the option `--before-fault`,
+`openrca2.py` converts only the 5 minutes before the fault. An incident in these recordings is a
+false alarm.
 
 ## Metrics
 

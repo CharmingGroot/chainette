@@ -1,6 +1,7 @@
 """Convert recordings of OpenRCA 2.0 for `chainette-eval application`.
 
-Usage: python3 openrca2.py --part <conversion|evaluation> [--jobs <number>] <dataset> <output>
+Usage: python3 openrca2.py --part <conversion|evaluation> [--before-fault] [--jobs <number>]
+                           <dataset> <output>
 
 The dataset is a directory with the directories `cases` and `answers`. `cases/<name>` contains
 `env.json` and the Parquet files of a recording, and `answers/<name>` contains `label.json`. The
@@ -138,13 +139,15 @@ class NamedCalls(Trace):
         return lines, durations, errors
 
 
-def convert(name, dataset, output):
+def convert(name, dataset, output, before_fault):
     recording = dataset / "cases" / name
     env = json.loads((recording / "env.json").read_text())
     start = int(env["NORMAL_START"])
+    parts = ("normal",) if before_fault else ("normal", "abnormal")
+    end = int(env["ABNORMAL_START" if before_fault else "ABNORMAL_END"])
     metrics = []
     spans = []
-    for part in ("normal", "abnormal"):
+    for part in parts:
         data = (recording / f"{part}_metrics.parquet").read_bytes()
         metrics += sorted(read(data, METRIC_COLUMNS, Metric), key=lambda metric: metric.at)
         data = (recording / f"{part}_traces.parquet").read_bytes()
@@ -155,7 +158,7 @@ def convert(name, dataset, output):
     values = defaultdict(dict)
     for rows in (
         resources(metrics, start),
-        restarts_of_services(metrics, start, int(env["ABNORMAL_END"])),
+        restarts_of_services(metrics, start, end),
         requests(durations, errors),
     ):
         for at, row in rows.items():
@@ -187,6 +190,9 @@ def convert(name, dataset, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--part", choices=PARTS, required=True)
+    parser.add_argument(
+        "--before-fault", action="store_true", help="convert only the time before the fault"
+    )
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("output", type=Path)
@@ -197,9 +203,8 @@ def main():
     names = [name for name in names if part_of(name) == options.part]
     failed = 0
     with ProcessPoolExecutor(options.jobs) as pool:
-        running = {
-            pool.submit(convert, name, options.dataset, options.output): name for name in names
-        }
+        arguments = (options.dataset, options.output, options.before_fault)
+        running = {pool.submit(convert, name, *arguments): name for name in names}
         for future in as_completed(running):
             if future.exception() is not None:
                 failed += 1

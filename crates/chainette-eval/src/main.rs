@@ -211,7 +211,15 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
         ];
         let hash = hash_of_files(&arguments.format.files(directory)?)?;
         let events = case.events.len();
-        let _ = writeln!(lines, "\ndataset {name}, {events} events, {hash}");
+        let explained: Vec<_> = groups
+            .iter()
+            .filter(|group| !group.is_unexplained)
+            .collect();
+        let _ = writeln!(
+            lines,
+            "\ndataset {name}, {events} events, {} incidents, {hash}",
+            explained.len()
+        );
         lines += &table(&methods, has_known_events);
         if is_application {
             let methods = [
@@ -221,6 +229,12 @@ fn evaluate(arguments: &Arguments) -> Result<String, String> {
                 Score::of_one(&case, Some(&largest_weight(&case, application::EXCESS))),
             ];
             lines += &table_of_one(&methods);
+            let causes = explained
+                .iter()
+                .flat_map(|group| &group.causes[..group.tied]);
+            let causes: BTreeSet<&str> = causes.map(String::as_str).collect();
+            let causes = Vec::from_iter(causes).join(", ");
+            let _ = writeln!(lines, "  causes of all incidents: {causes}");
             for (total, score) in totals_of_one.iter_mut().zip(&methods) {
                 total.add(score);
             }

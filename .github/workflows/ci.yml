@@ -32,6 +32,7 @@ jobs:
       - run: python3 scripts/names.py
       - run: python3 crates/chainette-eval/scripts/test_rcabench.py
       - run: python3 crates/chainette-eval/scripts/test_openrca2.py
+      - run: python3 crates/chainette-eval/scripts/test_compare_openrca2.py
 
   test:
     runs-on: ubuntu-latest
