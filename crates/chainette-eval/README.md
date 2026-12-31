@@ -114,7 +114,9 @@ recordings of RCABench. The weight 8 in the rules was selected with the 430 reco
 RCAEval. With larger weights, the first incident has the correct cause for more of them.
 
 After this evaluation, the rule `slow-connection-affects-other-service` was added with all recordings
-of RCABench. The rules with this change have not been evaluated on other recordings.
+of RCABench. The rules with this change were evaluated on 147 recordings of OpenRCA 2.0. After this
+evaluation, the event for consecutive failed calls was added with all recordings of RCABench and
+OpenRCA 2.0. The events with this change have not been evaluated on other recordings.
 
 | Kind | Metric | Factor | Difference |
 |---|---|---|---|
@@ -145,6 +147,12 @@ of RCABench. The rules with this change have not been evaluated on other recordi
   is the same for both events.
 - A failed call has a status code of gRPC from 1 to 16 or a status code of HTTP from 400. If a
   failed call leads to further failures, only the call that failed first is counted.
+- `calls_failed` is also created if 5 consecutive calls to a service fail, so that a service with few
+  calls can have this event. The time of the event is the period of the first failed call, and
+  `excess` is the number of consecutive failed calls divided by 5. The event is not created if 5
+  consecutive calls already failed in the usual time. The limit is the default value of
+  `consecutive_5xx` in the
+  [outlier detection of Envoy](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/outlier).
 - Only services of the topology have events. The names of the services in the calls are compared
   without regard to upper and lower case.
 - An event is not used if the previous event of the same kind and entity occurred at most 10
