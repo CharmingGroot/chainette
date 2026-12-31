@@ -71,9 +71,9 @@ and writing the report.
 
 ## Number of rules
 
-20,000 events, 500 entities, the ten rules of the workload and additional rules with other kinds. The
-values were measured on 2026-12-31 with the version after 0.7.0. `check` only reads the rules and the
-topology:
+20,000 events, 500 entities, the ten rules of the workload and additional rules with other kinds.
+The values were measured on 2026-12-31 with the changes of version 0.8.0. `check` only reads the
+rules and the topology:
 
 | Rules | `check` | `run` | Range | Peak memory |
 |---|---|---|---|---|
@@ -103,7 +103,7 @@ limited, because the rule stops at this point. The section
 
 The following values apply to the same rule and events with
 [`max_listed_events: 10`](RULES.md#max_listed_events). They were measured on 2026-12-31 with the
-version after 0.7.0:
+changes of version 0.8.0:
 
 | Events | Time | Range | Peak memory | Rule |
 |---|---|---|---|---|

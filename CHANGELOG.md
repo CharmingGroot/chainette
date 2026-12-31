@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.8.0 (2026-12-31)
+
 ### Added
 
 - `chainette`: `max_listed_events` in rule files and `Pattern::max_listed_events` limit the number of
