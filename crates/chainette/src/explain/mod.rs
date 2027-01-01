@@ -15,7 +15,7 @@ use crate::select::{Comparison, Selection};
 use crate::{
     Correlator, Count, Disabled, Errors, Event, EventError, EventSum, EventValue, Exception, Field,
     Outcome, Pattern, Provisional, Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan,
-    Timestamp, Value,
+    Timestamp, Tolerance, Value,
 };
 
 pub use condition::{Condition, ConditionState, ConditionType, ConditionValue, Explanation};
@@ -1549,6 +1549,7 @@ impl<'a> Case<'a> {
                 first,
                 operator,
                 second,
+                tolerance,
             } => {
                 let numbers = |number: &EventValue| -> Vec<Option<f64>> {
                     let events = of(&number.of).into_iter();
@@ -1559,7 +1560,7 @@ impl<'a> Case<'a> {
                 let (left, right) = (numbers(first), numbers(second));
                 let is_accepted = |a: &f64| {
                     let mut right = right.iter().flatten();
-                    right.all(|b| operator.accepts(*a, *b))
+                    right.all(|b| operator.accepts_with(*tolerance, *a, *b))
                 };
                 let has_numbers = left.iter().chain(&right).all(Option::is_some);
                 let is_satisfied = has_numbers && left.iter().flatten().all(is_accepted);
@@ -1766,6 +1767,7 @@ fn related(relation: &Relation) -> (ConditionType, Vec<&String>, Values) {
             first,
             operator,
             second,
+            tolerance,
         } => {
             let value = |number: &EventValue| {
                 [
@@ -1776,12 +1778,14 @@ fn related(relation: &Relation) -> (ConditionType, Vec<&String>, Values) {
             let mut expected = values(value(first));
             let second_value = ConditionValue::Map(values(value(second)));
             expected.insert(operator.to_string(), second_value);
+            expected.extend(tolerance.map(accepted));
             (ConditionType::Value, vec![&first.of, &second.of], expected)
         }
         Relation::Sum {
             first,
             operator,
             second,
+            tolerance,
         } => {
             let value = |value: &String, of: &String| {
                 values([("value", Some(value.into())), ("of", Some(of.into()))])
@@ -1789,6 +1793,7 @@ fn related(relation: &Relation) -> (ConditionType, Vec<&String>, Values) {
             let mut expected = value(&first.value, &first.of);
             let second_value = ConditionValue::Map(value(&second.value, &second.of));
             expected.insert(operator.to_string(), second_value);
+            expected.extend(tolerance.map(accepted));
             (ConditionType::Sum, vec![&first.of, &second.of], expected)
         }
         Relation::Function { name, of } => {
@@ -1836,6 +1841,18 @@ fn bounds(name: &str, range: Range) -> Vec<String> {
     bounds.into_iter().flatten().collect()
 }
 
+/// Returns the key and the value of the tolerance in a rule file.
+fn accepted(tolerance: Tolerance) -> (String, ConditionValue) {
+    (
+        tolerance.key().to_owned(),
+        ConditionValue::Number(tolerance.number()),
+    )
+}
+
+fn by_more_than(tolerance: Option<Tolerance>) -> String {
+    tolerance.map_or_else(String::new, |of| format!(" by more than {of}"))
+}
+
 fn describe(relation: &Relation) -> String {
     match relation {
         Relation::Same { field, of } => match of.as_slice() {
@@ -1869,21 +1886,30 @@ fn describe(relation: &Relation) -> String {
             first,
             operator,
             second,
+            tolerance,
         } => {
             let text = |number: &EventValue| format!("`{}` of `{}`", number.value, number.of);
-            format!("{} {} {}", text(first), operator.sign(), text(second))
+            let sign = operator.sign();
+            format!(
+                "{} {sign} {}{}",
+                text(first),
+                text(second),
+                by_more_than(*tolerance)
+            )
         }
         Relation::Sum {
             first,
             operator,
             second,
+            tolerance,
         } => format!(
-            "the sum of `{}` of `{}` {} `{}` of `{}`",
+            "the sum of `{}` of `{}` {} `{}` of `{}`{}",
             first.value,
             first.of,
             operator.sign(),
             second.value,
-            second.of
+            second.of,
+            by_more_than(*tolerance)
         ),
         Relation::Function { name, of } => {
             let of: Vec<String> = of.iter().map(|name| format!("`{name}`")).collect();

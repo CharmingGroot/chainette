@@ -17,7 +17,7 @@ pub use exception::Exception;
 pub use functions::Functions;
 pub(crate) use period::Period;
 pub use setting::Setting;
-pub use value::{EventSum, EventValue, Operator};
+pub use value::{EventSum, EventValue, Operator, Tolerance};
 pub(crate) use weight::Thousandths;
 pub use weight::Weight;
 
@@ -436,6 +436,7 @@ pub enum Relation {
     },
     /// The numbers of two events satisfy a comparison. Events without a number for the value do
     /// not match. [`EventValue`] creates the relation.
+    #[non_exhaustive]
     Value {
         /// The number on the left side of the operator.
         first: EventValue,
@@ -444,10 +445,13 @@ pub enum Relation {
         /// The number on the right side of the operator. At most one of the two patterns can
         /// have a count or be absent.
         second: EventValue,
+        /// The accepted difference.
+        tolerance: Option<Tolerance>,
     },
     /// The sum of the numbers of several events and the number of another event satisfy a
     /// comparison. Events without a number for the value do not match. [`EventSum`] creates the
     /// relation.
+    #[non_exhaustive]
     Sum {
         /// The sum on the left side of the operator. The pattern requires a count without a time
         /// span.
@@ -456,6 +460,8 @@ pub enum Relation {
         operator: Operator,
         /// The number on the right side of the operator. The pattern has a single event.
         second: EventValue,
+        /// The accepted difference.
+        tolerance: Option<Tolerance>,
     },
     /// A function of [`Functions`] returns `true` for the events.
     Function {

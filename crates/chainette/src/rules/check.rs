@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Count, Field, Functions, Limit, Outcome, Pattern, Quantity, Range, Relation, Rule, RuleError,
-    RuleProblem, Weight,
+    Count, Field, Functions, Limit, Operator, Outcome, Pattern, Quantity, Range, Relation, Rule,
+    RuleError, RuleProblem, Tolerance, Weight,
 };
 use crate::{TimeSpan, Topology, Value};
 
@@ -335,14 +335,26 @@ fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
             Relation::CutOff { from, to, .. } => {
                 compared(rule, &[from.clone(), to.clone()], found);
             }
-            Relation::Value { first, second, .. } => {
+            Relation::Value {
+                first,
+                operator,
+                second,
+                tolerance,
+            } => {
+                found.extend(tolerance.and_then(|of| unsuitable(of, *operator)));
                 let names = [first.of.clone(), second.of.clone()];
                 compared(rule, &names, found);
                 let is_silent = |name: &&String| rule.pattern(name).is_some_and(|of| of.silent);
                 let silent = names.iter().filter(is_silent).cloned();
                 found.extend(silent.map(RuleProblem::SilentInValue));
             }
-            Relation::Sum { first, second, .. } => {
+            Relation::Sum {
+                first,
+                operator,
+                second,
+                tolerance,
+            } => {
+                found.extend(tolerance.and_then(|of| unsuitable(of, *operator)));
                 compared(rule, &[first.of.clone(), second.of.clone()], found);
                 match rule.pattern(&first.of).map(|of| &of.quantity) {
                     Some(Quantity::Many(count)) if count.within.is_some() => {
@@ -567,4 +579,11 @@ fn max_listed_events(rule: &Rule, found: &mut Vec<RuleProblem>) {
             found.push(RuleProblem::ListedEventsWithCause(name()));
         }
     }
+}
+
+fn unsuitable(tolerance: Tolerance, operator: Operator) -> Option<RuleProblem> {
+    if !matches!(operator, Operator::Gt | Operator::Lt) {
+        return Some(RuleProblem::ToleranceOperator(operator));
+    }
+    (tolerance.number().get() < 0.0).then_some(RuleProblem::NegativeTolerance(tolerance))
 }

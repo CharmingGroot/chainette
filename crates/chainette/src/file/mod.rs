@@ -926,8 +926,8 @@ impl fmt::Display for FileProblem {
             Self::RelationForm(rule) => write!(
                 f,
                 "rule `{rule}`: a relation has `same`, `different`, `shared` or `function` with a \
-                 list in `of`, `value` or `sum` with one name in `of` and one of `gt`, `gte`, \
-                 `lt` or `lte`, or `linked` or `cut_off` with `from` and `to`"
+                 list in `of`, `value` or `sum` with one name in `of`, one of `gt`, `gte`, `lt` \
+                 or `lte` and optionally a tolerance, or `linked` or `cut_off` with `from` and `to`"
             ),
             Self::SpanWithoutCount { rule, event } => {
                 write!(

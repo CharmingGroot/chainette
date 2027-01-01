@@ -14,7 +14,7 @@ use crate::rules::{Period, Share};
 use crate::select::Selection;
 use crate::{
     Count, Event, EventSum, EventValue, Field, Functions, Number, Operator, Pattern, Quantity,
-    Relation, Rule, TimeLimit, TimeSpan, Timestamp, Topology, Value,
+    Relation, Rule, TimeLimit, TimeSpan, Timestamp, Tolerance, Topology, Value,
 };
 
 /// Values excluded from [`Relation::Same`] and [`Relation::Shared`], by field.
@@ -108,17 +108,21 @@ fn can_be_undecided(rule: &Rule) -> bool {
         })
 }
 
+/// The operator, the number of the other event and the tolerance of a compared sum.
+type Compared<'a> = (Operator, &'a EventValue, Option<Tolerance>);
+
 /// Returns the relations that compare a sum of the pattern.
 fn sums_of<'a>(
     rule: &'a Rule,
     pattern: &'a Pattern,
-) -> impl Iterator<Item = (&'a EventSum, Operator, &'a EventValue)> {
+) -> impl Iterator<Item = (&'a EventSum, Compared<'a>)> {
     rule.relations.iter().filter_map(|relation| match relation {
         Relation::Sum {
             first,
             operator,
             second,
-        } if first.of == pattern.name => Some((first, *operator, second)),
+            tolerance,
+        } if first.of == pattern.name => Some((first, (*operator, second, *tolerance))),
         _ => None,
     })
 }
@@ -1132,11 +1136,14 @@ impl<'a> Search<'a> {
             return Vec::new();
         }
         let has_sums = |group: &[&Candidate]| {
-            compared.iter().all(|&(sum, operator, number)| {
+            compared.iter().all(|&(sum, operator, number, tolerance)| {
                 let added: BTreeMap<usize, f64> = group.iter().map(|one| one.added[sum]).collect();
                 let mut total = Total::default();
                 added.values().for_each(|&number| total.add(number));
-                total.compares(operator, number)
+                match tolerance {
+                    Some(tolerance) => total.exceeds(tolerance, operator, number),
+                    None => total.compares(operator, number),
+                }
             })
         };
         for (values, group) in &groups {
@@ -1168,12 +1175,13 @@ impl<'a> Search<'a> {
         pattern: usize,
         count: &Count,
         bound: &Bound<'_>,
-    ) -> Vec<(usize, Operator, f64)> {
+    ) -> Vec<(usize, Operator, f64, Option<Tolerance>)> {
         let sums = sums_of(self.rule, &self.rule.patterns[pattern]);
         let sums = (count.sums.len()..).zip(sums);
-        sums.filter_map(|(position, (_, operator, number))| {
+        sums.filter_map(|(position, (_, (operator, number, tolerance)))| {
             let other = bound[self.position(&number.of)?]?;
-            Some((position, operator, number.number(self.event(other.index))?))
+            let number = number.number(self.event(other.index))?;
+            Some((position, operator, number, tolerance))
         })
         .collect()
     }
@@ -1442,12 +1450,13 @@ impl<'a> Search<'a> {
                 first,
                 operator,
                 second,
+                tolerance,
             } if [&first.of, &second.of].contains(&own) => {
                 let (Some(a), Some(b)) = (event(&first.of), event(&second.of)) else {
                     return true;
                 };
                 let numbers = first.number(a).zip(second.number(b));
-                numbers.is_some_and(|(a, b)| operator.accepts(a, b))
+                numbers.is_some_and(|(a, b)| operator.accepts_with(*tolerance, a, b))
             }
             Relation::Function { name, of } if of.contains(own) => {
                 let events: Option<Vec<&Event>> = of.iter().map(event).collect();
@@ -1983,6 +1992,12 @@ impl Total {
 
     fn get(&self) -> f64 {
         self.sum + self.error
+    }
+
+    /// Returns `true` if the sum differs from the other number by more than the tolerance.
+    fn exceeds(&self, tolerance: Tolerance, operator: Operator, other: f64) -> bool {
+        let error = f64::EPSILON * self.size.max(0.0);
+        tolerance.is_exceeded(operator, (self.get(), error), other)
     }
 
     fn reaches(&self, at_least: f64) -> bool {

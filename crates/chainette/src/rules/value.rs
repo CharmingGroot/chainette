@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{Event, Pattern, Relation};
+use crate::{Event, Number, Pattern, Relation};
 
 /// The number that the event of a pattern has for a value, for the comparison with the number of
 /// another event.
@@ -48,29 +48,53 @@ impl EventValue {
 
     /// Requires a number greater than `other`.
     pub fn gt(self, other: Self) -> Relation {
-        self.compared(Operator::Gt, other)
+        self.compared(Operator::Gt, other, None)
     }
 
     /// Requires a number greater than or equal to `other`.
     pub fn gte(self, other: Self) -> Relation {
-        self.compared(Operator::Gte, other)
+        self.compared(Operator::Gte, other, None)
     }
 
     /// Requires a number less than `other`.
     pub fn lt(self, other: Self) -> Relation {
-        self.compared(Operator::Lt, other)
+        self.compared(Operator::Lt, other, None)
     }
 
     /// Requires a number less than or equal to `other`.
     pub fn lte(self, other: Self) -> Relation {
-        self.compared(Operator::Lte, other)
+        self.compared(Operator::Lte, other, None)
     }
 
-    pub(crate) fn compared(self, operator: Operator, other: Self) -> Relation {
+    /// Requires a number that exceeds `other` by more than the tolerance.
+    ///
+    /// ```
+    /// use chainette::{EventValue, Number, Tolerance};
+    ///
+    /// let rounding = Tolerance::Absolute(Number::new(1.0).unwrap());
+    /// let billed = EventValue::new("amount", "bill");
+    /// let relation = billed.gt_with_tolerance(EventValue::new("amount", "shipment"), rounding);
+    /// ```
+    pub fn gt_with_tolerance(self, other: Self, tolerance: Tolerance) -> Relation {
+        self.compared(Operator::Gt, other, Some(tolerance))
+    }
+
+    /// Requires a number that is less than `other` by more than the tolerance.
+    pub fn lt_with_tolerance(self, other: Self, tolerance: Tolerance) -> Relation {
+        self.compared(Operator::Lt, other, Some(tolerance))
+    }
+
+    pub(crate) fn compared(
+        self,
+        operator: Operator,
+        other: Self,
+        tolerance: Option<Tolerance>,
+    ) -> Relation {
         Relation::Value {
             first: self,
             operator,
             second: other,
+            tolerance,
         }
     }
 
@@ -139,30 +163,145 @@ impl EventSum {
 
     /// Requires a sum greater than `other`.
     pub fn gt(self, other: EventValue) -> Relation {
-        self.compared(Operator::Gt, other)
+        self.compared(Operator::Gt, other, None)
     }
 
     /// Requires a sum greater than or equal to `other`.
     pub fn gte(self, other: EventValue) -> Relation {
-        self.compared(Operator::Gte, other)
+        self.compared(Operator::Gte, other, None)
     }
 
     /// Requires a sum less than `other`.
     pub fn lt(self, other: EventValue) -> Relation {
-        self.compared(Operator::Lt, other)
+        self.compared(Operator::Lt, other, None)
     }
 
     /// Requires a sum less than or equal to `other`.
     pub fn lte(self, other: EventValue) -> Relation {
-        self.compared(Operator::Lte, other)
+        self.compared(Operator::Lte, other, None)
     }
 
-    pub(crate) fn compared(self, operator: Operator, other: EventValue) -> Relation {
+    /// Requires a sum that exceeds `other` by more than the tolerance.
+    pub fn gt_with_tolerance(self, other: EventValue, tolerance: Tolerance) -> Relation {
+        self.compared(Operator::Gt, other, Some(tolerance))
+    }
+
+    /// Requires a sum that is less than `other` by more than the tolerance.
+    pub fn lt_with_tolerance(self, other: EventValue, tolerance: Tolerance) -> Relation {
+        self.compared(Operator::Lt, other, Some(tolerance))
+    }
+
+    pub(crate) fn compared(
+        self,
+        operator: Operator,
+        other: EventValue,
+        tolerance: Option<Tolerance>,
+    ) -> Relation {
         Relation::Sum {
             first: self,
             operator,
             second: other,
+            tolerance,
         }
+    }
+}
+
+/// The accepted difference in [`Relation::Value`] and [`Relation::Sum`]. The operator is
+/// [`Operator::Gt`] or [`Operator::Lt`], and the number is not negative. A difference that is equal
+/// to the tolerance is accepted, and the relation does not match.
+///
+/// ```
+/// use chainette::{
+///     Correlator, Event, EventValue, Number, Outcome, Pattern, Rule, RuleSet, TimeLimit,
+///     TimeSpan, Timestamp, Tolerance, Topology,
+/// };
+///
+/// let amount = |of: &str| EventValue::new("amount", of);
+/// let two_percent = Tolerance::Percent(Number::new(2.0).unwrap());
+/// let billed = Rule::new("billed-more-than-shipped", Outcome::emit("billed_more", "bill"))
+///     .event(Pattern::one("shipment").kind("shipped"))
+///     .event(Pattern::one("bill").kind("billed"))
+///     .relate(amount("bill").gt_with_tolerance(amount("shipment"), two_percent))
+///     .time(TimeLimit::new("shipment", "bill", TimeSpan::from_days(30)));
+/// let rules = RuleSet::builder().rule(billed).build()?;
+///
+/// let event = |id: &str, kind: &str, second: i64, amount: f64| {
+///     Event::new(id, kind, "customer-1", Timestamp::from_millis(second * 1_000))
+///         .with_value("amount", Number::new(amount).unwrap())
+/// };
+/// let events = [
+///     event("s", "shipped", 0, 1000.0),
+///     event("b1", "billed", 5, 1020.0),
+///     event("b2", "billed", 9, 1021.0),
+/// ];
+/// let correlator = Correlator::new(rules, Topology::default())?;
+/// let report = correlator.run(events, Timestamp::from_millis(60_000))?;
+/// assert_eq!(report.created().len(), 1);
+/// assert_eq!(report.created()[0].events()["bill"], ["b2"]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tolerance {
+    /// A difference in the unit of the values.
+    Absolute(Number),
+    /// A percentage of the absolute value of the second number.
+    Percent(Number),
+}
+
+impl Tolerance {
+    pub(crate) fn number(self) -> Number {
+        match self {
+            Self::Absolute(number) | Self::Percent(number) => number,
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Absolute(_) => "tolerance",
+            Self::Percent(_) => "tolerance_percent",
+        }
+    }
+
+    /// Returns `true` if the difference in the direction of the operator exceeds the tolerance.
+    /// `error` is the largest rounding error of the first number.
+    pub(crate) fn is_exceeded(
+        self,
+        operator: Operator,
+        (first, error): (f64, f64),
+        second: f64,
+    ) -> bool {
+        let difference = match operator {
+            Operator::Gt | Operator::Gte => first - second,
+            Operator::Lt | Operator::Lte => second - first,
+        };
+        let (accepted, accepted_error) = match self {
+            Self::Absolute(number) => (number.get(), rounding_error(number.get())),
+            Self::Percent(number) => {
+                let accepted = second.abs() * (number.get() / 100.0);
+                (accepted, f64::EPSILON * accepted)
+            }
+        };
+        difference - accepted > error + rounding_error(second) + 2.0 * accepted_error
+    }
+}
+
+impl fmt::Display for Tolerance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absolute(number) => write!(f, "{}", number.get()),
+            Self::Percent(number) => write!(f, "{}%", number.get()),
+        }
+    }
+}
+
+/// Returns the largest difference between a decimal number and its binary representation. Whole
+/// numbers have an exact representation.
+fn rounding_error(number: f64) -> f64 {
+    if number.fract() == 0.0 {
+        0.0
+    } else {
+        f64::EPSILON * number.abs()
     }
 }
 
@@ -182,7 +321,20 @@ pub enum Operator {
 }
 
 impl Operator {
-    pub(crate) fn accepts(self, first: f64, second: f64) -> bool {
+    /// Returns `true` if the two numbers satisfy the operator with the tolerance.
+    pub(crate) fn accepts_with(
+        self,
+        tolerance: Option<Tolerance>,
+        first: f64,
+        second: f64,
+    ) -> bool {
+        match tolerance {
+            Some(tolerance) => tolerance.is_exceeded(self, (first, rounding_error(first)), second),
+            None => self.accepts(first, second),
+        }
+    }
+
+    fn accepts(self, first: f64, second: f64) -> bool {
         match self {
             Self::Gt => first > second,
             Self::Gte => first >= second,

@@ -362,11 +362,11 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 | `shared` | relation `shared` | `field` | `values`, and `ignored` if failed |
 | `linked` | relation `linked` | `link`, `hops` | `from` and `to`, or `missing` if failed |
 | `cut_off` | relation `cut_off` | `link` | `from` and `to`, or `missing` if failed |
-| `value` | relation `value` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of` | `values` |
+| `value` | relation `value` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of`. `tolerance` or `tolerance_percent` if given | `values` |
 | `function` | relation `function` | `name` | `rejected` if failed |
 | `count` | number of events or of distinct values | `gte`, `distinct`, `within_ms` | `count`, `values` |
 | `sum` | minimum of a sum | `value`, `gte`, `within_ms` | `sum` |
-| `sum` | relation `sum` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of` | `sum`, and `values` of the other event, or `until` if failed before the sum is decided |
+| `sum` | relation `sum` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of`. `tolerance` or `tolerance_percent` if given | `sum`, and `values` of the other event, or `until` if failed before the sum is decided |
 | `min_percent` | percentage of the related entities, given as `min_percent` of a relation | `gte`, and the values of the relation | `count`, `total` |
 | `absent` | entry with `count: 0` | `kinds`, `tags`, `values` | `events` or `until` if failed |
 | `first_match` | no previous rule has a result | | `rule` and `result`, or `until` if failed |

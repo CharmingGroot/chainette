@@ -1756,6 +1756,80 @@ rules:
     assert_eq!(sum.found(), Some("the sum is 6.3, 1: `10`"));
 }
 
+#[test]
+fn an_explanation_contains_the_tolerance() {
+    let rule = |id: &str, relation: &str| {
+        format!(
+            "
+  - id: {id}
+    events: [{{ as: p, kind: paid }}, {{ as: b, kind: refund, count: {{ gte: 1 }} }}]
+    relate: [{{ {relation} }}]
+    time: [{{ from: p, to: b, max: 10m }}]
+    emit: {{ kind: {id}, entity: p }}"
+        )
+    };
+    let other = "{ value: cost, of: p }";
+    let rules = [
+        rule(
+            "one",
+            &format!("value: load, of: b, gt: {other}, tolerance: 1.5"),
+        ),
+        rule(
+            "percent",
+            &format!("value: load, of: b, lt: {other}, tolerance_percent: 2"),
+        ),
+        rule(
+            "sum",
+            &format!("sum: load, of: b, gt: {other}, tolerance: 3"),
+        ),
+    ];
+    let rules = RuleSet::from_yaml(&format!("rules:{}", rules.concat())).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let lines = [
+        "1 0 paid x cost=5",
+        "2 1 refund x load=6.5",
+        "3 2 refund x load=7",
+    ];
+    let as_of = Timestamp::from_millis(200 * 60_000);
+    let explainer = correlator.explainer(lines.map(event), as_of).unwrap();
+    for (rule, event, is_match, requirement, found) in [
+        (
+            "one",
+            "3",
+            true,
+            "`load` of `b` > `cost` of `p` by more than 1.5",
+            "3: `7`, 1: `5`",
+        ),
+        (
+            "one",
+            "2",
+            false,
+            "`load` of `b` > `cost` of `p` by more than 1.5",
+            "2: `6.5`, 1: `5`",
+        ),
+        (
+            "percent",
+            "3",
+            false,
+            "`load` of `b` < `cost` of `p` by more than 2%",
+            "3: `7`, 1: `5`",
+        ),
+        (
+            "sum",
+            "3",
+            true,
+            "the sum of `load` of `b` > `cost` of `p` by more than 3",
+            "the sum is 13.5, 1: `5`",
+        ),
+    ] {
+        let explanation = explainer.explain(rule, &["1", event]).unwrap();
+        assert_eq!(explanation.is_match(), is_match, "{rule} {event}");
+        let condition = explanation.conditions().last().unwrap();
+        assert_eq!(condition.requirement(), requirement);
+        assert_eq!(condition.found(), Some(found));
+    }
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn the_values_of_a_compared_sum_have_the_form_of_the_rule() {
@@ -1767,6 +1841,11 @@ rules:
     relate: [{ sum: load, of: b, lte: { value: cost, of: p } }]
     time: [{ from: p, to: b, max: 10m }]
     emit: { kind: z, entity: p }
+  - id: tolerance
+    events: [{ as: p, kind: paid }, { as: b, kind: refund, count: { gte: 1 } }]
+    relate: [{ sum: load, of: b, lt: { value: cost, of: p }, tolerance_percent: 2.5 }]
+    time: [{ from: p, to: b, max: 10m }]
+    emit: { kind: y, entity: p }
 ";
     let rules = RuleSet::from_yaml(rules).unwrap();
     let correlator = Correlator::new(rules, Topology::default()).unwrap();
@@ -1787,6 +1866,12 @@ rules:
     assert_eq!(failed["expected"], expected);
     let found = json!({ "sum": 7.0, "values": { "1": [5.0] } });
     assert_eq!(failed["found"], found);
+    let explanation = explainer.explain("tolerance", &["1"]).unwrap();
+    let failed = serde_json::to_value(explanation.failed().unwrap()).unwrap();
+    let expected = json!({
+        "value": "load", "of": "b", "lt": { "value": "cost", "of": "p" }, "tolerance_percent": 2.5
+    });
+    assert_eq!(failed["expected"], expected);
 }
 
 #[cfg(feature = "serde")]

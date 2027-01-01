@@ -1,6 +1,6 @@
 use chainette::{
     Count, Event, EventSum, EventValue, Field, Functions, Limit, Number, Outcome, Pattern, Peers,
-    Relation, Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value, Weight,
+    Relation, Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Tolerance, Topology, Value, Weight,
 };
 
 const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
@@ -829,6 +829,29 @@ fn rejects_unsuitable_comparisons_of_sums() {
         problems(silent.relate(relation("b", "a"))),
         [RuleProblem::SilentInValue(text("a"))]
     );
+}
+
+#[test]
+fn rejects_a_negative_tolerance() {
+    let number = |number: f64| Number::new(number).unwrap();
+    for tolerance in [Tolerance::Absolute, Tolerance::Percent] {
+        let first = || EventValue::new("v", "a");
+        let second = || EventValue::new("w", "b");
+        let accepted = first().gt_with_tolerance(second(), tolerance(number(0.0)));
+        assert_eq!(problems(pair(a(), b()).relate(accepted)), []);
+        let below = tolerance(number(-0.1));
+        let rejected = first().lt_with_tolerance(second(), below);
+        assert_eq!(
+            problems(pair(a(), b()).relate(rejected)),
+            [RuleProblem::NegativeTolerance(below)]
+        );
+        let many = Pattern::many("b", Count::at_least(1)).kind("second");
+        let sum = EventSum::new("w", "b").gt_with_tolerance(first(), below);
+        assert_eq!(
+            problems(pair(a(), many).relate(sum)),
+            [RuleProblem::NegativeTolerance(below)]
+        );
+    }
 }
 
 #[test]

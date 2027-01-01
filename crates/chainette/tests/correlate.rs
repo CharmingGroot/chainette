@@ -3075,6 +3075,224 @@ rules:
     assert_eq!(run("lt", "6", &other[1..]), "");
 }
 
+/// Returns whether `value` and, with the first number in two parts, `sum` match.
+fn exceeds(key: &str, tolerance: &str, first: [&str; 3], second: &str) -> [bool; 2] {
+    let rules = format!(
+        "
+rules:
+  - id: one
+    events: [{{ as: a, kind: a }}, {{ as: b, kind: b }}]
+    relate: [{{ value: v, of: a, {key}: {{ value: w, of: b }}, {tolerance} }}]
+    time: [{{ from: a, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: a }}
+  - id: all
+    events: [{{ as: p, kind: p, count: {{ gte: 1 }} }}, {{ as: b, kind: b }}]
+    relate: [{{ sum: v, of: p, {key}: {{ value: w, of: b }}, {tolerance} }}]
+    time: [{{ from: p, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: b }}
+"
+    );
+    let [whole, part, rest] = first;
+    let events = [
+        format!("1 0 a x v={whole}"),
+        format!("2 1 p x v={part}"),
+        format!("3 2 p x v={rest}"),
+        format!("4 3 b x w={second}"),
+    ];
+    let report = run_in("{}", &rules, &events.each_ref().map(String::as_str), 100);
+    ["one#", "all#"].map(|id| {
+        let mut created = report.created().iter();
+        created.any(|one| one.event().id().starts_with(id))
+    })
+}
+
+#[test]
+fn a_difference_up_to_the_tolerance_is_accepted() {
+    for (key, tolerance, first, second, expected) in [
+        (
+            "gt",
+            "tolerance: 1",
+            ["1000", "400", "600"],
+            "999.99",
+            false,
+        ),
+        ("gt", "tolerance: 1", ["1000", "400", "600"], "999", false),
+        ("gt", "tolerance: 1", ["1000", "400", "600"], "998.99", true),
+        ("gt", "tolerance: 1", ["900", "400", "500"], "1000", false),
+        ("lt", "tolerance: 1", ["999", "400", "599"], "1000", false),
+        (
+            "lt",
+            "tolerance: 1",
+            ["998.99", "400", "598.99"],
+            "1000",
+            true,
+        ),
+        ("lt", "tolerance: 1", ["1300", "400", "900"], "1000", false),
+        ("gt", "tolerance: 0", ["5", "2", "3"], "5", false),
+        ("gt", "tolerance: 0", ["5.01", "2", "3.01"], "5", true),
+        ("gt", "tolerance: 0.1", ["1.1", "0.5", "0.6"], "1.0", false),
+        (
+            "gt",
+            "tolerance: 0.1",
+            ["1.1000001", "0.5", "0.6000001"],
+            "1",
+            true,
+        ),
+        ("lt", "tolerance: 0.1", ["0.2", "0.1", "0.1"], "0.3", false),
+        (
+            "gt",
+            "tolerance_percent: 2",
+            ["1020", "1000", "20"],
+            "1000",
+            false,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 2",
+            ["1020.01", "1000", "20.01"],
+            "1000",
+            true,
+        ),
+        (
+            "lt",
+            "tolerance_percent: 2",
+            ["980", "900", "80"],
+            "1000",
+            false,
+        ),
+        (
+            "lt",
+            "tolerance_percent: 2",
+            ["979.99", "900", "79.99"],
+            "1000",
+            true,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 0.7",
+            ["100.7", "50.3", "50.4"],
+            "100",
+            false,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 250",
+            ["35", "30", "5"],
+            "10",
+            false,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 250",
+            ["35.1", "30", "5.1"],
+            "10",
+            true,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 10",
+            ["-9", "-4", "-5"],
+            "-10",
+            false,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 10",
+            ["-8.9", "-4", "-4.9"],
+            "-10",
+            true,
+        ),
+        (
+            "lt",
+            "tolerance_percent: 10",
+            ["-11", "-4", "-7"],
+            "-10",
+            false,
+        ),
+        (
+            "lt",
+            "tolerance_percent: 10",
+            ["-11.1", "-4", "-7.1"],
+            "-10",
+            true,
+        ),
+        (
+            "gt",
+            "tolerance_percent: 50",
+            ["0.01", "0.01", "0"],
+            "0",
+            true,
+        ),
+        ("gt", "tolerance_percent: 50", ["0", "1", "-1"], "0", false),
+    ] {
+        let found = exceeds(key, tolerance, first, second);
+        assert_eq!(found, [expected; 2], "{first:?} {key} {second} {tolerance}");
+    }
+    let large = ["900000000000002", "900000000000000", "2"];
+    assert_eq!(
+        exceeds("gt", "tolerance: 1", large, "900000000000000"),
+        [true; 2]
+    );
+    assert_eq!(
+        exceeds("gt", "tolerance: 2", large, "900000000000000"),
+        [false; 2]
+    );
+    let largest = ["8000000000000002", "1", "1"];
+    let second = "8000000000000000";
+    assert!(exceeds("gt", "tolerance: 1", largest, second)[0]);
+    assert!(!exceeds("gt", "tolerance: 2", largest, second)[0]);
+    let text = ["text", "1", "2"];
+    assert_eq!(exceeds("gt", "tolerance: 1", text, "text"), [false; 2]);
+}
+
+/// Compares decimal numbers with the same calculation in whole numbers.
+#[test]
+fn tolerances_agree_with_whole_numbers() {
+    let mut seed: u64 = 11;
+    let mut random = |limit: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % limit
+    };
+    let decimal = |hundredths: i64| {
+        let sign = if hundredths < 0 { "-" } else { "" };
+        let number = hundredths.abs();
+        format!("{sign}{}.{:02}", number / 100, number % 100)
+    };
+    let mut numbers = [0; 3];
+    for i in 0..1_500 {
+        let second = random(2_000_000) - 500_000;
+        let accepted = random(3_000);
+        let is_percent = i % 2 == 0;
+        let (tolerance, limit) = if is_percent {
+            let limit = second.abs() * accepted;
+            (format!("tolerance_percent: {}", decimal(accepted)), limit)
+        } else {
+            (
+                format!("tolerance: {}", decimal(accepted)),
+                accepted * 10_000,
+            )
+        };
+        let key = ["gt", "lt"][random(2) as usize];
+        let sign = if key == "gt" { 1 } else { -1 };
+        let nearby = random(5) - 2;
+        let first = second + sign * (limit / 10_000 + nearby);
+        let difference = sign * (first - second) * 10_000;
+        let part = random(1_000_000);
+        let whole = [first, part, first - part].map(decimal);
+        let found = exceeds(
+            key,
+            &tolerance,
+            whole.each_ref().map(String::as_str),
+            &decimal(second),
+        );
+        let text = format!("{whole:?} {key} {} {tolerance}", decimal(second));
+        assert_eq!(found, [difference > limit; 2], "{text}");
+        numbers[usize::from(difference > limit)] += 1;
+        numbers[2] += usize::from(difference == limit);
+    }
+    assert!(numbers.iter().all(|&number| number > 100), "{numbers:?}");
+}
+
 /// Compares the results and the pending rules with a direct calculation.
 #[test]
 fn compared_sums_agree_with_a_direct_calculation() {

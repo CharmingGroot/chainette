@@ -64,7 +64,9 @@ Items of `relate`.
 | `{ linked: uses, from: a, to: b, min_percent: 50 }` | minimum percentage of the linked entities or of the members of a group | when the percentage is reached | 0.7 | [min_percent](RULES.md#min_percent) |
 | `{ value: amount, of: a, gt: { value: amount, of: b } }` | comparison of the numbers of two events with `gt`, `gte`, `lt` or `lte` | with the events | 0.6 | [value of two events](RULES.md#value-of-two-events) |
 | `{ sum: amount, of: a, lt: { value: amount, of: b } }` | comparison of the sum of several events with the number of another event | after the time limit | 0.9 | [sum of several events](RULES.md#sum-of-several-events) |
-| `{ function: exceeds_tolerance, of: [a, b] }` | condition in Rust, only with the library | with the events | 0.2 | [function](RULES.md#function) |
+| `{ value: amount, of: a, gt: { value: amount, of: b }, tolerance: 1 }` | accepted difference of `value` or `sum` with `gt` or `lt`, in the unit of the values | as the relation without it | 0.9 | [tolerance](RULES.md#tolerance) |
+| `{ value: amount, of: a, gt: { value: amount, of: b }, tolerance_percent: 2 }` | accepted difference as a percentage of the second number | as the relation without it | 0.9 | [tolerance](RULES.md#tolerance) |
+| `{ function: exceeds_order, of: [a, b] }` | condition in Rust, only with the library | with the events | 0.2 | [function](RULES.md#function) |
 
 ## Time limits
 

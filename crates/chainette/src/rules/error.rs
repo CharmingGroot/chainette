@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt;
 
-use super::{Field, Rule};
+use super::{Field, Operator, Rule, Tolerance};
 
 /// An error in a rule or in the settings of a rule set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +150,10 @@ pub enum RuleProblem {
     /// [`Relation::Sum`](crate::Relation::Sum) refers to a pattern that has a count with a time
     /// span.
     SumWithSpan(String),
+    /// A [`Tolerance`] is used with [`Operator::Gte`] or [`Operator::Lte`].
+    ToleranceOperator(Operator),
+    /// A [`Tolerance`] is negative.
+    NegativeTolerance(Tolerance),
     /// The time span of a count is not positive.
     EmptySpan(String),
     /// A count or a sum requires a time span because the rule has no other pattern.
@@ -320,6 +324,15 @@ impl fmt::Display for RuleProblem {
             Self::InvalidSum { event, value } => write!(
                 f,
                 "the sum of `{value}` of event `{event}` requires a positive minimum"
+            ),
+            Self::ToleranceOperator(operator) => {
+                write!(f, "a tolerance requires `gt` or `lt`, found `{operator}`")
+            }
+            Self::NegativeTolerance(tolerance) => write!(
+                f,
+                "`{}` is {}, but must not be negative",
+                tolerance.key(),
+                tolerance.number().get()
             ),
             Self::SumWithoutCount(name) => write!(
                 f,

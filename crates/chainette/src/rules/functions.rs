@@ -21,25 +21,31 @@ type Function = Arc<dyn Fn(&[&Event]) -> bool + Send + Sync>;
 ///     TimeLimit, TimeSpan, Timestamp, Topology,
 /// };
 ///
-/// let functions = Functions::new().with("exceeds_tolerance", |events| {
-///     let amount = |event: &Event| event.value("amount").and_then(|value| value.as_number());
-///     match (amount(events[0]), amount(events[1])) {
-///         (Some(first), Some(second)) => first > second * 1.1,
+/// let functions = Functions::new().with("exceeds_order", |events| {
+///     let number = |event: &Event, name| event.value(name).and_then(|value| value.as_number());
+///     let [bill, order] = [events[0], events[1]];
+///     match (number(bill, "amount"), number(order, "pieces"), number(order, "price")) {
+///         (Some(amount), Some(pieces), Some(price)) => amount > pieces * price,
 ///         _ => false,
 ///     }
 /// });
-/// let refund = Rule::new("refund-exceeds-tolerance", Outcome::emit("wrong_refund", "refund"))
-///     .event(Pattern::one("paid").kind("paid"))
-///     .event(Pattern::one("refund").kind("refund"))
-///     .relate(Relation::function("exceeds_tolerance", ["refund", "paid"]))
-///     .time(TimeLimit::new("paid", "refund", TimeSpan::from_days(30)));
-/// let rules = RuleSet::builder().functions(functions).rule(refund).build()?;
+/// let billed = Rule::new("billed-more-than-ordered", Outcome::emit("billed_more", "bill"))
+///     .event(Pattern::one("order").kind("ordered"))
+///     .event(Pattern::one("bill").kind("billed"))
+///     .relate(Relation::function("exceeds_order", ["bill", "order"]))
+///     .time(TimeLimit::new("order", "bill", TimeSpan::from_days(30)));
+/// let rules = RuleSet::builder().functions(functions).rule(billed).build()?;
 ///
-/// let event = |id: &str, kind: &str, second: i64, amount: f64| {
-///     Event::new(id, kind, "shop", Timestamp::from_millis(second * 1_000))
-///         .with_value("amount", Number::new(amount).unwrap())
+/// let event = |id: &str, kind: &str, second: i64| {
+///     Event::new(id, kind, "customer-1", Timestamp::from_millis(second * 1_000))
 /// };
-/// let events = [event("p", "paid", 0, 50.0), event("r", "refund", 9, 80.0)];
+/// let number = |number: f64| Number::new(number).unwrap();
+/// let events = [
+///     event("o", "ordered", 0)
+///         .with_value("pieces", number(4.0))
+///         .with_value("price", number(25.0)),
+///     event("b", "billed", 9).with_value("amount", number(130.0)),
+/// ];
 /// let correlator = Correlator::new(rules, Topology::default())?;
 /// let report = correlator.run(events, Timestamp::from_millis(60_000))?;
 /// assert_eq!(report.created().len(), 1);
