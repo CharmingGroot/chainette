@@ -1,4 +1,4 @@
-//! Results with a limited number of listed events.
+//! Results of random events with a limited number of listed events and with several threads.
 
 #![cfg(all(feature = "serde", feature = "yaml"))]
 
@@ -516,4 +516,85 @@ fn the_required_comparisons_are_a_minimum() {
         }
     }
     assert!(skipped > 100, "{skipped}");
+}
+
+#[test]
+fn the_number_of_threads_has_no_effect() {
+    let correlator = correlator(RULES, "");
+    let mut random = random(17);
+    let (mut skipped, mut complete) = (0, 0);
+    for _ in 0..150 {
+        let number = 20 + random(32);
+        let events = events(&mut random, number);
+        let as_of = minute(20 + random(40) as i64);
+        let limit = [20, 100, 400, 1_000_000][random(4)];
+        let correlator = correlator.clone().with_max_comparisons(limit);
+        let run = |threads: usize| {
+            let correlator = correlator.clone().with_threads(threads);
+            let report = correlator.run(events.clone(), as_of).expect("valid events");
+            serde_json::to_string(&report).expect("JSON")
+        };
+        let expected = run(1);
+        for threads in [0, 2, 8, 100] {
+            assert_eq!(run(threads), expected, "{threads} {limit} {events:?}");
+        }
+        if expected.contains(r#""skipped":[]"#) {
+            complete += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    assert!(skipped > 40 && complete > 40, "{skipped} {complete}");
+}
+
+/// Each rule uses the events of the previous one, and the rules in between are independent.
+#[test]
+fn a_rule_waits_for_the_rules_that_create_its_events() {
+    let mut rules = String::from("rules:\n");
+    for i in 0..30 {
+        let kind = if i == 0 {
+            "x".to_owned()
+        } else {
+            format!("k{}", i - 1)
+        };
+        rules += &format!(
+            "  - {{ id: r{i:02}, events: [{{ as: e, kind: {kind} }}], emit: {{ kind: k{i}, entity: e }} }}
+  - {{ id: s{i:02}, events: [{{ as: e, kind: x }}], emit: {{ kind: s, entity: e }} }}
+"
+        );
+    }
+    let correlator = correlator(&rules, "");
+    let events = [Event::new("1", "x", "a", minute(0))];
+    let expected = correlator
+        .run(events.clone(), minute(1))
+        .expect("valid events");
+    assert_eq!(expected.created().len(), 60);
+    for threads in [2, 8] {
+        let correlator = correlator.clone().with_threads(threads);
+        let report = correlator.run(events.clone(), minute(1));
+        assert_eq!(report.expect("valid events"), expected);
+    }
+}
+
+#[test]
+fn a_panic_in_a_function_continues_in_the_caller() {
+    let rules = "
+rules:
+  - id: a
+    events: [{ as: e, kind: x }]
+    relate: [{ function: fails, of: [e] }]
+    emit: { kind: a, entity: e }
+  - { id: b, events: [{ as: e, kind: x }], emit: { kind: b, entity: e } }
+  - { id: c, events: [{ as: e, kind: x }], emit: { kind: c, entity: e } }
+";
+    let functions = Functions::new().with("fails", |_| panic!("the function fails"));
+    let rules = RuleSet::from_yaml_with(rules, functions).expect("valid rules");
+    let correlator = Correlator::new(rules, Topology::default()).expect("valid rules");
+    for threads in [1, 3] {
+        let correlator = correlator.clone().with_threads(threads);
+        let run = || correlator.run([Event::new("1", "x", "a", minute(0))], minute(1));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let reason = result.expect_err("a panic");
+        assert_eq!(reason.downcast_ref(), Some(&"the function fails"));
+    }
 }

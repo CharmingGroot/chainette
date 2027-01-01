@@ -472,6 +472,14 @@ fn an_invalid_command_line_is_rejected() {
             "`--max-comparisons 1e6`: expected a whole number",
         ),
         (
+            &["run", "--rules=a", "--threads=0"],
+            "`--threads 0`: expected a whole number greater than 0",
+        ),
+        (
+            &["check", "--rules=a", "--threads=2"],
+            "`check` does not accept the option `--threads`",
+        ),
+        (
             &["test", "--rules=a", "--fail-on-skipped-rules"],
             "`test` does not accept the option `--fail-on-skipped-rules`",
         ),

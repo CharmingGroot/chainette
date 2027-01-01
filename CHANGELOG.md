@@ -16,6 +16,16 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: `Correlator::with_threads` evaluates rules that do not use the events of each other at
+  the same time. The default is one thread. The number of threads has no effect on the result
+  (#137)
+- `chainette-cli`: the option `--threads` sets the number of threads for `run`, `test` and `explain`. The
+  default is the number of processors (#137)
+- `chainette-server`: the option `--threads` sets the number of threads for each request. The default is 1
+  (#137)
+
 ### Changed
 
 - `chainette`: events require about half of the memory. The clones of an `Event` share their content,

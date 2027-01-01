@@ -48,7 +48,7 @@ fn main() -> ExitCode {
 }
 
 fn serve(arguments: Arguments) -> Result<(), String> {
-    let rule_sets = RuleSets::load(&arguments.rule_sets, arguments.limits.max_comparisons)?;
+    let rule_sets = RuleSets::load(&arguments.rule_sets, arguments.limits)?;
     // One further thread reads changed files while all evaluations are active.
     let runtime = Builder::new_multi_thread()
         .worker_threads(CONNECTION_THREADS)

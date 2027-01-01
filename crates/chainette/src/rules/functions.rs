@@ -13,7 +13,9 @@ type Function = Arc<dyn Fn(&[&Event]) -> bool + Send + Sync>;
 /// the relation, and returns `true` if the condition is satisfied.
 ///
 /// A function must return the same result for the same events. The number and the
-/// order of the calls are not specified.
+/// order of the calls are not specified. With
+/// [`Correlator::with_threads`](crate::Correlator::with_threads), several threads can call
+/// a function at the same time.
 ///
 /// ```
 /// use chainette::{

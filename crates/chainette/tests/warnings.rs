@@ -470,3 +470,25 @@ fn a_preferred_value_without_numbers_is_reported() {
         &["rule `r`, entry `a`: the value `degrees` is a text instead of a number (event `1`)"],
     );
 }
+
+#[test]
+fn a_later_rule_does_not_provide_the_values_of_created_events() {
+    let rules = "
+rules:
+  - { id: a, events: [{ as: x, kind: k }], emit: { kind: o, entity: x, keep: [v] } }
+  - { id: b, events: [{ as: x, kind: l }], emit: { kind: p, entity: x, keep: [v] } }
+  - { id: c, events: [{ as: x, kind: k }], emit: { kind: q, entity: x, keep: [v] } }
+";
+    let correlator = Correlator::new(RuleSet::from_yaml(rules).unwrap(), Topology::default());
+    let correlator = correlator.unwrap();
+    for threads in [1, 3] {
+        let correlator = correlator.clone().with_threads(threads);
+        let events = ["1 0 k web", "2 1 l web v=3"].map(event);
+        let report = correlator
+            .run(events, Timestamp::from_millis(60_000))
+            .unwrap();
+        let warnings = report.warnings().iter();
+        let found: Vec<(&str, usize)> = warnings.map(|one| (one.rule(), one.events())).collect();
+        assert_eq!(found, [("a", 1), ("c", 1)]);
+    }
+}

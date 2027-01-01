@@ -2,7 +2,8 @@
 
 Usage: python3 scripts/timing.py [--runs <number>] [--keep <directory>] <group>...
 
-The groups are `examples`, `events`, `entities`, `rules`, `number-of-rules` and `dense`. The script
+The groups are `examples`, `events`, `entities`, `rules`, `number-of-rules`, `dense` and `threads`.
+All groups except `threads` use one thread. The script
 creates the same synthetic events for each call. It requires the release build of
 `chainette-cli`.
 """
@@ -11,6 +12,7 @@ import argparse
 import json
 import os
 import random
+import re
 import statistics
 import subprocess
 import sys
@@ -200,10 +202,22 @@ def dense(directory: Path, events: int, key: str = "") -> Path:
     return directory
 
 
-def run(directory: Path) -> tuple[float, float, dict]:
+def copies(number: int) -> dict[str, str]:
+    """Copies of the rules. Each copy uses the events that its own rules create."""
+    created = set(re.findall(r"emit: { kind: (\w+)", "".join(RULES.values())))
+    pattern = re.compile(rf"\b({'|'.join(sorted(created))})\b")
+    return {
+        f"{name}-{copy}": pattern.sub(rf"\1_{copy}", rule)
+        for copy in range(number)
+        for name, rule in RULES.items()
+    }
+
+
+def run(directory: Path, threads: int = 1) -> tuple[float, float, dict]:
     """The seconds, the peak memory in megabytes and the report of one run."""
     rules = directory / "rules.yaml"
-    arguments = [COMMAND, "run", "--json", "--rules", rules if rules.exists() else directory / "rules"]
+    arguments = [COMMAND, "run", "--json", f"--threads={threads}"]
+    arguments += ["--rules", rules if rules.exists() else directory / "rules"]
     if (directory / "topology.yaml").exists():
         arguments += ["--topology", directory / "topology.yaml"]
     arguments.append(directory / "events.jsonl")
@@ -256,11 +270,31 @@ def measure(name: str, directory: Path, runs: int) -> None:
     )
 
 
+def measure_threads(name: str, directory: Path, runs: int) -> None:
+    """The time for different numbers of threads, which alternate. The reports have to be equal."""
+    numbers = (1, 2, 4, 8)
+    results = {threads: [] for threads in numbers}
+    expected = run(directory)[2]
+    for _ in range(runs):
+        for threads in numbers:
+            seconds, memory, report = run(directory, threads)
+            if report != expected:
+                sys.exit(f"{directory}: the report differs with {threads} threads")
+            results[threads].append((seconds, memory))
+    for threads, measured in results.items():
+        seconds, memory = zip(*measured)
+        print(
+            f"| {name} | {threads} | {statistics.median(seconds):.3f} s "
+            f"| {min(seconds):.3f} to {max(seconds):.3f} s | {statistics.median(memory):.0f} MB |",
+            flush=True,
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Measure the time and the peak memory of `chainette run`.")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--keep", type=Path, help="new directory for the created files")
-    groups = ["examples", "events", "entities", "rules", "number-of-rules", "dense"]
+    groups = ["examples", "events", "entities", "rules", "number-of-rules", "dense", "threads"]
     parser.add_argument("groups", nargs="+", choices=groups)
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
@@ -274,6 +308,13 @@ def main() -> None:
                     others = {f"other-{n}": OTHER_RULE.replace("#", str(n)) for n in range(number)}
                     directory = workload(base / f"others-{number}", 20_000, 500, {**RULES, **others})
                     measure_check(f"{len(RULES) + number:,}", directory, arguments.runs)
+                continue
+            if group == "threads":
+                print("| Rules | Threads | Time | Range | Peak memory |")
+                print("|---|---|---|---|---|")
+                for number, events in ((1, 100_000), (20, 20_000), (100, 20_000)):
+                    directory = workload(base / f"threads-{number}", events, 500, copies(number))
+                    measure_threads(f"{number * len(RULES):,}", directory, arguments.runs)
                 continue
             print("| Workload | Events | Time (range) | Peak memory | Incidents | Created events | Skipped rules |")
             print("|---|---|---|---|---|---|---|")

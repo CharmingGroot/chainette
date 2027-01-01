@@ -1103,6 +1103,23 @@ impl RuleSet {
         &self.settings
     }
 
+    /// Returns for each rule the number of first rules that contain all rules that create its
+    /// events.
+    pub(crate) fn creators_end(&self) -> Vec<usize> {
+        let mut ends: BTreeMap<&str, usize> = BTreeMap::new();
+        for (position, rule) in self.rules.iter().enumerate() {
+            if let Outcome::Emit { kind, .. } = &rule.outcome {
+                ends.insert(kind, position + 1);
+            }
+        }
+        let end = |rule: &Rule| {
+            let kinds = rule.patterns.iter().flat_map(|pattern| &pattern.kinds);
+            let ends = kinds.filter_map(|kind| ends.get(kind.as_str()));
+            ends.copied().max().unwrap_or(0)
+        };
+        self.rules.iter().map(end).collect()
+    }
+
     /// Returns the previous rules of the group that contains the rule.
     pub(crate) fn previous(&self, rule: &Rule) -> impl Iterator<Item = &Rule> {
         let ids = self.previous.get(&rule.id).into_iter().flatten();

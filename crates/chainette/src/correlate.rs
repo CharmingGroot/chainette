@@ -1,5 +1,6 @@
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::budget::Budget;
 use crate::causes::{Graph, Group};
@@ -7,7 +8,7 @@ use crate::delay::Delays;
 use crate::ids::{self, Ids};
 use crate::indexed::IndexedEvents;
 use crate::matched::{self, LastWith, Matched, Visited};
-use crate::matching::{self, Ignored, Match, Settings, SilentMatch};
+use crate::matching::{self, Evaluated, Ignored, Match, Settings, SilentMatch};
 use crate::once::{self, Once};
 use crate::rules::{Base, Period, Thousandths};
 use crate::select::contains_alone;
@@ -15,8 +16,11 @@ use crate::{
     Cause, Disabled, Errors, Event, EventError, Exception, Excluded, Finding, IgnoredValue,
     Incident, Link, Number, Outcome, Pattern, Pending, Preference, Provisional, Quantity, Report,
     Rule, RuleError, RuleSet, SkipReason, Skipped, TimeSpan, Timestamp, Topology, Value, Warning,
-    warnings,
+    threads, warnings,
 };
+
+/// The number of rules that are evaluated for each thread before their results are added.
+const RULES_FOR_EACH_THREAD: usize = 4;
 
 /// Applies a [`RuleSet`] to events, using a [`Topology`].
 ///
@@ -51,6 +55,7 @@ pub struct Correlator {
     pub(crate) rules: RuleSet,
     pub(crate) topology: Topology,
     max_comparisons: u64,
+    threads: usize,
     skips_invalid_events: bool,
 }
 
@@ -95,6 +100,7 @@ impl Correlator {
             rules,
             topology,
             max_comparisons: Self::DEFAULT_MAX_COMPARISONS,
+            threads: 1,
             skips_invalid_events: false,
         })
     }
@@ -112,6 +118,23 @@ impl Correlator {
     /// group by [`Limit::peers`](crate::Limit::peers) are not counted.
     pub fn with_max_comparisons(mut self, comparisons: u64) -> Self {
         self.max_comparisons = comparisons;
+        self
+    }
+
+    /// Sets the number of threads that evaluate the rules. The default is 1, and 0 has the same
+    /// effect as 1.
+    ///
+    /// Rules that do not use the events of each other are evaluated at the same time. The
+    /// threads are created for an evaluation and end with it. The number of threads has no effect
+    /// on the result.
+    ///
+    /// The time decreases with many rules. It changes little if one rule requires most of it. Each
+    /// further thread requires additional memory. An application that evaluates several inputs at
+    /// the same time can keep the default.
+    /// [`available_parallelism`](std::thread::available_parallelism) returns a number for an
+    /// application with a single evaluation.
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
         self
     }
 
@@ -231,7 +254,6 @@ impl Correlator {
         let mut excluded: Vec<Excluded> = Vec::new();
         let mut in_excluded: BTreeSet<usize> = BTreeSet::new();
         let mut skipped: Vec<Skipped> = Vec::new();
-        let mut warnings: Vec<Warning> = Vec::new();
         let mut sources: Vec<Vec<Matched>> = Vec::new();
         let mut links: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut silent: BTreeSet<(SilentMatch, usize)> = BTreeSet::new();
@@ -239,40 +261,49 @@ impl Correlator {
         let mut results = Results::new();
         let mut once_by_rule: BTreeMap<String, Once> = BTreeMap::new();
         let mut provisional_bases: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+        let creators_end = self.rules.creators_end();
+        let mut evaluated: BTreeMap<usize, Result<Evaluated, u64>> = BTreeMap::new();
+        let mut created_by: Vec<(&Rule, Range<usize>)> = Vec::new();
         for (position, rule) in self.rules.rules().iter().enumerate() {
             let sources_skipped = self.skipped_sources(rule, &skipped);
-            let previous = self.previous(rule, &delays);
-            let budget = Budget::new(self.max_comparisons);
-            let settings = Settings {
-                ignored: &ignored,
-                functions: &self.rules.functions,
-                topology: &self.topology,
-                delays: &delays,
-                as_of,
-                budget: &budget,
-            };
-            let mut skip = |reason, required_comparisons| {
-                skipped.push(Skipped {
-                    rule: rule.id.clone(),
-                    version: rule.version,
-                    reason,
-                    required_comparisons,
-                });
+            let skip = |reason, required_comparisons| Skipped {
+                rule: rule.id.clone(),
+                version: rule.version,
+                reason,
+                required_comparisons,
             };
             if !sources_skipped.is_empty() {
-                skip(SkipReason::SkippedRules(sources_skipped), None);
+                skipped.push(skip(SkipReason::SkippedRules(sources_skipped), None));
+                evaluated.remove(&position);
                 continue;
             }
-            let (found, undecided) =
-                matching::decided_and_undecided_matches(rule, &events, settings);
-            let without_event = matching::silent_matches(rule, &events, &found, settings);
-            if budget.is_exceeded() {
-                let limit = self.max_comparisons;
-                let required = matching::required_comparisons(rule, &events, settings, limit);
-                let required = required.max(budget.used());
-                skip(SkipReason::MaxComparisons(limit), Some(required));
-                continue;
+            if !evaluated.contains_key(&position) {
+                let is_waiting = |other: usize| !evaluated.contains_key(&other);
+                let rules = self.independent_rules(position, &creators_end, &skipped, is_waiting);
+                let results = threads::map(self.threads, &rules, |&rule| {
+                    let budget = Budget::new(self.max_comparisons);
+                    let settings = Settings {
+                        ignored: &ignored,
+                        functions: &self.rules.functions,
+                        topology: &self.topology,
+                        delays: &delays,
+                        as_of,
+                        budget: &budget,
+                    };
+                    matching::evaluate(&self.rules.rules()[rule], &events, settings)
+                });
+                evaluated.extend(rules.into_iter().zip(results));
             }
+            let (found, undecided, without_event) = match evaluated.remove(&position) {
+                Some(Ok(of_rule)) => (of_rule.decided, of_rule.undecided, of_rule.silent),
+                Some(Err(required)) => {
+                    let limit = self.max_comparisons;
+                    skipped.push(skip(SkipReason::MaxComparisons(limit), Some(required)));
+                    continue;
+                }
+                None => continue,
+            };
+            let previous = self.previous(rule, &delays);
             let mut visited_in_excluded = Visited::default();
             let mut once = Once::default();
             let mut found: Vec<Match> = found.into_iter().collect();
@@ -315,13 +346,7 @@ impl Correlator {
                 undecided.retain(|found| once.conflict(rule, &found.events).is_none());
                 pending.extend(undecided.iter().map(|found| waiting(rule, found, &events)));
                 once_by_rule.insert(rule.id.clone(), once);
-                warnings.extend(warnings::warnings(
-                    &self.rules,
-                    rule,
-                    &events,
-                    events.len(),
-                    &self.topology,
-                ));
+                created_by.push((rule, events.len()..events.len()));
                 continue;
             }
             let applied_to = events.len();
@@ -439,14 +464,12 @@ impl Correlator {
             }
             provisional_bases.insert(&rule.id, bases);
             once_by_rule.insert(rule.id.clone(), once);
-            warnings.extend(warnings::warnings(
-                &self.rules,
-                rule,
-                &events,
-                applied_to,
-                &self.topology,
-            ));
+            created_by.push((rule, applied_to..events.len()));
         }
+        let of_rules = threads::map(self.threads, &created_by, |(rule, created)| {
+            warnings::warnings(&self.rules, rule, &events, created.clone(), &self.topology)
+        });
+        let mut warnings: Vec<Warning> = of_rules.into_iter().flatten().collect();
         pending.sort_unstable();
         for group in self.rules.unique() {
             let rules = group.iter().filter_map(|id| self.rules.rule(id));
@@ -569,6 +592,32 @@ impl Correlator {
                 })
             })
             .collect()
+    }
+
+    /// Returns the positions of the rule at `position` and of further rules that can be evaluated
+    /// before the results of the rule are added. Their number is limited, because the results of
+    /// the further rules remain in memory until their events are added.
+    fn independent_rules(
+        &self,
+        position: usize,
+        creators_end: &[usize],
+        skipped: &[Skipped],
+        is_waiting: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        let rules = self.rules.rules();
+        let is_independent = |&other: &usize| {
+            other == position
+                || creators_end[other] <= position
+                    && is_waiting(other)
+                    && self.skipped_sources(&rules[other], skipped).is_empty()
+        };
+        let most = if self.threads > 1 {
+            self.threads.saturating_mul(RULES_FOR_EACH_THREAD)
+        } else {
+            1
+        };
+        let positions = (position..rules.len()).filter(is_independent);
+        positions.take(most).collect()
     }
 
     /// Returns the ids of the skipped rules that create events for the rule or precede it

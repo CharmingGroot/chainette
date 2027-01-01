@@ -9,7 +9,9 @@ mod input;
 mod output;
 
 use std::io::{self, ErrorKind, Write};
+use std::num::NonZeroUsize;
 use std::process::ExitCode;
+use std::thread::available_parallelism;
 
 use arguments::{Arguments, Command};
 use chainette::{
@@ -271,6 +273,8 @@ fn correlator(arguments: &Arguments) -> std::result::Result<(Correlator, Vec<Rul
         Some(comparisons) => correlator.with_max_comparisons(comparisons),
         None => correlator,
     };
+    let threads = arguments.threads.or_else(|| available_parallelism().ok());
+    let correlator = correlator.with_threads(threads.map_or(1, NonZeroUsize::get));
     let correlator = if arguments.skip_invalid {
         correlator.skip_invalid_events()
     } else {

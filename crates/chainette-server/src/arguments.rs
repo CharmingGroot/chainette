@@ -42,6 +42,8 @@ Options:
   --max-comparisons <number>
                            Skip each rule that requires more comparisons. The
                            default is 1000000
+  --threads <number>       Number of threads that evaluate the rules for each request.
+                           It has no effect on the result. The default is 1
   --timeout <seconds>      Time limit of a request. The default is 30
   --help                   Print this text
   --version                Print the version
@@ -66,6 +68,7 @@ pub struct Limits {
     pub max_body_bytes: usize,
     pub max_requests: usize,
     pub max_comparisons: u64,
+    pub threads: usize,
     pub timeout: Duration,
 }
 
@@ -97,7 +100,8 @@ impl Arguments {
                 "--help" | "-h" => return Ok(Action::Help),
                 "--version" | "-V" => return Ok(Action::Version),
                 "--rules" | "--topology" | "--settings" | "--reload" | "--listen"
-                | "--max-body-bytes" | "--max-requests" | "--max-comparisons" | "--timeout" => {}
+                | "--max-body-bytes" | "--max-requests" | "--max-comparisons" | "--threads"
+                | "--timeout" => {}
                 _ if option.starts_with('-') => return Err(format!("unknown option `{option}`")),
                 _ => return Err(format!("unexpected argument `{text}`")),
             }
@@ -144,6 +148,7 @@ impl Arguments {
             max_body_bytes: number(&single, "--max-body-bytes", 64 << 20)?,
             max_requests: number(&single, "--max-requests", processors.min(MAX_REQUESTS))?,
             max_comparisons: number(&single, "--max-comparisons", 1_000_000)?,
+            threads: number(&single, "--threads", 1)?,
             timeout: Duration::from_secs(number(&single, "--timeout", 30)?),
         };
         if limits.max_requests > MAX_REQUESTS {

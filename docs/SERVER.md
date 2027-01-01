@@ -124,6 +124,7 @@ The service does not start if a rule set is invalid.
 | `--max-body-bytes <number>` | 67108864 | largest request body |
 | `--max-requests <number>` | number of processors | largest number of simultaneous evaluations, up to 1024 |
 | `--max-comparisons <number>` | 1000000 | skips each rule that requires more comparisons |
+| `--threads <number>` | 1 | number of threads that evaluate the rules for each request. It has no effect on the result |
 | `--timeout <seconds>` | 30 | time limit of a request, from the header to the end of the evaluation |
 
 The same rules can be used with several names and different settings:
@@ -133,6 +134,10 @@ chainette-server --rules south=rules --rules north=rules --settings north=north.
 ```
 
 A request cannot change the settings. The report contains the applied values.
+
+With `--threads`, up to `--max-requests` times `--threads` threads evaluate rules at the same
+time. A larger number reduces the time of a single request with many rules if processors are
+available.
 
 An evaluation cannot be interrupted. After the time limit, it continues until it is complete, and
 it is counted in `--max-requests` until then.

@@ -43,6 +43,7 @@ mod once;
 mod report;
 mod rules;
 mod select;
+mod threads;
 mod topology;
 mod warnings;
 

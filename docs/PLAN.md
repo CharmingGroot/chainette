@@ -137,6 +137,7 @@ A module depends only on modules in the rows above.
 | `delay` | time between a created event and the decision to create it |
 | `indexed` | events with their positions by kind and by tag, and with numbers for their values |
 | `select` | selection of events by kind, tag and value |
+| `threads` | evaluation of independent items on several threads |
 | `warnings` | conditions that events cannot satisfy because of their data, and rules that match the same event |
 | `matched` | events of a match, which refer to a common list |
 | `matching` | combinations of events that satisfy a rule |
