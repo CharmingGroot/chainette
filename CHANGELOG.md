@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.9.0 (2027-01-01)
+
 ### Added
 
 - `chainette`: the relation `{ sum: amount, of: shipment, lt: { value: amount, of: bill } }` in rule
