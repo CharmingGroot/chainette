@@ -13,8 +13,8 @@ use crate::matched::{self, Matched};
 use crate::rules::{Period, Share};
 use crate::select::Selection;
 use crate::{
-    Count, Event, Field, Functions, Number, Pattern, Quantity, Relation, Rule, TimeLimit, TimeSpan,
-    Timestamp, Topology, Value,
+    Count, Event, EventSum, EventValue, Field, Functions, Number, Operator, Pattern, Quantity,
+    Relation, Rule, TimeLimit, TimeSpan, Timestamp, Topology, Value,
 };
 
 /// Values excluded from [`Relation::Same`] and [`Relation::Shared`], by field.
@@ -100,9 +100,26 @@ pub(crate) fn undecided_matches(
 
 /// Returns `true` if later events can change the matches of the rule.
 fn can_be_undecided(rule: &Rule) -> bool {
-    rule.patterns.iter().any(|pattern| {
-        pattern.quantity == Quantity::None
-            || pattern.limits.iter().any(|limit| limit.peers.is_some())
+    let has_sum = |relation: &Relation| matches!(relation, Relation::Sum { .. });
+    rule.relations.iter().any(has_sum)
+        || rule.patterns.iter().any(|pattern| {
+            pattern.quantity == Quantity::None
+                || pattern.limits.iter().any(|limit| limit.peers.is_some())
+        })
+}
+
+/// Returns the relations that compare a sum of the pattern.
+fn sums_of<'a>(
+    rule: &'a Rule,
+    pattern: &'a Pattern,
+) -> impl Iterator<Item = (&'a EventSum, Operator, &'a EventValue)> {
+    rule.relations.iter().filter_map(|relation| match relation {
+        Relation::Sum {
+            first,
+            operator,
+            second,
+        } if first.of == pattern.name => Some((first, *operator, second)),
+        _ => None,
     })
 }
 
@@ -390,6 +407,7 @@ fn related_entities<'a>(
         | Relation::Different { .. }
         | Relation::Shared { .. }
         | Relation::Value { .. }
+        | Relation::Sum { .. }
         | Relation::Function { .. } => Vec::new(),
     };
     let mut related: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -401,6 +419,7 @@ fn related_entities<'a>(
             | Relation::Different { .. }
             | Relation::Shared { .. }
             | Relation::Value { .. }
+            | Relation::Sum { .. }
             | Relation::Function { .. } => BTreeSet::new(),
         };
         for entity in entities {
@@ -604,10 +623,13 @@ impl<'a> Search<'a> {
         for pattern in &rule.patterns {
             let is_assumed = pattern.silent && !assumed.is_empty();
             let mut counted = Numbers::new();
-            let mut keys: Vec<Numbers<(usize, Number)>> = match &pattern.quantity {
-                Quantity::Many(count) => count.sums.iter().map(|_| Numbers::new()).collect(),
+            let mut summed: Vec<&str> = match &pattern.quantity {
+                Quantity::Many(count) => count.sums.iter().map(|of| of.value.as_str()).collect(),
                 _ => Vec::new(),
             };
+            summed.extend(sums_of(rule, pattern).map(|(sum, ..)| sum.value.as_str()));
+            let mut keys: Vec<Numbers<(usize, Number)>> =
+                summed.iter().map(|_| Numbers::new()).collect();
             let selection = Selection::new(pattern, events, topology, delays, as_of);
             let period = if is_assumed {
                 Period::default()
@@ -645,6 +667,9 @@ impl<'a> Search<'a> {
                                     .all(|number| number.accepts(pattern, event));
                                 return has_numbers.then(Vec::new);
                             }
+                            Relation::Sum { second, .. } => {
+                                return second.accepts(pattern, event).then(Vec::new);
+                            }
                             _ => return Some(Vec::new()),
                         };
                         let mut found: Vec<usize> = values(event, field, topology)
@@ -658,10 +683,7 @@ impl<'a> Search<'a> {
                     })
                     .collect();
                 let record = records.of(record(event));
-                let added = match &pattern.quantity {
-                    Quantity::Many(count) => added(count, event, record, &mut keys),
-                    _ => Some(Vec::new()),
-                };
+                let added = added(&summed, event, record, &mut keys);
                 let counted = match &pattern.quantity {
                     Quantity::Many(Count {
                         distinct: Some(field),
@@ -837,6 +859,7 @@ impl<'a> Search<'a> {
                     | Relation::Different { .. }
                     | Relation::Shared { .. }
                     | Relation::Value { .. }
+                    | Relation::Sum { .. }
                     | Relation::Function { .. } => Vec::new(),
                 };
                 let reached = reached
@@ -1103,14 +1126,30 @@ impl<'a> Search<'a> {
             }
         }
         let mut reached = Vec::new();
+        let compared = self.compared_sums(pattern, count, bound);
+        let until = (!compared.is_empty()).then(|| self.decided_until(pattern, bound));
+        if until.is_some_and(|until| until > self.as_of) {
+            return Vec::new();
+        }
+        let has_sums = |group: &[&Candidate]| {
+            compared.iter().all(|&(sum, operator, number)| {
+                let added: BTreeMap<usize, f64> = group.iter().map(|one| one.added[sum]).collect();
+                let mut total = Total::default();
+                added.values().for_each(|&number| total.add(number));
+                total.compares(operator, number)
+            })
+        };
         for (values, group) in &groups {
+            if !has_sums(group) {
+                continue;
+            }
             let entities = self.required_entities(pattern, bound, chosen, (&alone, values));
             let runs = runs(Minimum { count, entities }, group);
             if !self.has_single() {
                 reached.extend(runs);
             } else if !runs.is_empty() {
                 reached.push(Run {
-                    at: runs.iter().filter_map(|run| run.at).min(),
+                    at: runs.iter().filter_map(|run| run.at).min().max(until),
                     events: runs
                         .iter()
                         .flat_map(|run| run.events.iter())
@@ -1122,6 +1161,23 @@ impl<'a> Search<'a> {
         reached
     }
 
+    /// Returns the position of each sum of the pattern that a relation compares, with the operator
+    /// and the number of the assigned event.
+    fn compared_sums(
+        &self,
+        pattern: usize,
+        count: &Count,
+        bound: &Bound<'_>,
+    ) -> Vec<(usize, Operator, f64)> {
+        let sums = sums_of(self.rule, &self.rule.patterns[pattern]);
+        let sums = (count.sums.len()..).zip(sums);
+        sums.filter_map(|(position, (_, operator, number))| {
+            let other = bound[self.position(&number.of)?]?;
+            Some((position, operator, number.number(self.event(other.index))?))
+        })
+        .collect()
+    }
+
     /// Returns `true` if the pattern has [`Pattern::max_listed_events`], and the relations and the
     /// count depend only on the properties and the time of the assigned events.
     fn is_countable(&self, pattern: usize) -> bool {
@@ -1131,6 +1187,7 @@ impl<'a> Search<'a> {
         };
         let depends_on_event = |relation: &Relation| match relation {
             Relation::Value { first, second, .. } => [&first.of, &second.of].contains(&&of.name),
+            Relation::Sum { first, .. } => first.of == of.name,
             Relation::Function { of: names, .. } => names.contains(&of.name),
             Relation::Same { of: names, .. } => {
                 let is_single = |name: &String| {
@@ -1320,13 +1377,18 @@ impl<'a> Search<'a> {
         let is_present = self.related(pattern, bound, chosen).any(|candidate| {
             !self.budget.take(1) || self.belongs(pattern, candidate, bound, chosen)
         });
+        let certain = self.decided_until(pattern, bound);
+        (!is_present && certain <= self.as_of).then_some(certain)
+    }
+
+    /// Returns the time after which no other event of the pattern can occur within the time limits.
+    fn decided_until(&self, pattern: usize, bound: &Bound<'_>) -> Timestamp {
         let (first, last) = self.window(pattern, bound);
-        let certain = if first <= last {
+        if first <= last {
             last + self.delays.of(&self.rule.patterns[pattern])
         } else {
             Timestamp::from_millis(i64::MIN)
-        };
-        (!is_present && certain <= self.as_of).then_some(certain)
+        }
     }
 
     fn belongs(
@@ -1923,10 +1985,21 @@ impl Total {
         self.sum + self.error
     }
 
+    fn reaches(&self, at_least: f64) -> bool {
+        self.compares(Operator::Gte, at_least)
+    }
+
     /// Decimal numbers such as 0.1 have no exact binary representation. The
     /// tolerance covers this difference.
-    fn reaches(&self, at_least: f64) -> bool {
-        self.get() + f64::EPSILON * (self.size.max(0.0) + at_least.abs()) >= at_least
+    fn compares(&self, operator: Operator, other: f64) -> bool {
+        let sum = self.get();
+        let tolerance = f64::EPSILON * (self.size.max(0.0) + other.abs());
+        match operator {
+            Operator::Gt => sum - tolerance > other,
+            Operator::Gte => sum + tolerance >= other,
+            Operator::Lt => sum + tolerance < other,
+            Operator::Lte => sum - tolerance <= other,
+        }
     }
 }
 
@@ -2027,13 +2100,13 @@ fn first_reached_at(minimum: Minimum<'_>, run: &[&Candidate]) -> Option<Timestam
 /// Returns the numbers that the event adds to the sums, or `None` if the event has
 /// no number for a sum. Equal numbers of one record have the same key.
 fn added(
-    count: &Count,
+    sums: &[&str],
     event: &Event,
     record: usize,
     keys: &mut [Numbers<(usize, Number)>],
 ) -> Option<Vec<(usize, f64)>> {
-    let sums = count.sums.iter().zip(keys);
-    sums.map(|(sum, keys)| match event.value(&sum.value) {
+    let sums = sums.iter().zip(keys);
+    sums.map(|(sum, keys)| match event.value(sum) {
         Some(&Value::Number(number)) => Some((keys.of((record, number)), number.get())),
         _ => None,
     })
@@ -2061,7 +2134,7 @@ pub(crate) fn sums(
     let mut group: Vec<Candidate> = Vec::new();
     for (index, event) in events.iter().enumerate() {
         let record = records.of(record(event));
-        if let Some(added) = added(&count, event, record, &mut keys) {
+        if let Some(added) = added(&[value], event, record, &mut keys) {
             group.push(Candidate {
                 index,
                 at: event.at(),

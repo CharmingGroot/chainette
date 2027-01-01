@@ -1,6 +1,6 @@
 use chainette::{
-    Count, Event, EventValue, Field, Functions, Limit, Number, Outcome, Pattern, Peers, Relation,
-    Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value, Weight,
+    Count, Event, EventSum, EventValue, Field, Functions, Limit, Number, Outcome, Pattern, Peers,
+    Relation, Rule, RuleProblem, RuleSet, TimeLimit, TimeSpan, Topology, Value, Weight,
 };
 
 const TEN_MINUTES: TimeSpan = TimeSpan::from_mins(10);
@@ -769,6 +769,65 @@ fn a_shared_value_requires_two_entries() {
     assert_eq!(
         *errors.as_slice()[0].problem(),
         RuleProblem::UnknownGroupKind("site".to_owned())
+    );
+}
+
+#[test]
+fn rejects_unsuitable_comparisons_of_sums() {
+    let relation =
+        |first: &str, second: &str| EventSum::new("v", first).lt(EventValue::new("w", second));
+    let text = |name: &str| name.to_owned();
+    let many = || Pattern::many("b", Count::at_least(1)).kind("second");
+    assert_eq!(problems(pair(a(), many()).relate(relation("b", "a"))), []);
+    let count = Count::at_least(1).sum("v", 3.0);
+    let sum = Pattern::many("b", count).kind("second");
+    assert_eq!(problems(pair(a(), sum).relate(relation("b", "a"))), []);
+    for (event, first, second, expected) in [
+        (b(), "b", "a", vec![RuleProblem::SumWithoutCount(text("b"))]),
+        (
+            Pattern::none("b").kind("second"),
+            "b",
+            "a",
+            vec![
+                RuleProblem::SumWithoutCount(text("b")),
+                RuleProblem::NoEffect(text("a")),
+            ],
+        ),
+        (
+            many(),
+            "a",
+            "b",
+            vec![RuleProblem::SumWithoutCount(text("a"))],
+        ),
+        (many(), "b", "z", vec![RuleProblem::UnknownEvent(text("z"))]),
+        (many(), "z", "a", vec![RuleProblem::UnknownEvent(text("z"))]),
+        (many(), "b", "b", vec![RuleProblem::SameEvent(text("b"))]),
+    ] {
+        let rule = pair(a(), event).relate(relation(first, second));
+        assert_eq!(problems(rule), expected, "{first} {second}");
+    }
+    let span = Count::at_least(1).within(TimeSpan::from_mins(1));
+    let within = Pattern::many("b", span).kind("second");
+    assert_eq!(
+        problems(pair(a(), within).relate(relation("b", "a"))),
+        [RuleProblem::SumWithSpan(text("b"))]
+    );
+    let other = pair(a(), many())
+        .event(Pattern::many("c", Count::at_least(2)).kind("third"))
+        .time(TimeLimit::new("a", "c", TimeSpan::from_hours(1)));
+    assert_eq!(
+        problems(other.relate(relation("b", "c"))),
+        [RuleProblem::NoSingleEvent(text("b"))]
+    );
+    let unnamed = EventSum::new("", "b").gte(EventValue::new("", "a"));
+    assert_eq!(
+        problems(pair(a(), many()).relate(unnamed)),
+        [empty("sum", Some("b")), empty("value", Some("a"))]
+    );
+    let silent = pair(a().or_silent(), many()).relate(Relation::linked("uses", "b", "a"));
+    assert_eq!(
+        problems(silent.relate(relation("b", "a"))),
+        [RuleProblem::SilentInValue(text("a"))]
     );
 }
 

@@ -9,14 +9,15 @@ user. The library contains no names from a specific domain.
 | Component | Purpose | Keys |
 |---|---|---|
 | Events | selection of events | `kind`, `kinds`, `tag`, `tags` |
-| Relation | relation between events | `same`, `different` and `shared` (entity, group kind or value), `linked`, `cut_off`, `value` |
+| Relation | relation between events | `same`, `different` and `shared` (entity, group kind or value), `linked`, `cut_off`, `value`, `sum` |
 | Time | order and time limits | `from`, `to`, `min`, `max` |
 | Comparison | number of events, numeric limits and comparison with a group | `count`, `sum`, `value`, `peers`, `span` |
 | Result | created event or causal link | `emit` or `cause` |
 
 `count: 0` requires the absence of an event. `silent: allowed` accepts a cause
 without an event. `value` compares a number with a limit, with the median of a
-group or with a number of another event.
+group or with a number of another event. `sum` compares the sum of several events
+with a minimum or with a number of another event.
 
 ```yaml
 - id: coolant-loss-overheats

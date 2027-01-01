@@ -2897,6 +2897,260 @@ rules:
     assert_eq!(run(&between, "", &events), ["x@2: 1 3", "x@3: 1 4"]);
 }
 
+#[test]
+fn a_sum_is_compared_with_a_value_of_another_event() {
+    let run = |relation: &str, entry: &str, events: &[&str]| {
+        let rules = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: b, kind: bill }}, {{ as: s, kind: shipped, {entry} }}]
+    relate: [{{ same: order, of: [b, s] }}, {relation}]
+    time: [{{ from: s, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: b }}
+"
+        );
+        let mut found = found(&run_in("{}", &rules, events, 100));
+        found.sort();
+        found
+    };
+    let events = [
+        "1 1 shipped w order=x amount=6",
+        "2 2 shipped w order=x amount=4",
+        "3 9 bill x order=x amount=10",
+        "4 1 shipped w order=y amount=3",
+        "5 2 shipped w order=y amount=3",
+        "6 9 bill y order=y amount=10",
+        "7 9 bill z order=z amount=10",
+        "8 1 shipped w order=v amount=8",
+        "9 2 shipped w order=v amount=3",
+        "10 9 bill v order=v amount=10",
+    ];
+    let one = "count: { gte: 1 }";
+    let sum = |key: &str| format!("{{ sum: amount, of: s, {key}: {{ value: amount, of: b }} }}");
+    let [equal, less, greater] = ["x@9: 3 1 2", "y@9: 6 4 5", "v@9: 10 8 9"];
+    assert_eq!(run(&sum("lt"), one, &events), [less]);
+    assert_eq!(run(&sum("lte"), one, &events), [equal, less]);
+    assert_eq!(run(&sum("gt"), one, &events), [greater]);
+    assert_eq!(run(&sum("gte"), one, &events), [greater, equal]);
+    let none: [&str; 0] = [];
+    assert_eq!(run(&sum("lt"), "count: { gte: 3 }", &events), none);
+    let both = format!("{}, {}", sum("lte"), sum("gte"));
+    assert_eq!(run(&both, one, &events), [equal]);
+    let minimum = "sum: { amount: { gte: 7 } }";
+    assert_eq!(run(&sum("lte"), minimum, &events), [equal]);
+    let other = "{ sum: pieces, of: s, gt: { value: ordered, of: b } }";
+    let pieces = [
+        "1 1 shipped w order=x pieces=2 amount=1",
+        "2 2 shipped w order=x pieces=2",
+        "3 9 bill x order=x ordered=3 pieces=9",
+    ];
+    assert_eq!(run(other, one, &pieces), ["x@9: 3 1 2"]);
+    let both = [
+        "1 1 shipped w order=x pieces=2 amount=6",
+        "2 2 shipped w order=x pieces=1 amount=4",
+        "3 9 bill x order=x amount=5",
+    ];
+    let minimum = "sum: { pieces: { gte: 3 } }";
+    assert_eq!(run(&sum("gt"), minimum, &both), ["x@9: 3 1 2"]);
+    assert_eq!(run(&sum("lt"), minimum, &both), none);
+}
+
+#[test]
+fn the_comparison_of_a_sum_waits_for_later_events() {
+    let rules = |option: &str| {
+        format!(
+            "
+rules:
+  - id: underpaid
+    events: [{{ as: i, kind: invoice }}, {{ as: p, kind: paid, count: {{ gte: 1 }} }}]
+    relate:
+      - {{ same: entity, of: [i, p] }}
+      - {{ sum: amount, of: p, lt: {{ value: amount, of: i }} }}
+    time: [{{ from: i, to: p, max: 30m }}]
+    emit: {{ kind: underpaid, entity: i }}{option}
+  - id: overpaid
+    events: [{{ as: i, kind: invoice }}, {{ as: p, kind: paid, count: {{ gte: 1 }} }}]
+    relate:
+      - {{ same: entity, of: [i, p] }}
+      - {{ sum: amount, of: p, gt: {{ value: amount, of: i }} }}
+    time: [{{ from: i, to: p, max: 30m }}]
+    emit: {{ kind: overpaid, entity: i }}{option}
+"
+        )
+    };
+    let all = [
+        "i 0 invoice a amount=10",
+        "1 5 paid a amount=6",
+        "2 20 paid a amount=4",
+        "3 30 paid a amount=3",
+        "4 31 paid a amount=50",
+    ];
+    let pending = |report: &Report| -> Vec<(String, i64)> {
+        let pending = report.pending().iter();
+        let minutes = |at: Timestamp| at.as_millis() / 60_000;
+        pending
+            .map(|one| (one.rule().to_owned(), minutes(one.until())))
+            .collect()
+    };
+    for (given, as_of, waiting) in [
+        (2, 10, Some("underpaid")),
+        (3, 20, None),
+        (4, 30, None),
+        (3, 29, None),
+    ] {
+        let report = run_in("{}", &rules(""), &all[..given], as_of);
+        let expected: Vec<String> = match given {
+            4 => vec!["a@30: i 1 2 3".to_owned()],
+            _ => Vec::new(),
+        };
+        assert_eq!(found(&report), expected, "{as_of}");
+        let waiting: Vec<(String, i64)> = waiting.iter().map(|one| ((*one).into(), 30)).collect();
+        assert_eq!(pending(&report), waiting, "{as_of}");
+    }
+    let report = run_in("{}", &rules(""), &all, 60);
+    assert_eq!(found(&report), ["a@30: i 1 2 3"]);
+    assert_eq!(report.created()[0].rule(), "overpaid");
+
+    let report = run_in("{}", &rules("\n    provisional: true"), &all[..2], 10);
+    assert!(report.created().is_empty());
+    let provisional = &report.provisional()[0];
+    assert_eq!(
+        (provisional.rule(), provisional.until()),
+        ("underpaid", minute(30))
+    );
+}
+
+#[test]
+fn a_compared_sum_contains_each_record_once_and_has_no_rounding_errors() {
+    let run = |key: &str, limit: &str, amounts: &[&str]| {
+        let rules = format!(
+            "
+rules:
+  - id: r
+    events: [{{ as: b, kind: bill }}, {{ as: s, kind: shipped, count: {{ gte: 1 }} }}]
+    relate: [{{ sum: amount, of: s, {key}: {{ value: amount, of: b }} }}]
+    time: [{{ from: s, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: b }}
+"
+        );
+        let mut events = vec![format!("b 9 bill x amount={limit}")];
+        events.extend(
+            amounts
+                .iter()
+                .enumerate()
+                .map(|(i, amount)| format!("{i} {i} shipped w {amount}")),
+        );
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
+        found(&run_in("{}", &rules, &events, 100)).join("; ")
+    };
+    for (limit, amounts) in [
+        ("0.3", vec!["amount=0.1", "amount=0.2"]),
+        ("0.8", vec!["amount=0.7", "amount=0.1"]),
+        ("1", vec!["amount=0.1"; 10]),
+        ("-0.3", vec!["amount=-0.1", "amount=-0.2"]),
+        ("0.1", vec!["amount=1.1", "amount=-1"]),
+        ("0", vec!["amount=0"]),
+    ] {
+        for (key, is_met) in [("gt", false), ("lt", false), ("gte", true), ("lte", true)] {
+            let found = run(key, limit, &amounts);
+            assert_eq!(!found.is_empty(), is_met, "{key} {limit}");
+        }
+    }
+    assert_eq!(
+        run("gt", "0.29", &["amount=0.1", "amount=0.2"]),
+        "x@9: b 0 1"
+    );
+    let copies = [
+        "amount=5 @one",
+        "amount=5 @one",
+        "amount=5 @two",
+        "amount=6 @two",
+    ];
+    assert_eq!(run("gte", "16", &copies), "x@9: b 0 1 2 3");
+    assert_eq!(run("gt", "16", &copies), "");
+    let other = ["amount=5", "amount=text", ""];
+    assert_eq!(run("lt", "6", &other), "x@9: b 0");
+    assert_eq!(run("lt", "text", &other), "");
+    assert_eq!(run("lt", "6", &other[1..]), "");
+}
+
+/// Compares the results and the pending rules with a direct calculation.
+#[test]
+fn compared_sums_agree_with_a_direct_calculation() {
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: a, kind: a }, { as: b, kind: b, count: { gte: 2 } }, { as: c, kind: c, count: 0 }]
+    relate:
+      - { same: entity, of: [a, b] }
+      - { sum: v, of: b, lt: { value: w, of: a } }
+      - { same: entity, of: [a, c] }
+    time: [{ from: a, to: b, min: -3m, max: 5m }, { from: a, to: c, max: 2m }]
+    emit: { kind: f, entity: a }
+";
+    let mut seed: u64 = 3;
+    let mut random = |limit: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % limit
+    };
+    let mut numbers = [0; 2];
+    for _ in 0..300 {
+        let events: Vec<(i64, &str, &str, i64)> = (0..14)
+            .map(|_| {
+                let kind = ["a", "b", "b", "b", "c"][random(5) as usize];
+                (
+                    random(16),
+                    kind,
+                    ["x", "y"][random(2) as usize],
+                    random(9) - 2,
+                )
+            })
+            .collect();
+        let lines: Vec<String> = (0..)
+            .zip(&events)
+            .map(|(i, (at, kind, entity, v))| format!("{i} {at} {kind} {entity} v={v} w={}", v + 4))
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let report = run_in("{}", rules, &lines, 12);
+        let (mut decided, mut waiting) = (BTreeSet::new(), BTreeSet::new());
+        for (i, &(at, _, entity, v)) in (0..).zip(&events).filter(|(_, one)| one.1 == "a") {
+            let within = |kind: &str, first: i64, last: i64| -> Vec<(i32, i64)> {
+                let all = (0..).zip(&events);
+                let of = all.filter(|(_, one)| {
+                    one.1 == kind && one.2 == entity && (at + first..=at + last).contains(&one.0)
+                });
+                of.map(|(i, one)| (i, one.3)).collect()
+            };
+            let counted = within("b", -3, 5);
+            let sum: i64 = counted.iter().map(|(_, v)| v).sum();
+            if counted.len() >= 2 && sum < v + 4 && within("c", 0, 2).is_empty() {
+                if at + 5 <= 12 {
+                    decided.insert(format!("r#{i}@{}", at + 5));
+                } else {
+                    waiting.insert(format!("{i}@{}", at + 5));
+                }
+            }
+        }
+        let minutes = |at: Timestamp| at.as_millis() / 60_000;
+        let created: BTreeSet<String> = report
+            .created()
+            .iter()
+            .map(|one| format!("{}@{}", one.event().id(), minutes(one.decided_at())))
+            .collect();
+        let pending: BTreeSet<String> = report
+            .pending()
+            .iter()
+            .map(|one| format!("{}@{}", one.events()["a"][0], minutes(one.until())))
+            .collect();
+        assert_eq!(created, decided, "{lines:?}");
+        assert_eq!(pending, waiting, "{lines:?}");
+        numbers[0] += created.len();
+        numbers[1] += pending.len();
+    }
+    assert!(numbers.iter().all(|&number| number > 50), "{numbers:?}");
+}
+
 /// Compares the results of two relations for random events, each with one of the values.
 fn agree(
     functions: &Functions,

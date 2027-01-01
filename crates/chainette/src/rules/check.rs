@@ -37,7 +37,10 @@ pub(super) fn topology(rule: &Rule, topology: &Topology) -> Vec<RuleError> {
             {
                 found.push(RuleProblem::UnknownLinkKind(kind.clone()));
             }
-            Relation::Linked { .. } | Relation::Value { .. } | Relation::Function { .. } => {}
+            Relation::Linked { .. }
+            | Relation::Value { .. }
+            | Relation::Sum { .. }
+            | Relation::Function { .. } => {}
             Relation::CutOff { kind, .. } => {
                 if !topology.has_paths(kind) {
                     found.push(RuleProblem::NoPaths(kind.clone()));
@@ -197,6 +200,10 @@ fn empty_names(rule: &Rule, found: &mut Vec<RuleProblem>) {
                     check(&number.value, "value", rule.pattern(&number.of));
                 }
             }
+            Relation::Sum { first, second, .. } => {
+                check(&first.value, "sum", rule.pattern(&first.of));
+                check(&second.value, "value", rule.pattern(&second.of));
+            }
             Relation::Function { name, .. } => check(name, "function", None),
         }
     }
@@ -334,6 +341,19 @@ fn relations(rule: &Rule, functions: &Functions, found: &mut Vec<RuleProblem>) {
                 let is_silent = |name: &&String| rule.pattern(name).is_some_and(|of| of.silent);
                 let silent = names.iter().filter(is_silent).cloned();
                 found.extend(silent.map(RuleProblem::SilentInValue));
+            }
+            Relation::Sum { first, second, .. } => {
+                compared(rule, &[first.of.clone(), second.of.clone()], found);
+                match rule.pattern(&first.of).map(|of| &of.quantity) {
+                    Some(Quantity::Many(count)) if count.within.is_some() => {
+                        found.push(RuleProblem::SumWithSpan(first.of.clone()));
+                    }
+                    None | Some(Quantity::Many(_)) => {}
+                    _ => found.push(RuleProblem::SumWithoutCount(first.of.clone())),
+                }
+                if rule.pattern(&second.of).is_some_and(|of| of.silent) {
+                    found.push(RuleProblem::SilentInValue(second.of.clone()));
+                }
             }
             Relation::Function { name, of } => {
                 if !functions.contains(name) {
@@ -507,6 +527,7 @@ fn silent(rule: &Rule, found: &mut Vec<RuleProblem>) {
             | Relation::Different { .. }
             | Relation::Shared { .. }
             | Relation::Value { .. }
+            | Relation::Sum { .. }
             | Relation::Function { .. } => false,
             Relation::Linked { from, to, .. } | Relation::CutOff { from, to, .. } => {
                 (from == name && occurs(to)) || (to == name && occurs(from))

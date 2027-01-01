@@ -395,6 +395,30 @@ fn a_comparison_of_values_without_numbers_is_reported() {
 }
 
 #[test]
+fn a_compared_sum_without_numbers_is_reported() {
+    let rule = "
+    events: [{ as: a, kind: paid }, { as: b, kind: refund, count: { gte: 1 } }]
+    relate: [{ sum: back, of: b, gt: { value: price, of: a } }]
+    time: [{ from: a, to: b, max: 10m }]
+    emit: { kind: z, entity: a }
+";
+    let paid = "1 0 paid a price=3 back=\"3\"";
+    assert_warnings(rule, &[paid, "2 1 refund a back=5", "3 1 refund a"], &[]);
+    assert_warnings(
+        rule,
+        &[
+            "1 0 paid a",
+            "2 1 refund a back=5",
+            "3 1 refund a back=\"5\"",
+        ],
+        &[
+            "rule `r`, entry `a`: no event has the value `price` (event `1`)",
+            "rule `r`, entry `b`: the value `back` is a text instead of a number (event `3`)",
+        ],
+    );
+}
+
+#[test]
 fn a_weight_without_numbers_is_reported() {
     let rules = "
 weights: [{ kind: hot, value: degrees }, { kinds: [stop, idle], value: minutes }]

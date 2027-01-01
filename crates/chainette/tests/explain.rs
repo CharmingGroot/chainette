@@ -1677,6 +1677,118 @@ rules:
     assert_eq!(failed.found(), Some("3"));
 }
 
+#[test]
+fn an_explanation_contains_the_compared_sum() {
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: i, kind: invoice }, { as: p, kind: paid, count: { gte: 1 } }]
+    relate:
+      - { sum: load, of: p, lt: { value: cost, of: i } }
+      - { same: order, of: [i, p] }
+    time: [{ from: i, to: p, max: 30m }]
+    emit: { kind: underpaid, entity: i }
+  - id: open
+    events:
+      - { as: i, kind: invoice }
+      - { as: p, kind: paid, count: { gte: 1 } }
+      - { as: c, kind: cancelled, count: 0 }
+    relate:
+      - { same: order, of: [i, p, c] }
+      - { sum: load, of: p, lt: { value: cost, of: i } }
+    time: [{ from: i, to: p, max: 30m }, { from: i, to: c, max: 30m }]
+    emit: { kind: open, entity: i }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let lines = [
+        "1 0 invoice x order=a cost=10",
+        "2 1 paid x order=a load=6.1",
+        "3 2 paid x order=a load=0.2",
+        "4 0 invoice x order=b cost=10",
+        "5 1 paid x order=b load=6",
+        "6 2 paid x order=b load=4",
+        "7 0 invoice x order=c",
+        "8 1 paid x order=c load=6",
+        "9 20 invoice x order=d cost=10",
+        "10 21 paid x order=d load=6",
+        "11 3 cancelled x order=a",
+    ];
+    let as_of = Timestamp::from_millis(40 * 60_000);
+    let explainer = correlator.explainer(lines.map(event), as_of).unwrap();
+    let explain = |events: &[&str]| {
+        let explanation = explainer.explain("r", events).unwrap();
+        let condition = explanation.conditions().last().unwrap();
+        assert_eq!(condition.condition_type(), ConditionType::Sum);
+        assert_eq!(
+            condition.requirement(),
+            "the sum of `load` of `p` < `cost` of `i`"
+        );
+        assert_eq!(condition.patterns(), ["p", "i"]);
+        let found = condition.found().unwrap_or_default().to_owned();
+        (explanation.is_match(), condition.state(), found)
+    };
+    use ConditionState::{Failed, Satisfied};
+    let text = str::to_owned;
+    for events in [&["1", "2"][..], &["3"], &["1", "2", "3"]] {
+        let found = text("the sum is 6.3, 1: `10`");
+        assert_eq!(explain(events), (true, Satisfied, found));
+    }
+    let found = text("the sum is 10, 4: `10`");
+    assert_eq!(explain(&["4", "5"]), (false, Failed, found));
+    let found = text("the sum is 6, 7: none");
+    assert_eq!(explain(&["7"]), (false, Failed, found));
+    let found = text(
+        "the sum is decided at 1970-01-01T00:50:00Z, after the end of the events at \
+         1970-01-01T00:40:00Z",
+    );
+    assert_eq!(explain(&["10"]), (false, Failed, found));
+
+    let explanation = explainer.explain("open", &["1", "2"]).unwrap();
+    assert_eq!(
+        explanation.failed().unwrap().condition_type(),
+        ConditionType::Absent
+    );
+    let mut conditions = explanation.conditions().iter();
+    let sum = conditions
+        .find(|condition| condition.condition_type() == ConditionType::Sum)
+        .unwrap();
+    assert_eq!(sum.found(), Some("the sum is 6.3, 1: `10`"));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_values_of_a_compared_sum_have_the_form_of_the_rule() {
+    use serde_json::json;
+    let rules = "
+rules:
+  - id: r
+    events: [{ as: p, kind: paid }, { as: b, kind: refund, count: { gte: 1 } }]
+    relate: [{ sum: load, of: b, lte: { value: cost, of: p } }]
+    time: [{ from: p, to: b, max: 10m }]
+    emit: { kind: z, entity: p }
+";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let lines = [
+        "1 0 paid x cost=5",
+        "2 1 refund x load=3",
+        "3 1 refund x load=4",
+    ];
+    let as_of = Timestamp::from_millis(200 * 60_000);
+    let explainer = correlator.explainer(lines.map(event), as_of).unwrap();
+    let explanation = explainer.explain("r", &["1"]).unwrap();
+    let failed = serde_json::to_value(explanation.failed().unwrap()).unwrap();
+    assert_eq!(failed["type"], "sum");
+    assert_eq!(failed["entries"], json!(["b", "p"]));
+    let expected = json!({
+        "value": "load", "of": "b", "lte": { "value": "cost", "of": "p" }
+    });
+    assert_eq!(failed["expected"], expected);
+    let found = json!({ "sum": 7.0, "values": { "1": [5.0] } });
+    assert_eq!(failed["found"], found);
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn the_values_of_a_comparison_have_the_form_of_the_rule() {

@@ -145,6 +145,11 @@ pub enum RuleProblem {
         /// The name of the value.
         value: String,
     },
+    /// [`Relation::Sum`](crate::Relation::Sum) refers to a pattern without a count for its sum.
+    SumWithoutCount(String),
+    /// [`Relation::Sum`](crate::Relation::Sum) refers to a pattern that has a count with a time
+    /// span.
+    SumWithSpan(String),
     /// The time span of a count is not positive.
     EmptySpan(String),
     /// A count or a sum requires a time span because the rule has no other pattern.
@@ -204,8 +209,8 @@ pub enum RuleProblem {
         /// The pattern.
         event: String,
     },
-    /// [`Relation::Value`](crate::Relation::Value) refers to a pattern that accepts entities
-    /// without an event.
+    /// [`Relation::Value`](crate::Relation::Value) or [`Relation::Sum`](crate::Relation::Sum)
+    /// refers to a pattern that accepts entities without an event.
     SilentInValue(String),
     /// The topology does not contain a link of this kind.
     UnknownLinkKind(String),
@@ -315,6 +320,14 @@ impl fmt::Display for RuleProblem {
             Self::InvalidSum { event, value } => write!(
                 f,
                 "the sum of `{value}` of event `{event}` requires a positive minimum"
+            ),
+            Self::SumWithoutCount(name) => write!(
+                f,
+                "a relation compares the sum of event `{name}`, which requires `count` or `sum`"
+            ),
+            Self::SumWithSpan(name) => write!(
+                f,
+                "a relation compares the sum of event `{name}`, which cannot contain `span`"
             ),
             Self::EmptySpan(name) => write!(f, "the time span of event `{name}` is not positive"),
             Self::NoSpan(name) => write!(

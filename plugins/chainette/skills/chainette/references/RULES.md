@@ -169,6 +169,7 @@ rules:
 - Negative numbers reduce the sum. The minimum must be positive.
 - Decimal numbers are added without visible rounding errors: 0.7 and 0.1 reach a
   minimum of 0.8.
+- The relation [`sum`](#sum-of-several-events) compares a sum with a value of another event.
 
 ### value
 
@@ -317,7 +318,7 @@ the key limits only the lists, and each event is compared for each result:
 - all entries of the rule have a `count` or a `sum`
 - the entry contains `sum`, `distinct` or `span`
 - `same` refers only to this entry
-- `value`, `function` or `min_percent` in `relate` refers to the entry
+- `value`, `function` or `min_percent` in `relate` refers to the entry, or `sum` adds its values
 - the entry selects created events that are not decided in the order of their time
 
 With `different`, the events are compared once for each value of the other entry.
@@ -334,6 +335,7 @@ With `different`, the events are compared once for each value of the other entry
 | `{ different: entity, of: [a, b] }` | the events occurred at different entities |
 | `{ shared: { group: site }, of: [a, b] }` | the entities have at least one group of kind `site` in common |
 | `{ value: amount, of: a, gt: { value: amount, of: b } }` | the number `amount` of `a` is greater than the number `amount` of `b` |
+| `{ sum: amount, of: a, lt: { value: amount, of: b } }` | the sum of `amount` for all events of `a` is less than the number `amount` of `b` |
 | `{ linked: uses, from: a, to: b }` | one `uses` link leads from the entity of `a` to the entity of `b` |
 | `{ linked: uses, from: a, to: b, hops: 3 }` | at most 3 `uses` links lead from the entity of `a` to the entity of `b` |
 | `{ linked: uses, from: a, to: b, min_percent: 50 }` | the events of `b` occurred at 50 percent or more of the entities to which `uses` links lead from the entity of `a` |
@@ -505,6 +507,48 @@ rules:
 - An entry with `silent: allowed` is not accepted, because its event can be missing.
 - Calculations, such as a difference or a ratio of two values, require a
   [function](#function).
+
+### sum of several events
+
+`sum` in `relate` adds the numbers of all events of one entry and compares the sum with the
+number of another event. An order can be shipped in several parts, and one bill follows. The
+following rule matches if the bill exceeds the sum of the shipped amounts:
+
+```yaml
+rules:
+  - id: billed-more-than-shipped
+    events:
+      - { as: bill, kind: billed }
+      - { as: shipment, kind: shipped, count: { gte: 1 } }
+    relate:
+      - { same: order_id, of: [bill, shipment] }
+      - { sum: amount, of: shipment, lt: { value: amount, of: bill } }
+    time:
+      - { from: shipment, to: bill, max: 30d }
+    emit: { kind: billed_more, entity: bill, keep: [order_id] }
+```
+
+| Shipped | Billed | Result |
+|---|---|---|
+| 600 and 400 | 1000 | none |
+| 600 | 1000 | `billed_more` |
+
+The relation `value` would compare each shipment separately and report both orders.
+
+- The keys `gt`, `gte`, `lt` and `lte` have the same meaning as for
+  [`value`](#value-of-two-events), with the sum as the first number.
+- The sum contains all events that satisfy the other conditions of the rule.
+- The entry of the sum requires `count` or `sum`, without `span`. The other entry has a single
+  event.
+- Without any event in the entry of the sum, the rule does not match. A rule with `count: 0`
+  reports this case.
+- The comparison is decided when the time limits have passed, because a later event can change
+  the sum. Until then, the rule is [pending](#pending-rules). In the example, no shipment can
+  follow the bill, so that the comparison is decided at the time of the bill.
+- Events without the value, and events with a text instead of a number, are not counted and
+  not added. Events with the same `source` and the same number are added once.
+- Decimal numbers are compared without visible rounding errors: the sum of 0.1 and 0.2 is not
+  greater than 0.3.
 
 ### function
 
@@ -1419,7 +1463,8 @@ events.
 
 A rule is pending if it would match without further events, but a later event can
 still prevent or change the match. This applies to a rule with `count: 0` before the end of
-its time limit, and to a rule with `peers` before the end of `within`. If the absent or
+its time limit, to a rule with the relation [`sum`](#sum-of-several-events) before the end of
+its time limit, and to a rule with `peers` before the end of `within`. If the absent, added or
 compared event is created with `at`, the rule is pending for longer. A rule in
 [`first_match`](#first_match) is pending until the previous rules are decided. Several rules
 of one list can be pending for the same event, but only one of them has a result. Each entry

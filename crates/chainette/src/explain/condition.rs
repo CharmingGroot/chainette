@@ -173,7 +173,7 @@ pub enum ConditionType {
     Function,
     /// The minimum number of events or of distinct values.
     Count,
-    /// The minimum of a sum.
+    /// The minimum of a sum, or the relation [`Relation::Sum`](crate::Relation::Sum).
     Sum,
     /// The minimum percentage of the related entities, set with
     /// [`Rule::relate_min_percent`](crate::Rule::relate_min_percent).

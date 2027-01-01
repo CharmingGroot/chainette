@@ -365,7 +365,8 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 | `value` | relation `value` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of` | `values` |
 | `function` | relation `function` | `name` | `rejected` if failed |
 | `count` | number of events or of distinct values | `gte`, `distinct`, `within_ms` | `count`, `values` |
-| `sum` | sum of a value | `value`, `gte`, `within_ms` | `sum` |
+| `sum` | minimum of a sum | `value`, `gte`, `within_ms` | `sum` |
+| `sum` | relation `sum` | `value`, `of`, and `gt`, `gte`, `lt` or `lte` with the second `value` and `of` | `sum`, and `values` of the other event, or `until` if failed before the sum is decided |
 | `min_percent` | percentage of the related entities, given as `min_percent` of a relation | `gte`, and the values of the relation | `count`, `total` |
 | `absent` | entry with `count: 0` | `kinds`, `tags`, `values` | `events` or `until` if failed |
 | `first_match` | no previous rule has a result | | `rule` and `result`, or `until` if failed |
@@ -383,7 +384,8 @@ key is omitted if the value does not exist. Durations are numbers of millisecond
 - `values` of `count` lists the distinct values, and `values` of `valid` contains the times.
 - `missing` lists for each entity at `from` the entities at `to` without a path, or the
   entities that a failure does not cut off.
-- `count` and `sum` of a failed condition are the largest numbers that a combination reaches.
+- `count` and `sum` of a failed minimum are the largest numbers that a combination reaches. `sum`
+  of a failed relation belongs to the first combination that satisfies the other conditions.
 - `count` of `min_percent` is the number of entities with an event, and `total` is the number of
   all related entities.
 - `until` is the time at which the condition can be confirmed if no further events occur.

@@ -143,6 +143,13 @@ rules:
     relate: [{ same: entity, of: [f, m] }]
     time: [{ from: f, to: m, max: 10m }]
     emit: { kind: sum, entity: f }
+  - id: total
+    events:
+      - { as: f, kind: x }
+      - { as: m, kinds: [x, y], count: { gte: 1 } LISTED }
+    relate: [{ same: entity, of: [f, m] }, { sum: v, of: m, gt: { value: v, of: f } }]
+    time: [{ from: f, to: m, max: 10m }]
+    emit: { kind: total, entity: f }
   - id: cut
     events:
       - { as: f, kind: y }
