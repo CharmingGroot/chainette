@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 41);
+    assert_eq!(rules, 42);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -339,6 +339,21 @@ fn rejects_keys_that_contradict_each_other() {
         (
             "linked: uses, from: a, to: b",
             "value: x, of: a, gt: { value: x, of: b }, lt: { value: y, of: b }",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "sum: x, of: a",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "sum: x, of: [a], gt: { value: x, of: b }",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, from: a, to: b",
+            "sum: x, value: x, of: a, gt: { value: x, of: b }",
             FileProblem::RelationForm(rule()),
         ),
         (

@@ -77,14 +77,18 @@ pub(crate) fn warnings(
             }
         }
         for relation in &rule.relations {
-            let Relation::Value { first, second, .. } = relation else {
-                continue;
-            };
-            for number in [first, second] {
-                if number.of == pattern.name {
-                    add(text_value(&selected, &number.value));
-                    add(missing(&selected, &Field::value(&number.value), topology));
+            let numbers = match relation {
+                Relation::Value { first, second, .. } => {
+                    [(&first.value, &first.of), (&second.value, &second.of)]
                 }
+                Relation::Sum { first, second, .. } => {
+                    [(&first.value, &first.of), (&second.value, &second.of)]
+                }
+                _ => continue,
+            };
+            for (value, _) in numbers.into_iter().filter(|(_, of)| **of == pattern.name) {
+                add(text_value(&selected, value));
+                add(missing(&selected, &Field::value(value), topology));
             }
         }
         for field in fields(rule, pattern) {

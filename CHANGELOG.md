@@ -16,6 +16,13 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Added
+
+- `chainette`: the relation `{ sum: amount, of: shipment, lt: { value: amount, of: bill } }` in rule
+  files, and `EventSum` and `Relation::Sum`, compare the sum of several events with a number of
+  another event. The comparison is decided when the time limits have passed. `explain` shows the
+  sum and the number (#127)
+
 ## 0.8.0 (2026-12-31)
 
 ### Added

@@ -13,8 +13,9 @@ use crate::once::Used;
 use crate::rules::{Period, Range, Share, Sum};
 use crate::select::{Comparison, Selection};
 use crate::{
-    Correlator, Count, Disabled, Errors, Event, EventError, EventValue, Exception, Field, Outcome,
-    Pattern, Provisional, Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan, Timestamp, Value,
+    Correlator, Count, Disabled, Errors, Event, EventError, EventSum, EventValue, Exception, Field,
+    Outcome, Pattern, Provisional, Quantity, Relation, Rule, Skipped, TimeLimit, TimeSpan,
+    Timestamp, Value,
 };
 
 pub use condition::{Condition, ConditionState, ConditionType, ConditionValue, Explanation};
@@ -380,7 +381,10 @@ impl<'a> Case<'a> {
                 continue;
             }
             let events = match step {
-                Step::Count(..) | Step::Sum(..) | Step::MinPercent(_) => all,
+                Step::Count(..)
+                | Step::Sum(..)
+                | Step::Relation(Relation::Sum { .. })
+                | Step::MinPercent(_) => all,
                 Step::Valid(_) if self.silent.is_some() => all,
                 _ => events,
             };
@@ -430,7 +434,7 @@ impl<'a> Case<'a> {
         let relations = self.rule.relations.iter();
         steps.extend(
             relations
-                .filter(|relation| !self.is_of_absent(relation))
+                .filter(|relation| !self.is_of_absent(relation) && !is_sum(relation))
                 .map(Step::Relation),
         );
         for pattern in present {
@@ -444,6 +448,8 @@ impl<'a> Case<'a> {
             let sums = count.sums.iter();
             steps.extend(sums.map(|sum| Step::Sum(pattern, count, sum)));
         }
+        let sums = self.rule.relations.iter().filter(|of| is_sum(of));
+        steps.extend(sums.map(Step::Relation));
         steps.extend(self.rule.shares.iter().map(Step::MinPercent));
         steps.extend(absent.into_iter().map(Step::Absent));
         if let Outcome::Emit { entity, .. } = &self.rule.outcome
@@ -484,7 +490,10 @@ impl<'a> Case<'a> {
             Relation::Shared { of, .. } | Relation::Function { of, .. } => {
                 self.has_absent(&of.iter().collect::<Vec<_>>())
             }
-            Relation::Same { .. } | Relation::Different { .. } | Relation::Value { .. } => false,
+            Relation::Same { .. }
+            | Relation::Different { .. }
+            | Relation::Value { .. }
+            | Relation::Sum { .. } => false,
         }
     }
 
@@ -959,7 +968,10 @@ impl<'a> Case<'a> {
                     found
                 }
                 Relation::Value { first, second, .. } => {
-                    self.compared_values([first, second], |name| of(name).to_vec())
+                    self.each_number([first, second], |name| of(name).to_vec())
+                }
+                Relation::Sum { first, second, .. } => {
+                    self.compared_sum(first, second, |name| of(name).to_vec())
                 }
                 Relation::Function { .. } => Found::default(),
             },
@@ -1034,6 +1046,9 @@ impl<'a> Case<'a> {
                 self.differences(&of(&limit.from), &of(&limit.to))
                     .unwrap_or_else(others)
             }
+            Step::Relation(relation @ Relation::Sum { first, second, .. }) => self
+                .other_sum(relation, (first, second), steps, assigned)
+                .unwrap_or_else(others),
             Step::Relation(relation) => self
                 .unrelated(relation, &of, &is_silent)
                 .unwrap_or_else(others),
@@ -1360,10 +1375,10 @@ impl<'a> Case<'a> {
         found.with("values", ConditionValue::Map(by_event))
     }
 
-    /// Describes the values that [`Relation::Value`] compares.
-    fn compared_values(
+    /// Lists each event with its number.
+    fn each_number<'n>(
         &self,
-        numbers: [&EventValue; 2],
+        numbers: impl IntoIterator<Item = &'n EventValue>,
         of: impl Fn(&String) -> Vec<usize>,
     ) -> Found {
         let real = self.explainer.applied.events.len();
@@ -1382,6 +1397,53 @@ impl<'a> Case<'a> {
             return found;
         }
         found.with("values", ConditionValue::Map(by_event))
+    }
+
+    /// Describes the sum and the value that [`Relation::Sum`] compares.
+    fn compared_sum(
+        &self,
+        sum: &EventSum,
+        number: &EventValue,
+        of: impl Fn(&String) -> Vec<usize>,
+    ) -> Found {
+        let events = of(&sum.of);
+        let events: Vec<&Event> = self.real(&events).collect();
+        let total = matching::sums(&events, &sum.value, None, f64::MIN);
+        let Some(&total) = total.first() else {
+            return Found::default();
+        };
+        let total = rounded(total);
+        let mut found = self.each_number([number], of);
+        let text = found.text.unwrap_or_default();
+        found.text = Some(format!("the sum is {total}, {text}"));
+        found.values.extend(sum_found(String::new(), total).values);
+        found
+    }
+
+    /// Describes the sum that does not satisfy the relation, or the time at which it is decided.
+    fn other_sum(
+        &self,
+        relation: &Relation,
+        (sum, number): (&EventSum, &EventValue),
+        steps: &[Step<'_>],
+        assigned: &[(usize, &str)],
+    ) -> Option<Found> {
+        let mut rule = self.partial(steps);
+        let end_of_time = self.given(Timestamp::from_millis(i64::MAX));
+        if let Some(found) = matching::first_match(&rule, &end_of_time, assigned) {
+            let text = format!(
+                "the sum is decided at {}, after the end of the events at {}",
+                found.at, self.explainer.as_of
+            );
+            return Some(Found::text(text).with("until", found.at));
+        }
+        rule.relations.retain(|of| of != relation);
+        let found = matching::first_match(&rule, &self.given(self.explainer.as_of), assigned)?;
+        Some(self.compared_sum(sum, number, |name| {
+            let mut patterns = rule.patterns.iter().zip(&found.events);
+            let events = patterns.find(|(pattern, _)| pattern.name == *name);
+            events.map_or_else(Vec::new, |(_, events)| events.iter().collect())
+        }))
     }
 
     /// Returns the values used for a comparison and the excluded values.
@@ -1501,8 +1563,9 @@ impl<'a> Case<'a> {
                 };
                 let has_numbers = left.iter().chain(&right).all(Option::is_some);
                 let is_satisfied = has_numbers && left.iter().flatten().all(is_accepted);
-                (!is_satisfied).then(|| self.compared_values([first, second], of))
+                (!is_satisfied).then(|| self.each_number([first, second], of))
             }
+            Relation::Sum { .. } => None,
             Relation::Function { name, of: names } => {
                 let mut given: Vec<Vec<&Event>> = vec![Vec::new()];
                 for events in names.iter().map(of) {
@@ -1715,6 +1778,19 @@ fn related(relation: &Relation) -> (ConditionType, Vec<&String>, Values) {
             expected.insert(operator.to_string(), second_value);
             (ConditionType::Value, vec![&first.of, &second.of], expected)
         }
+        Relation::Sum {
+            first,
+            operator,
+            second,
+        } => {
+            let value = |value: &String, of: &String| {
+                values([("value", Some(value.into())), ("of", Some(of.into()))])
+            };
+            let mut expected = value(&first.value, &first.of);
+            let second_value = ConditionValue::Map(value(&second.value, &second.of));
+            expected.insert(operator.to_string(), second_value);
+            (ConditionType::Sum, vec![&first.of, &second.of], expected)
+        }
         Relation::Function { name, of } => {
             let expected = values([("name", Some(name.into()))]);
             (ConditionType::Function, of.iter().collect(), expected)
@@ -1797,11 +1873,27 @@ fn describe(relation: &Relation) -> String {
             let text = |number: &EventValue| format!("`{}` of `{}`", number.value, number.of);
             format!("{} {} {}", text(first), operator.sign(), text(second))
         }
+        Relation::Sum {
+            first,
+            operator,
+            second,
+        } => format!(
+            "the sum of `{}` of `{}` {} `{}` of `{}`",
+            first.value,
+            first.of,
+            operator.sign(),
+            second.value,
+            second.of
+        ),
         Relation::Function { name, of } => {
             let of: Vec<String> = of.iter().map(|name| format!("`{name}`")).collect();
             format!("function `{name}` returns `true` for {}", of.join(", "))
         }
     }
+}
+
+fn is_sum(relation: &Relation) -> bool {
+    matches!(relation, Relation::Sum { .. })
 }
 
 fn share_found(prefix: &str, (entities, total): (usize, usize)) -> Found {
@@ -1924,6 +2016,13 @@ mod tests {
                     crate::Limit::on("v").peers(crate::Peers::new("g", 1, minutes(2)).lt(1.0)),
                 ))
                 .time(TimeLimit::new("c", "no", minutes(4))),
+            Rule::new("total", Outcome::emit("u", "a"))
+                .event(Pattern::one("a").kind("x").kind("w"))
+                .event(Pattern::many("b", Count::at_least(1)).kind("y").kind("z"))
+                .event(Pattern::none("no").kind("w"))
+                .relate(EventSum::new("v", "b").gt(EventValue::new("v", "a")))
+                .time(TimeLimit::new("a", "b", minutes(5)).min(minutes(-1)))
+                .time(TimeLimit::new("a", "no", minutes(2))),
             Rule::new("missing", Outcome::emit("n", "a"))
                 .event(Pattern::one("a").kind("m").kind("w"))
                 .event(Pattern::none("b").kind("y"))

@@ -186,7 +186,7 @@ the parameter of this name.
 | `source` | event file, explain | system that reported an event |
 | `span` | rule file | time within which the counted events occur |
 | `state` | explain | whether a condition is satisfied |
-| `sum` | explain, rule file | minimum of a sum, or its actual value |
+| `sum` | explain, rule file | minimum of a sum, its actual value, or relation: comparison of the sum of several events with a number of another event |
 | `tag` | rule file | tag that an entry selects |
 | `tags` | event file, explain, rule file | tags of an event |
 | `test` | command | compares the result with an expected result |
@@ -223,9 +223,8 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 
 `Cause`, `Changed`, `ChangedPart`, `Condition`, `ConditionState`, `ConditionType`,
 `ConditionValue`, `Correlator`, `Count`, `Diff`, `DiffError`, `Differences`, `Disabled`, `Errors`,
-`Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`, `EventValue`,
-`Exception`,
-`Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`, `FileProblem`,
+`Event`, `EventError`, `EventFile`, `EventFileError`, `EventFileProblem`, `EventSum`,
+`EventValue`, `Exception`, `Excluded`, `ExplainError`, `Explainer`, `Explanation`, `Field`, `FileError`, `FileProblem`,
 `Finding`, `Functions`, `IgnoredValue`, `Impact`, `Incident`, `Limit`, `Link`, `LinkEnd`,
 `Number`, `Operator`, `Outcome`, `Pattern`, `Peers`, `Pending`,
 `Preference`, `Provisional`, `Quantity`, `Relation`,
@@ -236,5 +235,9 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 
 ## Planned names
 
-Names that are defined in open issues are also reserved and are listed here with their place and
-the issue. There are currently no planned names.
+These names are defined in open issues and are also reserved:
+
+| Name | Place | Issue |
+|---|---|---|
+| `tolerance` | rule file | [Accept small differences in the comparison of two values](https://github.com/CharmingGroot/chainette/issues/128) |
+| `tolerance_percent` | rule file | [Accept small differences in the comparison of two values](https://github.com/CharmingGroot/chainette/issues/128) |

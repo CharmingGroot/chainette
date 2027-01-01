@@ -11,9 +11,9 @@ use serde_saphyr::Spanned;
 
 use super::{FileProblem, Position};
 use crate::{
-    Count, EventValue, Exception, Field, Limit, LinkEnd, Number, Operator, Outcome, Pattern, Peers,
-    Relation, Rule, RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp, TopologyBuilder,
-    TopologyError, Value, Weight,
+    Count, EventSum, EventValue, Exception, Field, Limit, LinkEnd, Number, Operator, Outcome,
+    Pattern, Peers, Relation, Rule, RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp,
+    TopologyBuilder, TopologyError, Value, Weight,
 };
 
 #[derive(Deserialize)]
@@ -322,6 +322,7 @@ struct RelationEntry {
     function: Option<String>,
     of: Option<Names>,
     value: Option<String>,
+    sum: Option<String>,
     gt: Option<EventValueEntry>,
     gte: Option<EventValueEntry>,
     lt: Option<EventValueEntry>,
@@ -665,6 +666,7 @@ impl RelationEntry {
             self.shared.is_some(),
             self.function.is_some(),
             self.value.is_some(),
+            self.sum.is_some(),
             self.linked.is_some(),
             self.cut_off.is_some(),
         ];
@@ -701,6 +703,9 @@ impl RelationEntry {
             }
             (Some(Names::One(of)), Some((operator, other)), None, None) => {
                 let other = EventValue::new(other.value, other.of);
+                if let Some(sum) = self.sum {
+                    return Some(EventSum::new(sum, of).compared(operator, other));
+                }
                 let first = EventValue::new(self.value?, of);
                 Some(first.compared(operator, other))
             }
