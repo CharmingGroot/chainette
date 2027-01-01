@@ -283,7 +283,7 @@ struct Values<'a>(&'a Event);
 
 impl Serialize for Values<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let values = self.0.values().iter();
+        let values = self.0.values();
         serializer.collect_map(values.map(|(name, value)| (name, Scalar(value))))
     }
 }

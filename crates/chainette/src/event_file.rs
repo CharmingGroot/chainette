@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::event::{Event, EventError, Number, Timestamp, TimestampError, Value};
+use crate::event::{Event, EventError, Number, SharedNames, Timestamp, TimestampError, Value};
 
 /// Events in JSON Lines format with their line numbers, which start at 1.
 ///
@@ -38,9 +38,10 @@ impl EventFile {
     /// Reads all lines of a text in UTF-8. A byte order mark at the beginning is ignored.
     pub fn from_json(text: &[u8]) -> Self {
         let mut file = Self::default();
+        let mut names = SharedNames::default();
         let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
         for (line, text) in (1..).zip(text.split(|&byte| byte == b'\n')) {
-            match event(text) {
+            match event(text, &mut names) {
                 Ok(Some(event)) => {
                     file.events.push(event);
                     file.lines.push(line);
@@ -195,7 +196,7 @@ struct EventEntry {
 }
 
 /// Returns the event of a line, or `None` if the line is empty.
-fn event(line: &[u8]) -> Result<Option<Event>, EventFileProblem> {
+fn event(line: &[u8], names: &mut SharedNames) -> Result<Option<Event>, EventFileProblem> {
     let line = std::str::from_utf8(line).map_err(|_| EventFileProblem::NotUtf8)?;
     if line.trim().is_empty() {
         return Ok(None);
@@ -212,10 +213,7 @@ fn event(line: &[u8]) -> Result<Option<Event>, EventFileProblem> {
     let Ok(at) = entry.at.parse::<Timestamp>() else {
         return Err(EventFileProblem::Time(entry.at));
     };
-    let mut event = Event::new(entry.id, entry.kind, entry.entity, at);
-    for tag in entry.tags {
-        event = event.with_tag(tag);
-    }
+    let mut values = BTreeMap::new();
     for (name, value) in entry.values {
         let value: Value = match value {
             serde_json::Value::String(text) => text.into(),
@@ -225,7 +223,11 @@ fn event(line: &[u8]) -> Result<Option<Event>, EventFileProblem> {
             },
             _ => return Err(EventFileProblem::ValueType(name)),
         };
-        event = event.with_value(name, value);
+        values.insert(name, value);
+    }
+    let mut event = names.event([entry.id, entry.kind, entry.entity], at, values);
+    for tag in entry.tags {
+        event = event.with_tag(tag);
     }
     Ok(Some(match entry.source {
         Some(source) => event.with_source(source),

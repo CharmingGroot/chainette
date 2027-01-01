@@ -456,7 +456,7 @@ fn findings(body: &mut String, report: &Report) {
 
 /// Returns the kind, the entity and the values of a created event.
 fn created_cell(event: &Event) -> String {
-    let values = event.values().iter();
+    let values = event.values();
     let values: Vec<String> = values
         .map(|(name, value)| format!("{} {}", escaped(name), escaped(&value.to_string())))
         .collect();

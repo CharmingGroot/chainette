@@ -213,12 +213,12 @@ impl From<&Provisional> for ResultEntry {
 
 impl From<&Event> for CreatedEntry {
     fn from(event: &Event) -> Self {
-        let values = event.values().iter().map(|(name, value)| {
+        let values = event.values().map(|(name, value)| {
             let value = match value {
                 Value::Number(number) => ValueEntry::Number(number.get()),
                 Value::Text(text) => ValueEntry::Text(text.clone()),
             };
-            (name.clone(), value)
+            (name.to_owned(), value)
         });
         Self {
             id: event.id().to_owned(),

@@ -1,10 +1,16 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::ops::{Add, Sub};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+#[cfg(feature = "json")]
+mod shared_names;
+#[cfg(feature = "json")]
+pub(crate) use shared_names::SharedNames;
 
 const DAY: i64 = 86_400_000;
 
@@ -351,14 +357,22 @@ impl From<Number> for Value {
 }
 
 /// A classified event.
+///
+/// The clones of an event share its content, so that a clone requires little memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    id: String,
-    kind: String,
-    entity: String,
     at: Timestamp,
+    content: Arc<Content>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Content {
+    id: String,
+    kind: Arc<str>,
+    entity: String,
     tags: BTreeSet<String>,
-    values: BTreeMap<String, Value>,
+    /// The values in the order of their names.
+    values: Vec<(Arc<str>, Value)>,
     source: Option<String>,
 }
 
@@ -370,49 +384,60 @@ impl Event {
         entity: impl Into<String>,
         at: Timestamp,
     ) -> Self {
-        Self {
+        let content = Content {
             id: id.into(),
-            kind: kind.into(),
+            kind: kind.into().into(),
             entity: entity.into(),
-            at,
             tags: BTreeSet::new(),
-            values: BTreeMap::new(),
+            values: Vec::new(),
             source: None,
+        };
+        Self {
+            at,
+            content: Arc::new(content),
         }
     }
 
     /// Adds a tag.
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
-        self.tags.insert(tag.into());
+        Arc::make_mut(&mut self.content).tags.insert(tag.into());
         self
     }
 
     /// Sets the value with this name.
     pub fn with_value(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.values.insert(name.into(), value.into());
+        let (name, value) = (name.into(), value.into());
+        let values = &mut Arc::make_mut(&mut self.content).values;
+        match values.binary_search_by(|(known, _)| known.as_ref().cmp(name.as_str())) {
+            Ok(position) => values[position].1 = value,
+            Err(position) => {
+                values.reserve_exact(1);
+                values.insert(position, (name.into(), value));
+            }
+        }
         self
     }
 
     /// Sets the identifier of the original record. Events with the same source
     /// are counted once.
     pub fn with_source(mut self, source: impl Into<String>) -> Self {
-        self.source = Some(source.into());
+        Arc::make_mut(&mut self.content).source = Some(source.into());
         self
     }
 
     /// Returns the id. The id is unique within a run.
     pub fn id(&self) -> &str {
-        &self.id
+        &self.content.id
     }
 
     /// Returns the kind.
     pub fn kind(&self) -> &str {
-        &self.kind
+        &self.content.kind
     }
 
     /// Returns the entity where the event occurred.
     pub fn entity(&self) -> &str {
-        &self.entity
+        &self.content.entity
     }
 
     /// Returns the time of occurrence.
@@ -422,22 +447,25 @@ impl Event {
 
     /// Returns the tags.
     pub fn tags(&self) -> &BTreeSet<String> {
-        &self.tags
+        &self.content.tags
     }
 
     /// Returns the value with this name.
     pub fn value(&self, name: &str) -> Option<&Value> {
-        self.values.get(name)
+        let values = &self.content.values;
+        let position = values.binary_search_by(|(known, _)| known.as_ref().cmp(name));
+        position.ok().map(|position| &values[position].1)
     }
 
-    /// Returns all values by name.
-    pub fn values(&self) -> &BTreeMap<String, Value> {
-        &self.values
+    /// Returns the names and the values in the order of the names.
+    pub fn values(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
+        let values = self.content.values.iter();
+        values.map(|(name, value)| (name.as_ref(), value))
     }
 
     /// Returns the identifier of the original record.
     pub fn source(&self) -> Option<&str> {
-        self.source.as_deref()
+        self.content.source.as_deref()
     }
 }
 
@@ -508,6 +536,44 @@ impl Error for EventError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clones_share_their_content_until_one_of_them_changes() {
+        let event =
+            Event::new("1", "down", "db", Timestamp::from_millis(0)).with_value("size", "s");
+        let clone = event.clone();
+        assert!(Arc::ptr_eq(&event.content, &clone.content));
+        let changed = clone.with_value("size", "m").with_tag("t").with_source("r");
+        assert_eq!(event.value("size"), Some(&"s".into()));
+        assert!(event.tags().is_empty());
+        assert_eq!(event.source(), None);
+        assert_eq!(changed.value("size"), Some(&"m".into()));
+    }
+
+    #[test]
+    fn values_are_sorted_and_the_last_value_of_a_name_applies() {
+        let event = || Event::new("1", "down", "db", Timestamp::from_millis(0));
+        let given = ["d", "b", "e", "a", "c", "b"].into_iter().zip(1..);
+        let one = given.fold(event(), |event, (name, number)| {
+            event.with_value(name, number.to_string())
+        });
+        let expected = [("a", "4"), ("b", "6"), ("c", "5"), ("d", "1"), ("e", "3")];
+        let expected = expected.map(|(name, value)| (name, Value::from(value)));
+        let found: Vec<_> = one.values().collect();
+        assert_eq!(
+            found,
+            expected.each_ref().map(|(name, value)| (*name, value))
+        );
+        for (name, value) in &expected {
+            assert_eq!(one.value(name), Some(value));
+        }
+        assert_eq!(one.value("f"), None);
+        let other = expected.into_iter().rev();
+        let other = other.fold(event(), |event, (name, value)| {
+            event.with_value(name, value)
+        });
+        assert_eq!(one, other);
+    }
 
     #[test]
     fn number_rejects_what_cannot_be_ordered() {

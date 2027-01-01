@@ -16,6 +16,14 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+### Changed
+
+- `chainette`: events require about half of the memory. The clones of an `Event` share their content,
+  the values are stored in a sorted list, and the events of an `EventFile` share the names of their
+  values and their kinds. All results are unchanged (#135)
+- `chainette`: `Event::values` returns an iterator over the names and the values in the order of the
+  names. Previously, it returned a reference to a `BTreeMap` (#135)
+
 ## 0.9.0 (2027-01-01)
 
 ### Added
