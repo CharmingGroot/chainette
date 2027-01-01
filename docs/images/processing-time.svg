@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" role="img" aria-label="Processing time by number of steps, branches and orders, with one thread and with ten threads. Steps: 5: 0.3 s and 0.2 s, 10: 0.7 s and 0.3 s, 20: 1.4 s and 0.7 s, 40: 2.9 s and 1.4 s, 80: 6.3 s and 3.2 s. Branches per step: 20: 0.4 s and 0.2 s, 50: 0.8 s and 0.3 s, 100: 1.4 s and 0.5 s, 200: 2.5 s and 0.9 s, 500: 6.1 s and 2.5 s. Orders: 1,000: 0.4 s and 0.2 s, 2,000: 0.9 s and 0.4 s, 5,000: 2.7 s and 1.0 s, 10,000: 6.5 s and 2.3 s, 20,000: 14.7 s and 5.1 s.">
+<style>text{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;fill:#57606a;font-size:12px}.s{fill:#fff}.h{fill:#1f2328;font-size:15px;font-weight:600}.v{fill:#1f2328;font-size:12px}.a{fill:#257de0}.b{fill:#f47230}.g{stroke:#d0d7de}.t{font-size:18px}@media(prefers-color-scheme:dark){text{fill:#9198a1}.s{fill:#0d1117}.h,.v{fill:#f0f6fc}.a{fill:#338ced}.b{fill:#e76624}.g{stroke:#3d444d}}</style>
+<rect class="s" width="960" height="380"/>
+<text class="h t" x="26" y="30">Processing time in seconds</text>
+<rect class="a" x="26" y="44" width="12" height="12" rx="2"/><text x="44" y="54">1 thread</text>
+<rect class="b" x="112" y="44" width="12" height="12" rx="2"/><text x="130" y="54">10 threads</text>
+<text class="h" x="26" y="88">Steps</text>
+<text x="26" y="106">20 branches per step, 1,000 orders</text>
+<line class="g" x1="26" x2="310" y1="306.5" y2="306.5"/>
+<path class="a" d="M31.4 306V304.1q0 -1.9 1.9 -1.9h18.2q1.9 0 1.9 1.9V306z"/>
+<text class="v" text-anchor="middle" x="42.4" y="296.2">0.3</text>
+<path class="b" d="M55.4 306V305.0q0 -1.0 1.0 -1.0h20.0q1.0 0 1.0 1.0V306z"/>
+<text class="v" text-anchor="middle" x="66.4" y="298.0">0.2</text>
+<text class="v" text-anchor="middle" x="54.4" y="325">5</text>
+<text text-anchor="middle" x="54.4" y="342">100</text>
+<path class="a" d="M88.2 306V302.1q0 -3.9 3.9 -3.9h14.3q3.9 0 3.9 3.9V306z"/>
+<text class="v" text-anchor="middle" x="99.2" y="292.3">0.7</text>
+<path class="b" d="M112.2 306V304.1q0 -1.9 1.9 -1.9h18.2q1.9 0 1.9 1.9V306z"/>
+<text class="v" text-anchor="middle" x="123.2" y="296.2">0.3</text>
+<text class="v" text-anchor="middle" x="111.2" y="325">10</text>
+<text text-anchor="middle" x="111.2" y="342">200</text>
+<path class="a" d="M145.0 306V293.5q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="156.0" y="283.5">1.4</text>
+<path class="b" d="M169.0 306V301.9q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="180.0" y="291.9">0.7</text>
+<text class="v" text-anchor="middle" x="168.0" y="325">20</text>
+<text text-anchor="middle" x="168.0" y="342">400</text>
+<path class="a" d="M201.8 306V275.6q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="212.8" y="265.6">2.9</text>
+<path class="b" d="M225.8 306V293.0q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="236.8" y="283.0">1.4</text>
+<text class="v" text-anchor="middle" x="224.8" y="325">40</text>
+<text text-anchor="middle" x="224.8" y="342">800</text>
+<path class="a" d="M258.6 306V235.8q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="269.6" y="225.8">6.3</text>
+<path class="b" d="M282.6 306V271.6q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="293.6" y="261.6">3.2</text>
+<text class="v" text-anchor="middle" x="281.6" y="325">80</text>
+<text text-anchor="middle" x="281.6" y="342">1,600</text>
+<text text-anchor="middle" x="168.0" y="364">second line: rules</text>
+<text class="h" x="338" y="88">Branches per step</text>
+<text x="338" y="106">6 steps, 1,000 orders</text>
+<line class="g" x1="338" x2="622" y1="306.5" y2="306.5"/>
+<path class="a" d="M343.4 306V303.6q0 -2.4 2.4 -2.4h17.3q2.4 0 2.4 2.4V306z"/>
+<text class="v" text-anchor="middle" x="354.4" y="295.3">0.4</text>
+<path class="b" d="M367.4 306V304.9q0 -1.1 1.1 -1.1h19.7q1.1 0 1.1 1.1V306z"/>
+<text class="v" text-anchor="middle" x="378.4" y="297.7">0.2</text>
+<text class="v" text-anchor="middle" x="366.4" y="325">20</text>
+<text text-anchor="middle" x="366.4" y="342">120</text>
+<path class="a" d="M400.2 306V300.2q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="411.2" y="290.2">0.8</text>
+<path class="b" d="M424.2 306V304.2q0 -1.8 1.8 -1.8h18.3q1.8 0 1.8 1.8V306z"/>
+<text class="v" text-anchor="middle" x="435.2" y="296.3">0.3</text>
+<text class="v" text-anchor="middle" x="423.2" y="325">50</text>
+<text text-anchor="middle" x="423.2" y="342">300</text>
+<path class="a" d="M457.0 306V294.0q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="468.0" y="284.0">1.4</text>
+<path class="b" d="M481.0 306V303.2q0 -2.8 2.8 -2.8h16.4q2.8 0 2.8 2.8V306z"/>
+<text class="v" text-anchor="middle" x="492.0" y="294.4">0.5</text>
+<text class="v" text-anchor="middle" x="480.0" y="325">100</text>
+<text text-anchor="middle" x="480.0" y="342">600</text>
+<path class="a" d="M513.8 306V280.9q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="524.8" y="270.9">2.5</text>
+<path class="b" d="M537.8 306V299.8q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="548.8" y="289.8">0.9</text>
+<text class="v" text-anchor="middle" x="536.8" y="325">200</text>
+<text text-anchor="middle" x="536.8" y="342">1,200</text>
+<path class="a" d="M570.6 306V238.1q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="581.6" y="228.1">6.1</text>
+<path class="b" d="M594.6 306V280.1q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="605.6" y="270.1">2.5</text>
+<text class="v" text-anchor="middle" x="593.6" y="325">500</text>
+<text text-anchor="middle" x="593.6" y="342">3,000</text>
+<text text-anchor="middle" x="480.0" y="364">second line: rules</text>
+<text class="h" x="650" y="88">Orders</text>
+<text x="650" y="106">6 steps, 20 branches per step</text>
+<line class="g" x1="650" x2="934" y1="306.5" y2="306.5"/>
+<path class="a" d="M655.4 306V303.6q0 -2.4 2.4 -2.4h17.3q2.4 0 2.4 2.4V306z"/>
+<text class="v" text-anchor="middle" x="666.4" y="295.3">0.4</text>
+<path class="b" d="M679.4 306V304.9q0 -1.1 1.1 -1.1h19.7q1.1 0 1.1 1.1V306z"/>
+<text class="v" text-anchor="middle" x="690.4" y="297.7">0.2</text>
+<text class="v" text-anchor="middle" x="678.4" y="325">1,000</text>
+<text text-anchor="middle" x="678.4" y="342">19k</text>
+<path class="a" d="M712.2 306V299.9q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="723.2" y="289.9">0.9</text>
+<path class="b" d="M736.2 306V303.7q0 -2.3 2.3 -2.3h17.4q2.3 0 2.3 2.3V306z"/>
+<text class="v" text-anchor="middle" x="747.2" y="295.4">0.4</text>
+<text class="v" text-anchor="middle" x="735.2" y="325">2,000</text>
+<text text-anchor="middle" x="735.2" y="342">37k</text>
+<path class="a" d="M769.0 306V278.4q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="780.0" y="268.4">2.7</text>
+<path class="b" d="M793.0 306V297.7q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="804.0" y="287.7">1.0</text>
+<text class="v" text-anchor="middle" x="792.0" y="325">5,000</text>
+<text text-anchor="middle" x="792.0" y="342">93k</text>
+<path class="a" d="M825.8 306V233.0q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="836.8" y="223.0">6.5</text>
+<path class="b" d="M849.8 306V282.5q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="860.8" y="272.5">2.3</text>
+<text class="v" text-anchor="middle" x="848.8" y="325">10,000</text>
+<text text-anchor="middle" x="848.8" y="342">187k</text>
+<path class="a" d="M882.6 306V135.4q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="893.6" y="125.4">14.7</text>
+<path class="b" d="M906.6 306V249.1q0 -4.0 4.0 -4.0h14.0q4.0 0 4.0 4.0V306z"/>
+<text class="v" text-anchor="middle" x="917.6" y="239.1">5.1</text>
+<text class="v" text-anchor="middle" x="905.6" y="325">20,000</text>
+<text text-anchor="middle" x="905.6" y="342">373k</text>
+<text text-anchor="middle" x="792.0" y="364">second line: events</text>
+</svg>

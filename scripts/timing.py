@@ -213,10 +213,12 @@ def copies(number: int) -> dict[str, str]:
     }
 
 
-def run(directory: Path, threads: int = 1) -> tuple[float, float, dict]:
+def run(directory: Path, threads: int = 1, as_of: str | None = None) -> tuple[float, float, dict]:
     """The seconds, the peak memory in megabytes and the report of one run."""
     rules = directory / "rules.yaml"
     arguments = [COMMAND, "run", "--json", f"--threads={threads}"]
+    if as_of:
+        arguments += ["--as-of", as_of]
     arguments += ["--rules", rules if rules.exists() else directory / "rules"]
     if (directory / "topology.yaml").exists():
         arguments += ["--topology", directory / "topology.yaml"]
