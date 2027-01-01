@@ -13,7 +13,7 @@ use super::{FileProblem, Position};
 use crate::{
     Count, EventSum, EventValue, Exception, Field, Limit, LinkEnd, Number, Operator, Outcome,
     Pattern, Peers, Relation, Rule, RuleSetBuilder, Setting, TimeLimit, TimeSpan, Timestamp,
-    TopologyBuilder, TopologyError, Value, Weight,
+    Tolerance, TopologyBuilder, TopologyError, Value, Weight,
 };
 
 #[derive(Deserialize)]
@@ -327,6 +327,8 @@ struct RelationEntry {
     gte: Option<EventValueEntry>,
     lt: Option<EventValueEntry>,
     lte: Option<EventValueEntry>,
+    tolerance: Option<Given<f64>>,
+    tolerance_percent: Option<Given<f64>>,
     linked: Option<String>,
     hops: Option<Given<u32>>,
     min_percent: Option<Given<u32>>,
@@ -671,8 +673,20 @@ impl RelationEntry {
             self.cut_off.is_some(),
         ];
         let hops = self.hops.map(|hops| context.value(hops));
+        let is_compared = self.value.is_some() || self.sum.is_some();
+        if self.tolerance.is_some() && self.tolerance_percent.is_some() {
+            context.both("tolerance", "tolerance_percent");
+        }
+        let absolute = self.tolerance.map(|number| context.value(number));
+        let percent = self.tolerance_percent.map(|number| context.value(number));
+        let tolerance = match (absolute, percent) {
+            (Some(number), _) => Some(Tolerance::Absolute(Number::new(number)?)),
+            (None, Some(number)) => Some(Tolerance::Percent(Number::new(number)?)),
+            (None, None) => None,
+        };
         if types.into_iter().filter(|&is_given| is_given).count() != 1
             || (hops.is_some() && self.linked.is_none())
+            || (tolerance.is_some() && !is_compared)
         {
             return None;
         }
@@ -704,10 +718,10 @@ impl RelationEntry {
             (Some(Names::One(of)), Some((operator, other)), None, None) => {
                 let other = EventValue::new(other.value, other.of);
                 if let Some(sum) = self.sum {
-                    return Some(EventSum::new(sum, of).compared(operator, other));
+                    return Some(EventSum::new(sum, of).compared(operator, other, tolerance));
                 }
                 let first = EventValue::new(self.value?, of);
-                Some(first.compared(operator, other))
+                Some(first.compared(operator, other, tolerance))
             }
             (None, None, Some(from), Some(to)) => match (self.linked, self.cut_off) {
                 (Some(kind), _) => Some(Relation::linked_within(kind, from, to, hops.unwrap_or(1))),

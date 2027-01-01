@@ -196,6 +196,8 @@ the parameter of this name.
 | `time` | explain, rule file | time limits of a rule |
 | `timeout` | service option | time limit of a request |
 | `to` | explain, rule file, topology file | end of a time limit, a relation or a link |
+| `tolerance` | rule file | accepted difference of two numbers, in the unit of the values |
+| `tolerance_percent` | rule file | accepted difference of two numbers, as a percentage of the second number |
 | `topology` | option, service option | path of the topology file, or of the directory with topology files |
 | `total` | explain | number of all related entities |
 | `type` | diff, explain, rule file | type of a rule file, of a condition or of a removal |
@@ -230,14 +232,10 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 `Preference`, `Provisional`, `Quantity`, `Relation`,
 `RemovalReason`, `Removed`, `Report`, `ReportFile`, `Rule`, `RuleError`, `RuleFile`,
 `RuleProblem`, `RuleSet`, `RuleSetBuilder`, `Setting`, `Settings`, `SkipReason`, `Skipped`, `TimeLimit`,
-`TimeSpan`, `Timestamp`, `TimestampError`, `Topology`, `TopologyBuilder`, `TopologyError`,
+`TimeSpan`, `Timestamp`, `TimestampError`, `Tolerance`, `Topology`, `TopologyBuilder`, `TopologyError`,
 `Value`, `Warning`, `WarningKind`, `Weight`
 
 ## Planned names
 
-These names are defined in open issues and are also reserved:
-
-| Name | Place | Issue |
-|---|---|---|
-| `tolerance` | rule file | [Accept small differences in the comparison of two values](https://github.com/CharmingGroot/chainette/issues/128) |
-| `tolerance_percent` | rule file | [Accept small differences in the comparison of two values](https://github.com/CharmingGroot/chainette/issues/128) |
+Names that are defined in open issues are also reserved and are listed here with their place and
+the issue. There are currently no planned names.

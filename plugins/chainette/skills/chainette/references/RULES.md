@@ -508,8 +508,8 @@ rules:
   of this entry is compared separately, and only events that satisfy the comparison are
   counted.
 - An entry with `silent: allowed` is not accepted, because its event can be missing.
-- Calculations, such as a difference or a ratio of two values, require a
-  [function](#function).
+- `tolerance` and `tolerance_percent` accept a [small difference](#tolerance). Other calculations,
+  such as the product of two values, require a [function](#function).
 
 ### sum of several events
 
@@ -553,33 +553,73 @@ The relation `value` would compare each shipment separately and report both orde
 - Decimal numbers are compared without visible rounding errors: the sum of 0.1 and 0.2 is not
   greater than 0.3.
 
+### tolerance
+
+`tolerance` and `tolerance_percent` accept a small difference in the relations `value` and `sum`, for
+example from rounding. The following rule matches if a bill exceeds the shipped amount by more
+than 2 percent:
+
+```yaml
+rules:
+  - id: billed-more-than-tolerance
+    events:
+      - { as: shipment, kind: shipped }
+      - { as: bill, kind: billed }
+    relate:
+      - { same: order_id, of: [shipment, bill] }
+      - { value: amount, of: bill, gt: { value: amount, of: shipment }, tolerance_percent: 2 }
+    time:
+      - { from: shipment, to: bill, max: 30d }
+    emit: { kind: billed_more, entity: bill, keep: [order_id] }
+```
+
+| Shipped | Billed | Result |
+|---|---|---|
+| 1000 | 1020 | none |
+| 1000 | 1021 | `billed_more` |
+
+| Key | Accepted difference |
+|---|---|
+| `tolerance` | a number in the unit of the values |
+| `tolerance_percent` | a percentage of the value in `gt` or `lt`. If this value is negative, its absolute value applies |
+
+- With `gt`, the first number must exceed the second by more than the tolerance. With `lt`, it
+  must be less than the second by more than the tolerance. A difference that is equal to the
+  tolerance is accepted, and the rule does not match.
+- The keys require `gt` or `lt`, and a relation has at most one of them. The number must not be
+  negative and can be a [setting](#settings).
+- A rule for differences in both directions requires two rules, one with `gt` and one with `lt`.
+- Decimal numbers are compared without visible rounding errors: 1.1 and 1.0 differ by 0.1, and
+  `tolerance: 0.1` accepts this difference.
+
 ### function
 
 A condition that the other relations do not support can be implemented as a Rust
 function. The rule refers to the function by name. The following rule matches if
-a refund exceeds the payment by more than 10 percent:
+a bill exceeds the number of ordered pieces multiplied by their price:
 
 ```yaml
 rules:
-  - id: refund-exceeds-tolerance
+  - id: billed-more-than-ordered
     events:
-      - { as: paid, kind: paid }
-      - { as: refund, kind: refund }
+      - { as: order, kind: ordered }
+      - { as: bill, kind: billed }
     relate:
-      - { same: order_id, of: [paid, refund] }
-      - { function: exceeds_tolerance, of: [refund, paid] }
+      - { same: order_id, of: [order, bill] }
+      - { function: exceeds_order, of: [bill, order] }
     time:
-      - { from: paid, to: refund, max: 30d }
-    emit: { kind: wrong_refund, entity: refund, keep: [order_id] }
+      - { from: order, to: bill, max: 30d }
+    emit: { kind: billed_more, entity: bill, keep: [order_id] }
 ```
 
 The application registers the function before it reads the rules:
 
 ```rust
-let functions = Functions::new().with("exceeds_tolerance", |events| {
-    let amount = |event: &Event| event.value("amount").and_then(|value| value.as_number());
-    match (amount(events[0]), amount(events[1])) {
-        (Some(first), Some(second)) => first > second * 1.1,
+let functions = Functions::new().with("exceeds_order", |events| {
+    let number = |event: &Event, name| event.value(name).and_then(|value| value.as_number());
+    let [bill, order] = [events[0], events[1]];
+    match (number(bill, "amount"), number(order, "pieces"), number(order, "price")) {
+        (Some(amount), Some(pieces), Some(price)) => amount > pieces * price,
         _ => false,
     }
 });

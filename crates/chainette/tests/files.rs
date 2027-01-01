@@ -183,7 +183,7 @@ fn every_example_in_the_reference_is_accepted() {
     let mut settings = Vec::new();
     for example in examples {
         if example.contains("rules:") {
-            let functions = Functions::new().with("exceeds_tolerance", |_| true);
+            let functions = Functions::new().with("exceeds_order", |_| true);
             let read = RuleSet::from_yaml_with(example, functions)
                 .unwrap_or_else(|e| panic!("{e}\n{example}"));
             assert_eq!(read.check_topology(&topology), Ok(()), "{example}");
@@ -196,7 +196,7 @@ fn every_example_in_the_reference_is_accepted() {
     let (_, files) =
         RuleSet::from_yaml_files([("a", settings[0]), ("b", &rule)], Functions::new()).unwrap();
     assert_eq!(files[0].name(), Some("Disk load"));
-    assert_eq!(rules, 42);
+    assert_eq!(rules, 43);
     let examples = |start: &str| {
         let mut examples = reference.split("```yaml\n").skip(1);
         let example = examples.find(|example| example.starts_with(start)).unwrap();
@@ -291,6 +291,16 @@ fn rejects_keys_that_contradict_each_other() {
             both("count: 0", "sum"),
         ),
         ("linked: uses, ", "", FileProblem::RelationForm(rule())),
+        (
+            "linked: uses, ",
+            "linked: uses, tolerance: 1, ",
+            FileProblem::RelationForm(rule()),
+        ),
+        (
+            "linked: uses, ",
+            "linked: uses, tolerance_percent: 1, ",
+            FileProblem::RelationForm(rule()),
+        ),
         (
             "linked: uses, ",
             "function: f, ",
@@ -713,6 +723,61 @@ fn errors_of(texts: &[(&str, &str)]) -> String {
     read.unwrap_err().to_string()
 }
 
+#[test]
+fn a_tolerance_requires_a_limit_without_equality() {
+    let read = |relation: &str| {
+        let text = format!(
+            "
+settings: {{ rounding: 1.5, span: 5m, below: -1 }}
+rules:
+  - id: r
+    events: [{{ as: a, kind: x }}, {{ as: b, kind: y, count: {{ gte: 1 }} }}]
+    relate: [{{ {relation} }}]
+    time: [{{ from: a, to: b, max: 1h }}]
+    emit: {{ kind: f, entity: a }}
+"
+        );
+        let errors = RuleSet::from_yaml(&text).err();
+        let errors = errors.map(|errors| errors.to_string());
+        let errors = errors
+            .as_deref()
+            .and_then(|text| text.split_once("rule `r`: "));
+        errors.map_or_else(String::new, |(_, text)| text.to_owned())
+    };
+    for first in ["value: v, of: a", "sum: v, of: b"] {
+        let other = if first.ends_with('a') { "b" } else { "a" };
+        let read = |key: &str, tolerance: &str| {
+            read(&format!(
+                "{first}, {key}: {{ value: w, of: {other} }}, {tolerance}"
+            ))
+        };
+        for tolerance in [
+            "tolerance: 0",
+            "tolerance: $rounding",
+            "tolerance_percent: 250.5",
+        ] {
+            assert_eq!(read("gt", tolerance), "");
+            assert_eq!(read("lt", tolerance), "");
+            for key in ["gte", "lte"] {
+                let expected = format!("a tolerance requires `gt` or `lt`, found `{key}`");
+                assert_eq!(read(key, tolerance), expected);
+            }
+        }
+        let expected = "`tolerance_percent` is -0.5, but must not be negative";
+        assert_eq!(read("gt", "tolerance_percent: -0.5"), expected);
+        let expected = "`tolerance` is -1, but must not be negative";
+        assert_eq!(read("lt", "tolerance: $below"), expected);
+        for tolerance in ["tolerance: 1, tolerance_percent: 1", "tolerance: $span"] {
+            assert_ne!(read("gt", tolerance), "", "{tolerance}");
+        }
+    }
+    let infinite = "value: v, of: a, gt: { value: w, of: b }, tolerance: 1e999";
+    let rule = format!(
+        "rules: [{{ id: r, events: [{{ as: a, kind: x }}, {{ as: b, kind: y }}], relate: [{{ {infinite} }}], time: [{{ from: a, to: b, max: 1h }}], cause: a }}]"
+    );
+    assert!(RuleSet::from_yaml(&rule).is_err());
+}
+
 /// Returns the first cell of each line of the table in a section of the index.
 fn forms<'a>(index: &'a str, section: &str) -> Vec<&'a str> {
     let (_, rest) = index.split_once(&format!("\n## {section}\n")).unwrap();
@@ -726,7 +791,7 @@ fn forms<'a>(index: &'a str, section: &str) -> Vec<&'a str> {
 fn every_form_in_the_index_is_accepted() {
     let index = text("../../docs/INDEX.md");
     let is_accepted = |rules: &str| {
-        let functions = Functions::new().with("exceeds_tolerance", |_| true);
+        let functions = Functions::new().with("exceeds_order", |_| true);
         RuleSet::from_yaml_with(rules, functions).is_ok()
     };
     let (one, many) = ("kind: disk_full", "kind: disk_full, count: { gte: 1 }");
@@ -812,7 +877,7 @@ fn every_form_in_the_index_is_accepted() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 49);
+    assert_eq!(checked, 51);
 }
 
 fn rule(id: &str, from: &str, to: &str) -> String {

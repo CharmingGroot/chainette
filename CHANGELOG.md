@@ -22,9 +22,17 @@ chainette is at version 0.x.
   files, and `EventSum` and `Relation::Sum`, compare the sum of several events with a number of
   another event. The comparison is decided when the time limits have passed. `explain` shows the
   sum and the number (#127)
+- `chainette`: `tolerance` and `tolerance_percent` in rule files, and `Tolerance` with
+  `gt_with_tolerance` and `lt_with_tolerance`, accept a small difference in the relations that
+  compare two values or a sum with a value. `explain` contains the tolerance (#128)
 - `docs/INDEX.md` lists all operations of the rule files, the topology files and the command with an
   example, the first version and a link to the details. The plugin for agents reads this index
   first, and then only the required sections (#130)
+
+### Changed
+
+- `chainette`: `Relation::Value` has the field `tolerance` and is non-exhaustive. Code that creates it
+  directly requires the methods of `EventValue`, and a pattern for it requires `..` (#128)
 
 ## 0.8.0 (2026-12-31)
 
