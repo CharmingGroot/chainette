@@ -5,7 +5,9 @@ simple methods. On synthetic networks, the rules find the correct cause more oft
 methods. On recordings of a Kubernetes cluster, they find it less often than the method that
 selects the first event of the same incident. In three evaluations on recordings of applications,
 they find it more often than the simple methods. In a fourth evaluation, with two applications
-that were not used for writing these rules, two of three thresholds are not reached. The tool, the
+that were not used for writing these rules, two of three thresholds are not reached. On synthetic
+records of orders, invoices and payments, the rules assign every case correctly. Each cause was
+created in only one way there, so that this result does not describe real records. The tool, the
 rules and the definitions of the metrics are in
 [`crates/chainette-eval`](../crates/chainette-eval/README.md).
 
@@ -860,3 +862,128 @@ python3 crates/chainette-eval/scripts/compare_openrca2.py \
 ```
 
 With the option `--before-fault`, `openrca2.py` converts the time before the fault.
+
+## Synthetic records of orders, invoices and payments (2027-01-01)
+
+### Data
+
+[FinRCA-Bench](https://github.com/PratikGhawate/FinRCA-AI-Bench) by Pratik Ghawate
+([article](https://arxiv.org/abs/2608.18534), commit `76c93ec`, MIT License) contains synthetic
+tables of purchase orders, invoices, approvals, payments, bank transactions and journals.
+A case is one record, such as an invoice or a payment. It either has one of 15 causes or is correct.
+Correct cases include records that look unusual, such as a payment with a bank fee that has a
+journal. The tables are not part of this repository.
+
+| Part | Cases | Use |
+|---|---|---|
+| `train` | 1,192 | writing the rules and the conversion |
+| `validation` | 416 | one check, without a change afterwards |
+| `test` | 439 | evaluation |
+| `challenge_test` | 203 | further evaluation |
+
+No vendor and no record of a case occurs in two parts.
+
+Each record of a table is one event, and the lines of a journal are one event. The conversion uses
+only the fields of one record, the approval limit of an employee and the status of a payment.
+Comparisons between records are part of the rules. The following fields state the cause or are very
+close to it, and the events do not contain them: the audit log, comments and memos, reasons for
+changes, source systems, references to duplicates, the invoice status `received`, the settlement
+status `failed` and the bank status `returned`.
+
+### Procedure
+
+1. The rules, the conversion and the thresholds were written with `train`. The thresholds were
+   defined before the cases of the other parts were read.
+2. `validation` was evaluated once. All 416 cases are correct, and nothing was changed afterwards.
+3. The hashes of the rules, the conversion, the script for the result and the program were recorded.
+4. `test` and `challenge_test` were evaluated once, with the complete tables in one run of 94,506
+   events. The rules receive neither the list of the cases nor the names of the causes.
+
+### Result
+
+The result for a case is the kind of the event that the rules create for its record. A record without
+a created event is counted as correct. At the closing date, a provisional result is used if there is
+no other result. All thresholds are reached.
+
+| Threshold for `test` | Result | |
+|---|---|---|
+| at least 90% of the cases assigned correctly | 439 of 439 (100%) | reached |
+| more often than the published rules of the dataset, with p < 0.05 in the exact McNemar test | 66 cases only with these rules, 0 only with the published rules | reached |
+| a cause for at most 5% of the correct records | 0 of 144 | reached |
+| at least 80% for each of the 15 causes | 100% for each | reached |
+
+All 203 cases of `challenge_test` are also assigned correctly. If the cases were independent, the lower
+limit of the 95% interval would be 99.2% for `test` and 98.2% for `challenge_test`.
+
+The dataset contains the results of a program with fixed rules and of a trained model for the same 439
+cases.
+
+| Cases | Number | These rules | Published rules | Published model |
+|---|---|---|---|---|
+| all | 439 | 439 | 373 (85.0%) | 419 (95.4%) |
+| with a cause | 295 | 295 | 291 (98.6%) | 287 (97.3%) |
+| correct records | 144 | 144 | 82 (56.9%) | 132 (91.7%) |
+
+- Most of the difference to the published rules is due to the correct records. For 50 of them, the
+  published rules report that the evidence is not sufficient, which is counted as incorrect. Without
+  these 50 cases, they are correct for 373 of 389.
+- For the cases with a cause, the three methods differ by at most 8 of 295.
+
+| Further measurement | `test` | `challenge_test` |
+|---|---|---|
+| cases with several results | 0 | 0 |
+| records that the dataset lists as evidence and that are part of the result | 551 of 1,050 (52.5%) | 257 of 446 (57.6%) |
+
+- Of the 499 missing records of evidence in `test`, 189 are entries of the audit log, which the rules do
+  not receive.
+- 15 of the 1,703 created events do not belong to a case of any part. They are payments for which no
+  approval reaches the amount of the invoice. The dataset does not list them.
+
+### Removed rules and changed limits
+
+- Without one rule, only cases of its own cause are assigned incorrectly. Without one of the three
+  rules `card-payment-not-in-bank`, `check-payment-not-in-bank` and `debit-above-payment`, the result
+  for `test` does not change.
+- If one limit is doubled, the results for `test` and `challenge_test` do not change.
+- If one limit is halved, the following results for `test` change:
+
+| Limit | Half | Correct cases of `test` |
+|---|---|---|
+| `ach_clearing`, time until a transfer is in the bank | 4 days | 411 |
+| `check_clearing`, time until a check is in the bank | 9 days | 416 |
+| `record_period`, longest time between related records | 300 days | 426 |
+| `price_tolerance`, accepted difference of a price | 1% | 432 |
+
+### Limits
+
+- The records were created by a generator. It creates each cause in one way, with a few variants, and
+  all parts contain the same variants. The rules were written with cases of the same generator. A
+  result of 100% shows that the rules can express these comparisons. It does not show how often they
+  are correct for real records.
+- The limits depend on the company. The clearing times and the accepted difference of 2% are based on
+  the configuration of the dataset.
+- The dataset describes purchases and payments to vendors. It does not contain settlements between a
+  marketplace and its sellers.
+- The published rules and the published model received other data. Both can use some entries of the audit
+  log.
+- The 2,250 cases are not used to evaluate changed rules.
+
+### Reproduction
+
+The evaluation used the program of the commit `d38d2a7` and the following files, which were added to this
+repository after the evaluation without a change.
+
+| File | SHA-256 |
+|---|---|
+| `scripts/finrca.py` | `ff92b4cbe0f6b800e1e722fe49785bdf261cae56e8a58c128dad1c869e6a07d8` |
+| `rules/settlement.yaml` | `ffa551b98d32e97e2bee769e9cb58100909a32a3019cea11f12d323979f13ab5` |
+| `scripts/score_finrca.py` | `74d4008dae9dfa94ac4f68f6c139f0cc817660f2d6f045b4bf3efe630d01cf7c` |
+| events created from `full` | `ee5772324d69c2c37771817ecd3965e5699a613c98923652933037143ffb30d2` |
+
+```sh
+python3 crates/chainette-eval/scripts/finrca.py <dataset>/data/benchmark/full > events.jsonl
+cargo run --release -p chainette-cli -- run --json --as-of 2026-06-30T23:59:59Z \
+  --rules crates/chainette-eval/rules/settlement.yaml events.jsonl > result.json
+python3 crates/chainette-eval/scripts/score_finrca.py \
+  <dataset>/data/benchmark/test/rca_ground_truth.jsonl result.json
+```

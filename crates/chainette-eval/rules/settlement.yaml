@@ -1,0 +1,263 @@
+settings:
+  price_tolerance: 2
+  record_period: 600d
+  duplicate_period: 365d
+  before_duplicate_period: -365d
+  ach_clearing: 7d
+  card_clearing: 7d
+  wire_clearing: 5d
+  check_clearing: 18d
+  early_debit: -10d
+  nearby_payments: 14d
+  # The nearby time in addition to the time of a check.
+  exchanged_debit: 32d
+  early_exchanged_debit: -14d
+  before_nearby_payments: -14d
+
+rules:
+  # Invoices
+  - id: invoice-entered-twice
+    events:
+      - { as: other, kind: invoice, tag: payable }
+      - { as: invoice, kind: invoice, tag: payable }
+    relate:
+      - { same: vendor, of: [other, invoice] }
+      - { same: number, of: [other, invoice] }
+      - { different: entity, of: [other, invoice] }
+    time:
+      - { from: other, to: invoice, min: $before_duplicate_period, max: $duplicate_period }
+    emit: { kind: duplicate_invoice, entity: invoice }
+
+  - id: invoice-of-another-vendor
+    events:
+      - { as: order, kind: order }
+      - { as: invoice, kind: invoice }
+    relate:
+      - { same: order, of: [order, invoice] }
+      - { different: vendor, of: [order, invoice] }
+    time:
+      - { from: order, to: invoice, max: $record_period }
+    emit: { kind: wrong_vendor, entity: invoice }
+
+  - first_match:
+      - id: more-units-than-ordered
+        events:
+          - { as: ordered, kind: order_line }
+          - { as: billed, kind: invoice_line }
+        relate:
+          - { same: order_line, of: [ordered, billed] }
+          - { value: quantity, of: billed, gt: { value: quantity, of: ordered } }
+        time:
+          - { from: ordered, to: billed, max: $record_period }
+        emit: { kind: quantity_mismatch, entity: billed }
+
+      - id: fewer-units-for-the-full-amount
+        events:
+          - { as: ordered, kind: order_line }
+          - { as: billed, kind: invoice_line }
+        relate:
+          - { same: order_line, of: [ordered, billed] }
+          - { value: quantity, of: billed, lt: { value: quantity, of: ordered } }
+          - { value: amount, of: billed, gte: { value: amount, of: ordered } }
+        time:
+          - { from: ordered, to: billed, max: $record_period }
+        emit: { kind: quantity_mismatch, entity: billed }
+
+      - id: price-above-order
+        events:
+          - { as: ordered, kind: order_line }
+          - { as: billed, kind: invoice_line }
+        relate:
+          - { same: order_line, of: [ordered, billed] }
+          - value: price
+            of: billed
+            gt: { value: price, of: ordered }
+            tolerance_percent: $price_tolerance
+        time:
+          - { from: ordered, to: billed, max: $record_period }
+        emit: { kind: price_mismatch, entity: billed }
+
+  - id: more-paid-than-billed
+    events:
+      - { as: paid, kind: allocation, tag: completed, count: { gte: 1 } }
+      - { as: invoice, kind: invoice_status }
+    relate:
+      - { same: invoice, of: [paid, invoice] }
+      - { sum: amount, of: paid, gt: { value: amount, of: invoice } }
+    time:
+      - { from: paid, to: invoice, max: $record_period }
+    emit: { kind: paid_twice, entity: invoice }
+
+  - id: paid-status-with-an-open-balance
+    events:
+      - { as: paid, kind: allocation, tags: [completed, submitted], count: { gte: 1 } }
+      - { as: invoice, kind: invoice_status, tag: paid }
+    relate:
+      - { same: invoice, of: [paid, invoice] }
+      - { sum: amount, of: paid, lt: { value: amount, of: invoice } }
+    time:
+      - { from: paid, to: invoice, max: $record_period }
+    emit: { kind: partial_payment, entity: invoice }
+
+  # Payments
+  - id: payment-without-an-invoice
+    events:
+      - { as: payment, kind: payment, tag: completed }
+      - { as: allocation, kind: allocation, count: 0 }
+    relate:
+      - { same: payment, of: [payment, allocation] }
+    time:
+      - { from: payment, to: allocation, min: -1d, max: 1d }
+    emit: { kind: payment_without_invoice, entity: payment }
+
+  - id: payment-to-a-replaced-account
+    events:
+      - { as: change, kind: account_replaced }
+      - { as: payment, kind: payment }
+    relate:
+      - { same: vendor, of: [change, payment] }
+      - { same: account, of: [change, payment] }
+    time:
+      - { from: change, to: payment, max: $record_period }
+    emit: { kind: replaced_account, entity: payment }
+
+  - first_match:
+      - id: debits-of-two-payments-exchanged
+        events:
+          - { as: payment, kind: payment, tag: completed }
+          - { as: debit, kind: bank_debit }
+          - { as: other, kind: payment, tag: completed }
+          - { as: other_debit, kind: bank_debit }
+        relate:
+          - { same: reference, of: [payment, debit] }
+          - { same: reference, of: [other, other_debit] }
+          - { same: vendor, of: [payment, other] }
+          - { different: entity, of: [payment, other] }
+          - { different: amount, of: [payment, debit] }
+          - { same: amount, of: [payment, other_debit] }
+          - { same: amount, of: [other, debit] }
+        time:
+          - { from: payment, to: other, min: $before_nearby_payments, max: $nearby_payments }
+          - { from: payment, to: debit, min: $early_exchanged_debit, max: $exchanged_debit }
+          - { from: other, to: other_debit, min: $early_exchanged_debit, max: $exchanged_debit }
+        emit: { kind: wrong_bank_match, entity: payment }
+
+      - id: ach-payment-not-in-bank
+        events:
+          - { as: payment, kind: payment, tag: ach }
+          - { as: debit, kind: bank_debit, count: 0 }
+        relate:
+          - { same: reference, of: [payment, debit] }
+        time:
+          - { from: payment, to: debit, min: $early_debit, max: $ach_clearing }
+        emit: { kind: missing_bank_debit, entity: payment }
+
+      - id: card-payment-not-in-bank
+        events:
+          - { as: payment, kind: payment, tag: virtual_card }
+          - { as: debit, kind: bank_debit, count: 0 }
+        relate:
+          - { same: reference, of: [payment, debit] }
+        time:
+          - { from: payment, to: debit, min: $early_debit, max: $card_clearing }
+        emit: { kind: missing_bank_debit, entity: payment }
+
+      - id: wire-payment-not-in-bank
+        events:
+          - { as: payment, kind: payment, tag: wire }
+          - { as: debit, kind: bank_debit, count: 0 }
+        relate:
+          - { same: reference, of: [payment, debit] }
+        time:
+          - { from: payment, to: debit, min: $early_debit, max: $wire_clearing }
+        emit: { kind: missing_bank_debit, entity: payment }
+
+      - id: check-payment-not-in-bank
+        events:
+          - { as: payment, kind: payment, tag: check }
+          - { as: debit, kind: bank_debit, count: 0 }
+        relate:
+          - { same: reference, of: [payment, debit] }
+        time:
+          - { from: payment, to: debit, min: $early_debit, max: $check_clearing }
+        emit: { kind: missing_bank_debit, entity: payment }
+
+      - id: debit-below-payment-without-a-fee
+        events:
+          - { as: payment, kind: payment, tag: completed }
+          - { as: debit, kind: bank_debit }
+          - { as: fee, kind: bank_fee_journal, count: 0 }
+        relate:
+          - { same: reference, of: [payment, debit] }
+          - { same: currency, of: [payment, debit] }
+          - { value: amount, of: debit, lt: { value: amount, of: payment } }
+          - { same: bank_transaction, of: [debit, fee] }
+        time:
+          - { from: payment, to: debit, min: $early_debit, max: $check_clearing }
+          - { from: debit, to: fee, min: $early_debit, max: 1d }
+        emit: { kind: bank_amount_mismatch, entity: payment }
+
+      - id: debit-above-payment
+        events:
+          - { as: payment, kind: payment, tag: completed }
+          - { as: debit, kind: bank_debit }
+        relate:
+          - { same: reference, of: [payment, debit] }
+          - { same: currency, of: [payment, debit] }
+          - { value: amount, of: debit, gt: { value: amount, of: payment } }
+        time:
+          - { from: payment, to: debit, min: $early_debit, max: $check_clearing }
+        emit: { kind: bank_amount_mismatch, entity: payment }
+
+  - id: journal-amount-differs-from-payment
+    events:
+      - { as: payment, kind: payment }
+      - { as: journal, kind: payment_journal }
+    relate:
+      - { same: payment, of: [payment, journal] }
+      - { different: amount, of: [payment, journal] }
+    time:
+      - { from: payment, to: journal, min: -1d, max: 62d }
+    emit: { kind: journal_mismatch, entity: payment }
+
+  - id: payment-without-final-approval
+    events:
+      - { as: payment, kind: payment, tag: completed }
+      - { as: allocation, kind: allocation }
+      - { as: invoice, kind: invoice }
+      - { as: approval, kind: approval, count: 0 }
+      - { as: automatic, kind: automatic_approval, count: 0 }
+    relate:
+      - { same: payment, of: [payment, allocation] }
+      - { same: invoice, of: [allocation, invoice] }
+      - { same: invoice, of: [invoice, approval] }
+      - { same: invoice, of: [invoice, automatic] }
+      - { value: limit, of: approval, gte: { value: amount, of: invoice } }
+    time:
+      - { from: payment, to: allocation, min: -1d, max: 1d }
+      - { from: invoice, to: payment, max: $record_period }
+      - { from: approval, to: payment, max: $record_period }
+      - { from: automatic, to: payment, max: $record_period }
+    emit: { kind: missing_approval, entity: payment }
+
+  # Journals and bank transactions
+  - id: journal-in-another-period
+    events:
+      - { as: payment, kind: payment }
+      - { as: journal, kind: payment_journal }
+    relate:
+      - { same: payment, of: [payment, journal] }
+      - { different: period, of: [payment, journal] }
+    time:
+      - { from: payment, to: journal, min: -1d, max: 62d }
+    emit: { kind: wrong_period, entity: journal }
+
+  - id: bank-debit-without-a-payment
+    events:
+      - { as: debit, kind: bank_debit }
+      - { as: payment, kind: payment, count: 0 }
+    relate:
+      - { same: reference, of: [debit, payment] }
+    time:
+      - { from: payment, to: debit, min: $early_debit, max: $check_clearing }
+    emit: { kind: missing_payment, entity: debit }
