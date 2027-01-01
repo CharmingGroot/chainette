@@ -1,7 +1,7 @@
 # Processing time
 
 This document contains the time and the peak memory of `chainette run` for the examples and for up
-to 100,000 synthetic events. 100,000 events at 500 entities within one day require 0.7 s and
+to 373,000 synthetic events. 100,000 events at 500 entities within one day require 0.7 s and
 about 200 MB with ten rules.
 
 ## Conditions
@@ -11,7 +11,8 @@ about 200 MB with ten rules.
   a file.
 - Each value is the median of 11 runs after one run that is not counted. The range contains all 11 runs.
 - The default limit of 1,000,000 comparisons for each rule applies.
-- One thread evaluates the rules, except in the section [threads](#threads).
+- One thread evaluates the rules, except in the sections [threads](#threads) and
+  [processes with many steps and branches](#processes-with-many-steps-and-branches).
 
 ## Workload
 
@@ -113,6 +114,49 @@ are the median of 5 runs and were measured on 2027-01-01 with the changes after 
   increases.
 - The processor has four fast and six slower cores, so that more than four threads add less.
 
+## Processes with many steps and branches
+
+[`scripts/stress.py`](../scripts/stress.py) creates orders that pass through several steps. In each step,
+one of several branches applies, and each branch is a rule. Examples of its conditions are a missing
+record, an amount that differs by more than a percentage, a late record, a repeated number and a
+minimum number of records. The branch of a step depends on the branch of the previous step, and its
+rule uses the event that the previous rule created. The rules of a step form a
+[`first_match`](RULES.md#first_match) group.
+
+![Processing time by number of steps, branches and orders](images/processing-time.svg)
+
+The column "several" contains the share of the steps in which more than one condition applies, so that the
+order of the rules determines the branch. The times are the median of 3 runs and were measured on
+2027-01-01 with the changes after version 0.9.0:
+
+| Steps | Branches per step | Rules | Orders | Events | Several | 1 thread | Memory | 10 threads | Memory |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 | 20 | 100 | 1,000 | 15,587 | 31% | 0.32 s | 50 MB | 0.15 s | 61 MB |
+| 10 | 20 | 200 | 1,000 | 30,468 | 32% | 0.65 s | 85 MB | 0.32 s | 101 MB |
+| 20 | 20 | 400 | 1,000 | 60,323 | 29% | 1.39 s | 159 MB | 0.68 s | 174 MB |
+| 40 | 20 | 800 | 1,000 | 114,231 | 29% | 2.90 s | 297 MB | 1.43 s | 304 MB |
+| 80 | 20 | 1,600 | 1,000 | 224,044 | 28% | 6.25 s | 554 MB | 3.24 s | 580 MB |
+| 6 | 20 | 120 | 1,000 | 18,621 | 30% | 0.40 s | 58 MB | 0.19 s | 68 MB |
+| 6 | 50 | 300 | 1,000 | 21,219 | 60% | 0.83 s | 60 MB | 0.31 s | 77 MB |
+| 6 | 100 | 600 | 1,000 | 21,671 | 66% | 1.35 s | 63 MB | 0.47 s | 84 MB |
+| 6 | 200 | 1,200 | 1,000 | 21,706 | 65% | 2.45 s | 76 MB | 0.86 s | 97 MB |
+| 6 | 500 | 3,000 | 1,000 | 20,941 | 58% | 6.06 s | 138 MB | 2.52 s | 161 MB |
+| 6 | 20 | 120 | 2,000 | 37,179 | 31% | 0.85 s | 97 MB | 0.39 s | 126 MB |
+| 6 | 20 | 120 | 5,000 | 92,937 | 31% | 2.66 s | 230 MB | 1.04 s | 314 MB |
+| 6 | 20 | 120 | 10,000 | 186,537 | 31% | 6.49 s | 523 MB | 2.32 s | 719 MB |
+| 6 | 20 | 120 | 20,000 | 372,910 | 31% | 14.71 s | 1,203 MB | 5.13 s | 1,356 MB |
+| 20 | 100 | 2,000 | 2,000 | 141,153 | 69% | 10.45 s | 321 MB | 3.57 s | 360 MB |
+| 30 | 200 | 6,000 | 1,000 | 102,721 | 64% | 13.60 s | 328 MB | 4.96 s | 362 MB |
+
+- The script calculates the expected branches from the records without the rules. In all cases, each
+  order has exactly the expected branch in each step. The records are often exactly at the limits of
+  the conditions, or one unit below or above them.
+- The data and the rules were created together for this test. It shows how many rules and dependent
+  steps can be evaluated, and not how accurate rules are for real records. The accuracy for datasets
+  of others is described in [EVALUATION.md](EVALUATION.md).
+- The time depends mainly on the number of events and on the number of rules that read the same
+  events. Each rule requires fewer than 1,000,000 comparisons, so that no rule is skipped.
+
 ## Many events at one entity
 
 All events have the same kind and occur at one entity within 20 minutes. The rule counts the
@@ -167,4 +211,6 @@ and the memory therefore no longer grow with the square of the number of events.
 ```sh
 cargo build --release -p chainette-cli
 python3 scripts/timing.py examples events entities rules number-of-rules dense threads
+python3 scripts/stress.py --threads 1 steps branches orders largest
+python3 scripts/stress.py --threads 10 steps branches orders largest
 ```

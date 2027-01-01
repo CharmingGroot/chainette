@@ -37,7 +37,7 @@ change the public API and the file formats. Each change is listed in the
 - [docs/CLI.md](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md): reference for the command line and the event files
 - [docs/SERVER.md](https://github.com/CharmingGroot/chainette/blob/main/docs/SERVER.md): reference for the HTTP service, which applications in other languages can use
 - [docs/EVALUATION.md](https://github.com/CharmingGroot/chainette/blob/main/docs/EVALUATION.md): share of correct causes for datasets with known causes
-- [docs/PERFORMANCE.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PERFORMANCE.md): time and memory for up to 100,000 events
+- [docs/PERFORMANCE.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PERFORMANCE.md): time and memory for up to 373,000 events and 6,000 rules
 - [docs/PLAN.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PLAN.md): scope and next steps
 
 ## Evaluation
@@ -75,6 +75,31 @@ result shows which comparisons the rules can express, but not their accuracy for
 
 [docs/EVALUATION.md](https://github.com/CharmingGroot/chainette/blob/main/docs/EVALUATION.md) contains
 the sources and licenses of the datasets, the thresholds, the incorrect results and the limits.
+
+## Processing time
+
+Synthetic orders pass through several steps, and in each step one of several branches applies. Each
+branch is a rule that uses the result of the previous step. The chart shows the time on an Apple M4,
+including reading the files and writing the report. In each part, only one number increases:
+
+![Processing time by number of steps, branches and orders](https://raw.githubusercontent.com/CharmingGroot/chainette/main/docs/images/processing-time.svg)
+
+| Steps | Branches per step | Rules | Orders | Events | 1 thread | 10 threads | Peak memory with 10 threads |
+|---|---|---|---|---|---|---|---|
+| 80 | 20 | 1,600 | 1,000 | 224,044 | 6.3 s | 3.2 s | 580 MB |
+| 6 | 500 | 3,000 | 1,000 | 20,941 | 6.1 s | 2.5 s | 161 MB |
+| 6 | 20 | 120 | 20,000 | 372,910 | 14.7 s | 5.1 s | 1,356 MB |
+| 20 | 100 | 2,000 | 2,000 | 141,153 | 10.5 s | 3.6 s | 360 MB |
+| 30 | 200 | 6,000 | 1,000 | 102,721 | 13.6 s | 5.0 s | 362 MB |
+
+- In all cases, each order has the expected branch in each step. A separate calculation without the
+  rules determines the expected branches.
+- The data and the rules were created for this test. It shows the possible size of an evaluation, but not
+  the accuracy of rules for real records.
+- The result is identical for each number of threads.
+
+[docs/PERFORMANCE.md](https://github.com/CharmingGroot/chainette/blob/main/docs/PERFORMANCE.md)
+contains all values, other workloads and the commands that repeat the test.
 
 ## Library
 
