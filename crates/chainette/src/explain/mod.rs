@@ -161,11 +161,8 @@ impl Explainer<'_> {
         if disabled.any(|rule| rule.id == id) {
             return Err(ExplainError::Disabled(id.to_owned()));
         }
-        let rules = self.correlator.rules.rules();
-        rules
-            .iter()
-            .find(|rule| rule.id == id)
-            .ok_or_else(|| ExplainError::UnknownRule(id.to_owned()))
+        let rule = self.correlator.rules.rule(id);
+        rule.ok_or_else(|| ExplainError::UnknownRule(id.to_owned()))
     }
 
     fn evaluate(
