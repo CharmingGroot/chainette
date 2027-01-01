@@ -281,6 +281,39 @@ incident with a cause that is neither correct nor `optional`. With the option `-
 `openrca2.py` converts only the 5 minutes before the fault. An incident in these recordings is a
 false alarm.
 
+## Synthetic records of orders, invoices and payments
+
+[FinRCA-Bench](https://github.com/PratikGhawate/FinRCA-AI-Bench) (commit `76c93ec`, MIT License) contains
+synthetic tables of purchase orders, invoices, approvals, payments, bank transactions and journals.
+The script `finrca.py` converts the tables to events, the command `chainette` applies the rules, and
+`score_finrca.py` compares the created events with the known causes.
+
+```sh
+python3 crates/chainette-eval/scripts/finrca.py <dataset>/data/benchmark/full > events.jsonl
+cargo run --release -p chainette-cli -- run --json --as-of 2026-06-30T23:59:59Z \
+  --rules crates/chainette-eval/rules/settlement.yaml events.jsonl > result.json
+python3 crates/chainette-eval/scripts/score_finrca.py \
+  <dataset>/data/benchmark/test/rca_ground_truth.jsonl result.json
+```
+
+The rules and the conversion were written with the part `train`. They do not use a topology, because the
+records refer to each other by their values, such as the number of an order or a payment reference.
+
+| Comparison | Rules |
+|---|---|
+| a line of an invoice with the line of the order | price above the order by more than 2%, other quantity |
+| an invoice with the order and with other invoices | other vendor, same number twice |
+| the sum of the payments with the amount of an invoice | paid twice, paid in part |
+| a payment with the bank transaction that has the same reference | missing on one side, other amount, two exchanged amounts |
+| a payment with its journal | other amount, other period |
+| a payment with earlier records | account that was replaced, missing approval for the amount |
+
+- The status of an invoice is the status at the closing date of the tables. It is a separate event at
+  this time.
+- The names of the causes in `score_finrca.py` are the kinds of the events that the rules create. If a
+  record has several results, the first one in the order of the script counts. This order was
+  defined with `train`.
+
 ## Metrics
 
 Each fault is compared with the incident that contains most of its events. Causes are compared

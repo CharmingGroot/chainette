@@ -68,6 +68,11 @@ selecting the entity of the first event.
   recordings. Without them, the rules are correct for 90 of 110 recordings and the first event for 89.
   For the smaller application, the rules are correct for 9 of 25 recordings and the first event for 14.
 
+Rules for a fourth domain were applied to synthetic records of orders, invoices and payments. They
+assign all 439 cases correctly. The published rules of the dataset are correct for 373 cases, and a
+trained model for 419. The generator of this dataset creates each cause in only one way, so that the
+result shows which comparisons the rules can express, but not their accuracy for real records.
+
 [docs/EVALUATION.md](https://github.com/CharmingGroot/chainette/blob/main/docs/EVALUATION.md) contains
 the sources and licenses of the datasets, the thresholds, the incorrect results and the limits.
 
