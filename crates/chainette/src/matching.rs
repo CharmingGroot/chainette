@@ -74,7 +74,7 @@ pub(crate) fn matches(
     let mut found = BTreeSet::new();
     let search = Search::new(rule, events, &[], settings);
     if search.is_possible() {
-        let _ = search.bind(0, &mut vec![None; rule.patterns.len()], &mut |one| {
+        let _ = search.bind(&mut vec![None; rule.patterns.len()], &mut |one| {
             found.insert(one);
             ControlFlow::Continue(())
         });
@@ -215,13 +215,13 @@ pub(crate) fn first_match_where(
     let silent = rule.patterns.iter().position(|pattern| pattern.silent);
     match silent.filter(|_| !assumed.is_empty()) {
         None => {
-            let _ = search.bind(0, &mut vec![None; rule.patterns.len()], &mut take);
+            let _ = search.bind(&mut vec![None; rule.patterns.len()], &mut take);
         }
         Some(silent) => {
             for cause in &search.candidates[silent] {
                 let mut bound = vec![None; rule.patterns.len()];
                 bound[silent] = Some(cause);
-                if search.bind(0, &mut bound, &mut take).is_break() {
+                if search.bind(&mut bound, &mut take).is_break() {
                     break;
                 }
             }
@@ -297,7 +297,7 @@ pub(crate) fn silent_matches(
         let mut bound = vec![None; rule.patterns.len()];
         bound[silent] = Some(cause);
         let mut found = BTreeSet::new();
-        let _ = search.bind(0, &mut bound, &mut |one| {
+        let _ = search.bind(&mut bound, &mut |one| {
             found.insert(one);
             ControlFlow::Continue(())
         });
@@ -962,23 +962,43 @@ impl<'a> Search<'a> {
             })
     }
 
+    /// Returns the pattern without an assigned event that has the fewest candidates for the
+    /// assigned events. The order of [`Search::order`] applies to equal numbers and to the
+    /// first pattern.
+    fn next_single<'s>(&'s self, bound: &Bound<'_>) -> Option<(usize, Related<'s>)> {
+        let mut waiting = self.singles.iter().filter(|&&one| bound[one].is_none());
+        let &first = waiting.next()?;
+        let mut next = (first, self.related(first, bound, &[]));
+        if bound.iter().all(Option::is_none) {
+            return Some(next);
+        }
+        let mut fewest = next.1.at_most();
+        for &pattern in waiting {
+            if fewest <= 1 {
+                break;
+            }
+            let related = self.related(pattern, bound, &[]);
+            let candidates = related.at_most();
+            if candidates < fewest {
+                fewest = candidates;
+                next = (pattern, related);
+            }
+        }
+        Some(next)
+    }
+
     /// Assigns an event to each pattern with a single event.
-    fn bind<'s>(
-        &'s self,
-        depth: usize,
-        bound: &mut Bound<'s>,
-        found: &mut OnMatch<'_>,
-    ) -> ControlFlow<()> {
-        let Some(&pattern) = self.singles.get(depth) else {
+    fn bind<'s>(&'s self, bound: &mut Bound<'s>, found: &mut OnMatch<'_>) -> ControlFlow<()> {
+        let Some((pattern, related)) = self.next_single(bound) else {
             return self.complete(bound, found);
         };
-        for candidate in self.related(pattern, bound, &[]) {
+        for candidate in related {
             if !self.budget.take(1) {
                 return ControlFlow::Break(());
             }
             if self.fits(pattern, candidate, bound) {
                 bound[pattern] = Some(candidate);
-                self.bind(depth + 1, bound, found)?;
+                self.bind(bound, found)?;
                 bound[pattern] = None;
             }
         }
@@ -987,10 +1007,9 @@ impl<'a> Search<'a> {
 
     /// Returns a minimum for the number of comparisons that [`Search::bind`] requires.
     fn required<'s>(&'s self, depth: usize, bound: &mut Bound<'s>) -> u64 {
-        let Some(&pattern) = self.singles.get(depth) else {
+        let Some((pattern, related)) = self.next_single(bound) else {
             return self.required_to_complete(bound);
         };
-        let related = self.related(pattern, bound, &[]);
         let mut required = related.at_least();
         if depth + 1 == self.rule.patterns.len() {
             return required;

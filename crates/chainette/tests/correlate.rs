@@ -3573,6 +3573,87 @@ fn the_last_comparisons_are_counted_without_an_evaluation() {
     assert!(required > 50 * 100 && is_skipped && next > Some(required));
 }
 
+#[test]
+fn an_entry_with_few_related_events_is_compared_first() {
+    // An item is related only to its part, and the time limit between order and item includes
+    // all items.
+    let rules = "rules: [{ id: r,
+        events: [{ as: order, kind: order }, { as: part, kind: part }, { as: item, kind: item }],
+        relate: [{ same: order, of: [order, part] }, { same: item, of: [part, item] }],
+        time: [{ from: order, to: part, max: 2h }, { from: order, to: item, min: -2h, max: 2h }],
+        emit: { kind: o, entity: order } }]";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let mut events = Vec::new();
+    for i in 0..40 {
+        events.push(event(&format!("o{i} {i} order e{i} order={i}")));
+        for part in 3 * i..3 * (i + 1) {
+            let item = part / 2;
+            events.push(event(&format!("p{part} {i} part e order={i} item={item}")));
+        }
+    }
+    events.extend((0..60).map(|item| event(&format!("i{item} {item} item e item={item}"))));
+    let correlator = correlator.with_max_comparisons(40 + 40 * 3 + 120);
+    let report = correlator.run(events, minute(1000)).unwrap();
+    assert_eq!(report.skipped(), []);
+    assert_eq!(report.created().len(), 120);
+}
+
+#[test]
+fn matches_of_several_entries_agree_with_a_direct_calculation() {
+    let rules = "rules: [{ id: r,
+        events: [{ as: a, kind: a }, { as: b, kind: b }, { as: c, kind: c }, { as: d, kind: d }],
+        relate: [{ same: p, of: [a, b] }, { same: q, of: [b, c] }, { different: entity, of: [a, d] },
+        { shared: tag, of: [c, d] }, { value: size, of: d, gt: { value: size, of: a } }],
+        time: [{ from: a, to: b, max: 20m }, { from: a, to: c, min: -6m, max: 6m },
+        { from: b, to: d, max: 9m }], cause: a }]";
+    let rules = RuleSet::from_yaml(rules).unwrap();
+    let correlator = Correlator::new(rules, Topology::default()).unwrap();
+    let mut seed: u64 = 11;
+    let mut random = |limit: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % limit
+    };
+    let mut with_matches = 0;
+    for round in 0..60 {
+        let events: Vec<Event> = (0..40 + round)
+            .map(|i| {
+                let kind = ["a", "b", "c", "d", "a", "b", "c", "d", "d"][random(4 + round % 6)];
+                let (at, entity) = (random(30), random(3));
+                let (p, q, size) = (random(4), random(3), random(9));
+                let (tag, other) = (random(4), random(4));
+                event(&format!(
+                    "e{i} {at} {kind} m{entity} p={p} q={q} size={size} #t{tag} #t{other}"
+                ))
+            })
+            .collect();
+        let of = |kind: &'static str| events.iter().filter(move |event| event.kind() == kind);
+        let time = |from: &Event, to: &Event| to.at().as_millis() - from.at().as_millis();
+        let mut expected = BTreeSet::new();
+        for (a, b) in of("a").flat_map(|a| of("b").map(move |b| (a, b))) {
+            for (c, d) in of("c").flat_map(|c| of("d").map(move |d| (c, d))) {
+                if a.value("p") == b.value("p")
+                    && b.value("q") == c.value("q")
+                    && a.entity() != d.entity()
+                    && !c.tags().is_disjoint(d.tags())
+                    && d.value("size") > a.value("size")
+                    && (0..=1_200_000).contains(&time(a, b))
+                    && (-360_000..=360_000).contains(&time(a, c))
+                    && (0..=540_000).contains(&time(b, d))
+                {
+                    expected.extend([b, c, d].map(|to| (a.id(), to.id())));
+                }
+            }
+        }
+        let report = correlator.run(events.clone(), minute(1000)).unwrap();
+        let links = report.incidents().iter().flat_map(Incident::links);
+        let links: BTreeSet<_> = links.map(|link| (link.cause(), link.effect())).collect();
+        assert_eq!(links, expected, "{round}");
+        with_matches += usize::from(!expected.is_empty());
+    }
+    assert!(with_matches > 20, "{with_matches}");
+}
+
 /// Returns the lowest limit at which the rule is not skipped.
 fn comparisons(rule: &str, events: &[&str]) -> Option<u64> {
     let topology = Topology::from_yaml("links: [[p, on, q]]").unwrap();
