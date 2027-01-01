@@ -32,6 +32,7 @@ causes and findings, as shown in the [examples](https://github.com/CharmingGroot
 change the public API and the file formats. Each change is listed in the
 [changelog](https://github.com/CharmingGroot/chainette/blob/main/CHANGELOG.md).
 
+- [docs/INDEX.md](https://github.com/CharmingGroot/chainette/blob/main/docs/INDEX.md): index of all operations with an example and the first version
 - [docs/RULES.md](https://github.com/CharmingGroot/chainette/blob/main/docs/RULES.md): reference for rule and topology files
 - [docs/CLI.md](https://github.com/CharmingGroot/chainette/blob/main/docs/CLI.md): reference for the command line and the event files
 - [docs/SERVER.md](https://github.com/CharmingGroot/chainette/blob/main/docs/SERVER.md): reference for the HTTP service, which applications in other languages can use

@@ -30,6 +30,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: python3 scripts/module_direction.py
       - run: python3 scripts/names.py
+      - run: python3 scripts/index.py
       - run: python3 crates/chainette-eval/scripts/test_rcabench.py
       - run: python3 crates/chainette-eval/scripts/test_openrca2.py
       - run: python3 crates/chainette-eval/scripts/test_compare_openrca2.py

@@ -14,7 +14,7 @@ fn read(path: &str) -> String {
 
 #[test]
 fn the_references_are_copies_of_the_documentation() {
-    for name in ["RULES.md", "CLI.md"] {
+    for name in ["INDEX.md", "RULES.md", "CLI.md"] {
         let copy = format!("plugins/chainette/skills/chainette/references/{name}");
         assert!(
             read(&copy) == read(&format!("docs/{name}")),
