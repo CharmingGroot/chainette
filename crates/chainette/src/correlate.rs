@@ -224,7 +224,7 @@ impl Correlator {
         let (ignored, reported) = self.ignored(&events);
         let mut ids = Ids::of(&events);
         let given = events.len();
-        let mut events = IndexedEvents::from(events);
+        let mut events = IndexedEvents::new(events, self.rules.rules());
         let mut created: Vec<Finding> = Vec::new();
         let mut provisional: Vec<(usize, Match)> = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
