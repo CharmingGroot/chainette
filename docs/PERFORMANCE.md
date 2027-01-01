@@ -91,7 +91,7 @@ events therefore add little more than the time for reading the rules.
 [`--threads`](CLI.md) sets the number of threads that evaluate the rules. The first workload has
 100,000 events and the ten rules. The others have 20,000 events and 20 or 100 copies of the ten
 rules, and each copy uses the events that its own rules create. All have 500 entities. The values
-are the median of 5 runs and were measured on 2027-01-01 with the changes after version 0.9.0:
+are the median of 5 runs and were measured on 2027-01-01 with the changes of version 0.10.0:
 
 | Rules | Threads | Time | Range | Peak memory |
 |---|---|---|---|---|
@@ -127,7 +127,7 @@ rule uses the event that the previous rule created. The rules of a step form a
 
 The column "several" contains the share of the steps in which more than one condition applies, so that the
 order of the rules determines the branch. The times are the median of 3 runs and were measured on
-2027-01-01 with the changes after version 0.9.0:
+2027-01-01 with the changes of version 0.10.0:
 
 | Steps | Branches per step | Rules | Orders | Events | Several | 1 thread | Memory | 10 threads | Memory |
 |---|---|---|---|---|---|---|---|---|---|

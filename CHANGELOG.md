@@ -16,6 +16,8 @@ chainette is at version 0.x.
 
 ## Unreleased
 
+## 0.10.0 (2027-01-01)
+
 ### Added
 
 - `chainette`: `Correlator::with_threads` evaluates rules that do not use the events of each other at
