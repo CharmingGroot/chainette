@@ -77,7 +77,7 @@ pub(crate) fn matches(
 
 /// Returns the result of [`matches`] and the matches that are undecided at the time of the
 /// evaluation. Undecided matches are found if no other events occur.
-pub(crate) fn decided_and_undecided_matches(
+fn decided_and_undecided_matches(
     rule: &Rule,
     events: &IndexedEvents,
     settings: Settings<'_>,
@@ -90,6 +90,34 @@ pub(crate) fn decided_and_undecided_matches(
     let mut undecided = search.at_end_of_time(settings).matches();
     undecided.retain(|one| !decided.contains(one));
     (decided, undecided)
+}
+
+/// The result of a rule for the existing events.
+pub(crate) struct Evaluated {
+    pub(crate) decided: BTreeSet<Match>,
+    pub(crate) undecided: BTreeSet<Match>,
+    pub(crate) silent: Vec<SilentMatch>,
+}
+
+/// Evaluates the rule. If the rule exceeds the limit for the comparisons, the error is a minimum
+/// for the number of comparisons that it requires.
+pub(crate) fn evaluate(
+    rule: &Rule,
+    events: &IndexedEvents,
+    settings: Settings<'_>,
+) -> Result<Evaluated, u64> {
+    let budget = settings.budget;
+    let (decided, undecided) = decided_and_undecided_matches(rule, events, settings);
+    let silent = silent_matches(rule, events, &decided, settings);
+    if budget.is_exceeded() {
+        let required = required_comparisons(rule, events, settings);
+        return Err(required.max(budget.used()));
+    }
+    Ok(Evaluated {
+        decided,
+        undecided,
+        silent,
+    })
 }
 
 /// Returns `true` if later events can change the matches of the rule.
@@ -129,16 +157,11 @@ fn sums_of<'a>(
 /// requires.
 ///
 /// The comparisons for the last event of a match are only counted, which requires less time
-/// than an evaluation. For the decided and for the undecided matches, at most `limit` other
-/// comparisons are evaluated.
-pub(crate) fn required_comparisons(
-    rule: &Rule,
-    events: &IndexedEvents,
-    settings: Settings<'_>,
-    limit: u64,
-) -> u64 {
+/// than an evaluation. For the decided and for the undecided matches, the limit of the
+/// budget applies to the other comparisons, which are evaluated.
+fn required_comparisons(rule: &Rule, events: &IndexedEvents, settings: Settings<'_>) -> u64 {
     let required = |settings: Settings<'_>| {
-        let budget = Budget::new(limit);
+        let budget = Budget::new(settings.budget.limit());
         let settings = Settings {
             budget: &budget,
             ..settings

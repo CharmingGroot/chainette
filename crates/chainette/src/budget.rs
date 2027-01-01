@@ -23,6 +23,10 @@ impl Budget {
         Self::new(u64::MAX)
     }
 
+    pub(crate) const fn limit(&self) -> u64 {
+        self.limit
+    }
+
     /// Returns `false` if the comparisons exceed the limit.
     pub(crate) fn take(&self, comparisons: u64) -> bool {
         self.used.set(self.used.get().saturating_add(comparisons));

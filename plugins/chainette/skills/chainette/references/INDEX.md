@@ -149,6 +149,7 @@ Keys of a rule file. `first_match` and `unique_match` are items of `rules`.
 | `--settings` | file with other values of the settings | 0.5 |
 | `--as-of` | time up to which the events are complete | 0.1 |
 | `--max-comparisons` | limit for the comparisons of a rule | 0.3 |
+| `--threads` | number of threads that evaluate the rules | 0.10 |
 | `--skip-invalid` | excludes invalid events | 0.4 |
 | `--fail-on-skipped-rules` | exit status 4 if a rule is skipped | 0.5 |
 | `--json` | output as JSON | 0.1 |

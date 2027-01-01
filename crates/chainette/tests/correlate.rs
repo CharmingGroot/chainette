@@ -47,10 +47,15 @@ fn run_with(
     let rules =
         RuleSet::from_yaml_with(rules, functions).unwrap_or_else(|errors| panic!("{errors}"));
     let topology = Topology::from_yaml(topology).unwrap_or_else(|errors| panic!("{errors}"));
-    Correlator::new(rules, topology)
-        .unwrap_or_else(|errors| panic!("{errors}"))
-        .run(events.iter().map(|line| event(line)), minute(as_of))
-        .unwrap_or_else(|errors| panic!("{errors}"))
+    let correlator = Correlator::new(rules, topology).unwrap_or_else(|errors| panic!("{errors}"));
+    let run = |correlator: &Correlator| {
+        correlator
+            .run(events.iter().map(|line| event(line)), minute(as_of))
+            .unwrap_or_else(|errors| panic!("{errors}"))
+    };
+    let report = run(&correlator);
+    assert_eq!(run(&correlator.with_threads(3)), report);
+    report
 }
 
 /// Each finding as `entity@minute: ids`, with the events in the order of

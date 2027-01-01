@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::indexed::{IndexedEvents, ValueType};
 use crate::select::{contains_alone, has_kind_and_tag};
@@ -7,13 +8,13 @@ use crate::{
     WarningKind, Weight,
 };
 
-/// Returns the warnings for a rule. The rule was applied to the first `applied_to` events and
-/// created the others. A rule does not select the events that it creates.
+/// Returns the warnings for a rule that created the events in `created`. The patterns of a rule
+/// select neither these events nor the events of later rules.
 pub(crate) fn warnings(
     rules: &RuleSet,
     rule: &Rule,
     events: &IndexedEvents,
-    applied_to: usize,
+    created: Range<usize>,
     topology: &Topology,
 ) -> Vec<Warning> {
     let mut found = Vec::new();
@@ -119,7 +120,7 @@ pub(crate) fn warnings(
         }
     }
     if let Outcome::Emit { keep, .. } = &rule.outcome {
-        let created: Vec<usize> = (applied_to..events.len()).collect();
+        let created: Vec<usize> = created.collect();
         let missing = keep
             .iter()
             .filter_map(|name| missing(events, &created, &Field::value(name), topology));

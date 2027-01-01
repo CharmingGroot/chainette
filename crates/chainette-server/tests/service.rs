@@ -201,6 +201,7 @@ fn responses_are_identical_to_the_output_of_the_command() {
         }
         (name, paths)
     });
+    options.push("--threads=3".to_owned());
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     let service = Service::start(&options);
 
@@ -241,7 +242,11 @@ fn responses_are_identical_to_the_output_of_the_command() {
                 "/v1/run/{name}?as_of={}&max_comparisons=100000",
                 encoded(time)
             ),
-            of_command("run", &["--as-of", time, "--max-comparisons=100000"], &[]),
+            of_command(
+                "run",
+                &["--as-of", time, "--max-comparisons=100000", "--threads=1"],
+                &[],
+            ),
         );
 
         let explain = format!("/v1/explain/{name}");
@@ -723,6 +728,10 @@ fn a_service_with_an_error_does_not_start() {
         (
             &["--rules=a=b", "--settings=b=c"],
             "`--settings b`: `--rules b` is missing",
+        ),
+        (
+            &["--rules=a=b", "--threads=0"],
+            "`--threads 0`: expected a whole number greater than 0",
         ),
         (
             &["--rules=a=b", "--timeout=0"],

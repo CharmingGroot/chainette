@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::num::NonZeroUsize;
 
 use chainette::Timestamp;
 use chainette_cli::files::Paths;
@@ -41,6 +42,8 @@ Options:
   --max-comparisons <number>
                       Skip each rule that requires more comparisons. The default
                       is 1000000
+  --threads <number>  Number of threads that evaluate the rules. It has no effect
+                      on the result. The default is the number of processors
   --skip-invalid      Exclude invalid lines and events from `run` and `explain`,
                       and print them to the standard error
   --fail-on-skipped-rules
@@ -82,6 +85,7 @@ pub struct Arguments {
     pub paths: Paths,
     pub as_of: Option<Timestamp>,
     pub max_comparisons: Option<u64>,
+    pub threads: Option<NonZeroUsize>,
     pub skip_invalid: bool,
     pub fail_on_skipped_rules: bool,
     pub json: bool,
@@ -105,6 +109,7 @@ impl Arguments {
             paths: Paths::default(),
             as_of: None,
             max_comparisons: None,
+            threads: None,
             skip_invalid: false,
             fail_on_skipped_rules: false,
             json: false,
@@ -181,6 +186,12 @@ impl Arguments {
                         format!("`--max-comparisons {value}`: expected a whole number")
                     })?;
                     read.max_comparisons.replace(number).is_some()
+                }
+                "--threads" => {
+                    let number = value.parse().map_err(|_| {
+                        format!("`--threads {value}`: expected a whole number greater than 0")
+                    })?;
+                    read.threads.replace(number).is_some()
                 }
                 _ => {
                     let time = value.parse();
@@ -259,7 +270,7 @@ impl Command {
         match option {
             "--topology" => self != Self::Diff,
             "--rules" | "--settings" => !matches!(self, Self::Diff | Self::Impact),
-            "--as-of" | "--max-comparisons" => {
+            "--as-of" | "--max-comparisons" | "--threads" => {
                 matches!(self, Self::Run | Self::Test | Self::Explain)
             }
             "--html" => self == Self::Run,

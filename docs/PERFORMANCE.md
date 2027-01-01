@@ -11,6 +11,7 @@ about 200 MB with ten rules.
   a file.
 - Each value is the median of 11 runs after one run that is not counted. The range contains all 11 runs.
 - The default limit of 1,000,000 comparisons for each rule applies.
+- One thread evaluates the rules, except in the section [threads](#threads).
 
 ## Workload
 
@@ -84,6 +85,34 @@ rules and the topology:
 An entry only reads the events of its kinds, or of its tags if it has no kind. Rules that select no
 events therefore add little more than the time for reading the rules.
 
+## Threads
+
+[`--threads`](CLI.md) sets the number of threads that evaluate the rules. The first workload has
+100,000 events and the ten rules. The others have 20,000 events and 20 or 100 copies of the ten
+rules, and each copy uses the events that its own rules create. All have 500 entities. The values
+are the median of 5 runs and were measured on 2027-01-01 with the changes after version 0.9.0:
+
+| Rules | Threads | Time | Range | Peak memory |
+|---|---|---|---|---|
+| 10 | 1 | 0.604 s | 0.582 to 0.621 s | 124 MB |
+| 10 | 2 | 0.442 s | 0.439 to 0.455 s | 133 MB |
+| 10 | 4 | 0.389 s | 0.388 to 0.393 s | 142 MB |
+| 10 | 8 | 0.363 s | 0.362 to 0.366 s | 155 MB |
+| 200 | 1 | 0.990 s | 0.982 to 1.013 s | 93 MB |
+| 200 | 2 | 0.621 s | 0.618 to 0.631 s | 96 MB |
+| 200 | 4 | 0.418 s | 0.411 to 0.423 s | 102 MB |
+| 200 | 8 | 0.306 s | 0.303 to 0.312 s | 122 MB |
+| 1,000 | 1 | 4.641 s | 4.632 to 4.653 s | 325 MB |
+| 1,000 | 2 | 2.829 s | 2.821 to 2.859 s | 328 MB |
+| 1,000 | 4 | 1.829 s | 1.817 to 1.838 s | 334 MB |
+| 1,000 | 8 | 1.274 s | 1.272 to 1.295 s | 348 MB |
+
+- The report is identical for each number of threads.
+- Reading the events, adding the results and writing the report use one thread. A rule also waits
+  for the rules that create its events. The time therefore decreases less than the number of threads
+  increases.
+- The processor has four fast and six slower cores, so that more than four threads add less.
+
 ## Many events at one entity
 
 All events have the same kind and occur at one entity within 20 minutes. The rule counts the
@@ -137,5 +166,5 @@ and the memory therefore no longer grow with the square of the number of events.
 
 ```sh
 cargo build --release -p chainette-cli
-python3 scripts/timing.py examples events entities rules number-of-rules dense
+python3 scripts/timing.py examples events entities rules number-of-rules dense threads
 ```

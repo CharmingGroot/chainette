@@ -20,6 +20,7 @@ chainette impact --topology <path> [--json] <entity>...
 | `--settings <file>` | all except `diff` and `impact` | file with values that replace the default values of the [settings](RULES.md#settings) |
 | `--as-of <time>` | `run`, `test`, `explain` | time up to which the events are complete |
 | `--max-comparisons <number>` | `run`, `test`, `explain` | skips each rule that requires more comparisons, 1000000 by default |
+| `--threads <number>` | `run`, `test`, `explain` | number of threads that evaluate the rules, by default the number of processors. It has no effect on the result |
 | `--skip-invalid` | `run`, `explain` | excludes [invalid lines and events](#invalid-events) |
 | `--fail-on-skipped-rules` | `run`, `explain` | returns the [exit status](#exit-status) 4 if a rule is skipped. The output is unchanged |
 | `--json` | `run`, `explain`, `diff`, `impact` | prints the result as JSON |

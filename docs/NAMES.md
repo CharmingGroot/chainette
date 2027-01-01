@@ -192,6 +192,7 @@ the parameter of this name.
 | `test` | command | compares the result with an expected result |
 | `text` | explain | condition as a sentence |
 | `text_value` | report | warning: a value is a text instead of a number |
+| `threads` | option, service option | number of threads that evaluate the rules |
 | `tied` | diff, report | number of causes with the highest rank |
 | `time` | explain, rule file | time limits of a rule |
 | `timeout` | service option | time limit of a request |
@@ -237,8 +238,5 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 
 ## Planned names
 
-These names are defined in open issues and are also reserved:
-
-| Name | Place | Issue |
-|---|---|---|
-| `threads` | option, service option | [Evaluate independent rules at the same time](https://github.com/CharmingGroot/chainette/issues/137) |
+Names that are defined in open issues are also reserved and are listed here with their place and
+the issue. There are currently no planned names.
