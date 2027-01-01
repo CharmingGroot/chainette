@@ -1545,7 +1545,8 @@ The time limits and the relations determine the events that are compared:
 
 If several relations refer to an entry, the relation with the fewest values is used. For
 tags, groups and links with several values, some of the other events within the time limits
-are compared as well.
+are compared as well. The order of the entries in the rule has no effect. At each step, the
+entry with the fewest events to compare is next.
 
 The report contains a minimum for the number of comparisons that a skipped rule requires. With a
 lower value of `--max-comparisons`, the rule is skipped again. For most rules with one or two
