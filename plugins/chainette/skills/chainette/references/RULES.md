@@ -4,6 +4,9 @@ A topology file defines entities, their links and their groups. A rule file
 defines how events are correlated. Both files are YAML. Unknown keys, undefined
 names and duplicate keys are reported as errors.
 
+[INDEX.md](INDEX.md) lists all operations with an example, the first version and a link to the
+section with the details.
+
 ## Events
 
 Events are classified before they are passed to chainette. An event has the
@@ -305,7 +308,7 @@ rules:
   conditions, wherever they occur in the input.
 - The key does not change which results a rule has, or their entity, time and values. Only the
   lists of events differ.
-- The number of all events is in `count` of the [JSON output](CLI.md#json-output), and `explain` prints it.
+- The number of all events is in `count` of the [JSON output](CLI.md#run), and `explain` prints it.
 - The events that are not listed remain part of the result. They are not unexplained, and a rule that
   uses the created event refers to all of them.
 - The key requires `count` or `sum`, and `emit`.

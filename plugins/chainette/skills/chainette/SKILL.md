@@ -22,9 +22,17 @@ Run `chainette --version`. If the command is not installed, tell the user that
 `cargo install chainette-cli` installs it, and do not install it without their
 consent.
 
-Read [references/RULES.md](references/RULES.md) before writing a rule. The format has a
-fixed set of keys, and an unknown key is an error. Read
-[references/CLI.md](references/CLI.md) for the options and the output.
+Read [references/INDEX.md](references/INDEX.md) first. It lists every operation with an
+example, the time at which the operation is decided, the first version that supports it, and a
+link to its section. The format has a fixed set of keys, and an unknown key is an error.
+
+Then read only the linked sections of [references/RULES.md](references/RULES.md) and
+[references/CLI.md](references/CLI.md) for the operations that the task requires. Both files are
+long, and a search for the heading of a section finds its position. Before writing the first
+rule, also read the sections `events`, `relate`, `time` and `cause and emit` of
+`RULES.md`.
+
+Do not use an operation whose first version is later than the installed version.
 
 ## Workflow
 

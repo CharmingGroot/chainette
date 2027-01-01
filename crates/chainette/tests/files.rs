@@ -713,6 +713,108 @@ fn errors_of(texts: &[(&str, &str)]) -> String {
     read.unwrap_err().to_string()
 }
 
+/// Returns the first cell of each line of the table in a section of the index.
+fn forms<'a>(index: &'a str, section: &str) -> Vec<&'a str> {
+    let (_, rest) = index.split_once(&format!("\n## {section}\n")).unwrap();
+    let lines = rest.split("\n## ").next().unwrap().lines();
+    let forms = lines.filter_map(|line| line.strip_prefix("| `")?.split("` |").next());
+    forms.filter(|form| !form.contains("...")).collect()
+}
+
+/// A form is valid for an entry with or without `count`, and for a rule with `cause` or `emit`.
+#[test]
+fn every_form_in_the_index_is_accepted() {
+    let index = text("../../docs/INDEX.md");
+    let is_accepted = |rules: &str| {
+        let functions = Functions::new().with("exceeds_tolerance", |_| true);
+        RuleSet::from_yaml_with(rules, functions).is_ok()
+    };
+    let (one, many) = ("kind: disk_full", "kind: disk_full, count: { gte: 1 }");
+    let (relate, time) = (
+        "{ linked: uses, from: a, to: b }",
+        "{ from: a, to: b, max: 1h }",
+    );
+    let results = [
+        "cause: a",
+        "emit: { kind: late, entity: b }",
+        "emit: { kind: late, entity: a }",
+    ];
+    let rule = |a: &str, b: &str, relate: &str, time: &str, result: &str| {
+        format!(
+            "rules: [{{ id: r, events: [{{ as: a, {a} }}, {{ as: b, {b} }}], \
+             relate: [{relate}], time: [{time}], {result} }}]"
+        )
+    };
+    let mut checked = 0;
+    let mut check = |section: &str, rules: &dyn Fn(&str) -> Vec<String>| {
+        for form in forms(&index, section) {
+            assert!(
+                rules(form).iter().any(|rules| is_accepted(rules)),
+                "{section}: {form}"
+            );
+            checked += 1;
+        }
+    };
+    check("Entries", &|form| {
+        let is_selected = form.starts_with("kind") || form.starts_with("tag");
+        let entry = if is_selected {
+            form.to_owned()
+        } else {
+            format!("{one}, {form}")
+        };
+        let rules = results.iter().map(|result| {
+            let other = if result.starts_with("cause") {
+                many
+            } else {
+                one
+            };
+            rule(&entry, other, relate, time, result)
+        });
+        rules.collect()
+    });
+    check("Relations", &|form| {
+        let entries = [(one, one), (many, one), (one, many)];
+        let rules = entries.iter().flat_map(|(a, b)| {
+            let rules = results.iter();
+            rules.map(|result| rule(a, b, form, time, result))
+        });
+        rules.collect()
+    });
+    check("Time limits", &|form| {
+        vec![rule(one, one, relate, form, results[0])]
+    });
+    check("Results", &|form| vec![rule(one, one, relate, time, form)]);
+    check("Rules", &|form| {
+        let result = format!("{form}, {}", results[1]);
+        let rule = rule(one, one, relate, time, &result);
+        vec![match form.starts_with("id:") {
+            true => rule.replace("id: r, ", ""),
+            false => rule,
+        }]
+    });
+    check("Rule files", &|form| {
+        let other = "kind: line_stopped";
+        let limits = [time, "{ from: a, to: b, max: $limit }"];
+        let rules = limits.iter().map(|time| {
+            let customer = "{ same: customer, of: [a, b] }";
+            let rules = rule(one, other, customer, time, results[0]);
+            format!("{form}\n{rules}")
+        });
+        rules.collect()
+    });
+    for form in forms(&index, "Topology files") {
+        let links = "links: [[web, uses, db], [web, connected, core]]";
+        let topologies = [form.to_owned(), format!("{form}\n{links}")];
+        let mut topologies = topologies.iter();
+        assert!(
+            topologies.any(|text| Topology::from_yaml(text).is_ok()),
+            "{form}"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 49);
+}
+
 fn rule(id: &str, from: &str, to: &str) -> String {
     format!(
         "rules:\n  - id: {id}\n    events: [{{ as: a, kind: {from} }}]\n    emit: {{ kind: {to}, entity: a }}\n"
