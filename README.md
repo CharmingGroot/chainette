@@ -6,6 +6,8 @@
 
 **Correlate classified events into incidents and rank their likely root causes.**
 
+<img src="https://raw.githubusercontent.com/CharmingGroot/chainette/main/docs/images/incident.gif" width="720" alt="Five events arrive from a small network. Two tills and a printer are offline. The switch that connects them sent no event and is shown as the likely cause. A payment failure belongs to the same incident. An event about a full disk is not related.">
+
 </div>
 
 chainette is a Rust library for event correlation. The input consists of:
