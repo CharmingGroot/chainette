@@ -23,6 +23,9 @@ chainette is at version 0.x.
   values and their kinds. All results are unchanged (#135)
 - `chainette`: `Event::values` returns an iterator over the names and the values in the order of the
   names. Previously, it returned a reference to a `BTreeMap` (#135)
+- `chainette`: the evaluation of many rules requires less than half of the time. Equal values of
+  different events have the same number, which all rules use. Previously, each rule compared the texts
+  of its events again. The numbers require additional memory. All results are unchanged (#136)
 
 ## 0.9.0 (2027-01-01)
 

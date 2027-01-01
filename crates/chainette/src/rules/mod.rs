@@ -474,6 +474,16 @@ pub enum Relation {
 }
 
 impl Relation {
+    /// Returns the field that the relation compares.
+    pub(crate) fn field(&self) -> Option<&Field> {
+        match self {
+            Self::Same { field, .. }
+            | Self::Different { field, .. }
+            | Self::Shared { field, .. } => Some(field),
+            _ => None,
+        }
+    }
+
     /// Requires a common value of `field` for all patterns in `of`.
     pub fn same<S: Into<String>>(field: Field, of: impl IntoIterator<Item = S>) -> Self {
         Self::Same {
@@ -955,6 +965,42 @@ impl Rule {
     /// Returns `true` if the cause of the rule can be an entity without an event.
     pub fn accepts_silent_cause(&self) -> bool {
         self.patterns.iter().any(|pattern| pattern.silent)
+    }
+
+    /// Returns the fields whose values are compared for equality.
+    pub(crate) fn compared_fields(&self) -> impl Iterator<Item = &Field> {
+        let distinct = self
+            .patterns
+            .iter()
+            .filter_map(|pattern| match &pattern.quantity {
+                Quantity::Many(count) => count.distinct.as_ref(),
+                _ => None,
+            });
+        self.relations
+            .iter()
+            .filter_map(Relation::field)
+            .chain(distinct)
+    }
+
+    /// Returns the names of the values that the rule requires as numbers.
+    pub(crate) fn numeric_values(&self) -> impl Iterator<Item = &str> {
+        let limits = self.patterns.iter().flat_map(|pattern| &pattern.limits);
+        let sums = self
+            .patterns
+            .iter()
+            .filter_map(|pattern| match &pattern.quantity {
+                Quantity::Many(count) => Some(&count.sums),
+                _ => None,
+            });
+        let related = self.relations.iter().filter_map(|relation| match relation {
+            Relation::Value { first, second, .. } => Some([&first.value, &second.value]),
+            Relation::Sum { first, second, .. } => Some([&first.value, &second.value]),
+            _ => None,
+        });
+        let names = limits.map(|limit| &limit.value);
+        let names = names.chain(sums.flatten().map(|sum| &sum.value));
+        let names = names.chain(related.flatten()).chain(&self.prefer_largest);
+        names.map(String::as_str)
     }
 
     /// Returns `true` if the rule creates events that `user` selects.

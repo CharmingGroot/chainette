@@ -2,13 +2,14 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::binary_heap::PeekMut;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
-use std::ops::{ControlFlow, Range};
+use std::ops::{ControlFlow, Deref, Range};
 use std::rc::Rc;
+use std::slice;
 use std::sync::Arc;
 
 use crate::budget::Budget;
 use crate::delay::Delays;
-use crate::indexed::IndexedEvents;
+use crate::indexed::{Column, IndexedEvents};
 use crate::matched::{self, Matched};
 use crate::rules::{Period, Share};
 use crate::select::Selection;
@@ -498,11 +499,50 @@ struct Candidate {
     entity: usize,
     record: usize,
     /// The values for each relation of the rule.
-    shared: Vec<Vec<usize>>,
+    shared: Vec<Found>,
     /// The values that the event adds to a count.
-    counted: Vec<usize>,
+    counted: Found,
     /// The numbers that the event adds to each sum, with their keys.
     added: Vec<(usize, f64)>,
+}
+
+/// The sorted numbers of the values of an event. One number requires no allocation.
+#[derive(Debug)]
+enum Found {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Found {
+    const NONE: Self = Self::Many(Vec::new());
+}
+
+impl Deref for Found {
+    type Target = [usize];
+
+    fn deref(&self) -> &[usize] {
+        match self {
+            Self::One(number) => slice::from_ref(number),
+            Self::Many(numbers) => numbers,
+        }
+    }
+}
+
+impl From<Option<usize>> for Found {
+    fn from(number: Option<usize>) -> Self {
+        number.map_or(Self::NONE, Self::One)
+    }
+}
+
+impl FromIterator<usize> for Found {
+    fn from_iter<I: IntoIterator<Item = usize>>(numbers: I) -> Self {
+        let mut numbers: Vec<usize> = numbers.into_iter().collect();
+        if let [number] = numbers[..] {
+            return Self::One(number);
+        }
+        numbers.sort_unstable();
+        Self::Many(numbers)
+    }
 }
 
 struct Numbers<T>(BTreeMap<T, usize>);
@@ -560,7 +600,7 @@ struct List {
 struct Search<'a> {
     rule: &'a Rule,
     events: &'a IndexedEvents,
-    /// The assumed causes of the silent pattern.
+    /// The assumed causes of the silent pattern. They have no values.
     assumed: &'a [Event],
     functions: &'a Functions,
     delays: &'a Delays,
@@ -623,6 +663,23 @@ impl<'a> Search<'a> {
         let mut entities = Numbers::new();
         let mut shared: Vec<Numbers<Value>> =
             rule.relations.iter().map(|_| Numbers::new()).collect();
+        let columns: Vec<Option<&Column>> = rule
+            .relations
+            .iter()
+            .map(|relation| events.column_of(relation.field()?))
+            .collect();
+        let excluded: Vec<BTreeSet<usize>> = rule
+            .relations
+            .iter()
+            .zip(&columns)
+            .map(|(relation, column)| match (relation, column) {
+                (Relation::Same { field, .. } | Relation::Shared { field, .. }, Some(column)) => {
+                    let values = ignored.get(field).into_iter().flatten();
+                    values.filter_map(|value| column.number(value)).collect()
+                }
+                _ => BTreeSet::new(),
+            })
+            .collect();
         let mut candidates = Vec::with_capacity(rule.patterns.len());
         for pattern in &rule.patterns {
             let is_assumed = pattern.silent && !assumed.is_empty();
@@ -640,6 +697,13 @@ impl<'a> Search<'a> {
             } else {
                 rule.period_of(pattern)
             };
+            let distinct = match &pattern.quantity {
+                Quantity::Many(count) => count.distinct.as_ref(),
+                _ => None,
+            };
+            let distinct_column = distinct
+                .filter(|_| !is_assumed)
+                .and_then(|field| events.column_of(field));
             let mut of_pattern = Vec::new();
             let positions = if is_assumed {
                 (events.len()..events.len() + assumed.len()).collect()
@@ -651,11 +715,13 @@ impl<'a> Search<'a> {
                 if !(period.contains(event.at()) && selection.contains(event)) {
                     continue;
                 }
-                let related: Option<Vec<Vec<usize>>> = rule
+                let is_indexed = index < events.len();
+                let related: Option<Vec<Found>> = rule
                     .relations
                     .iter()
                     .zip(&mut shared)
-                    .map(|(relation, numbers)| {
+                    .zip(columns.iter().zip(&excluded))
+                    .map(|((relation, numbers), (column, excluded))| {
                         let (field, ignored) = match relation {
                             Relation::Same { field, of } | Relation::Shared { field, of }
                                 if of.contains(&pattern.name) =>
@@ -669,42 +735,54 @@ impl<'a> Search<'a> {
                                 let has_numbers = [first, second]
                                     .iter()
                                     .all(|number| number.accepts(pattern, event));
-                                return has_numbers.then(Vec::new);
+                                return has_numbers.then_some(Found::NONE);
                             }
                             Relation::Sum { second, .. } => {
-                                return second.accepts(pattern, event).then(Vec::new);
+                                return second.accepts(pattern, event).then_some(Found::NONE);
                             }
-                            _ => return Some(Vec::new()),
+                            _ => return Some(Found::NONE),
                         };
-                        let mut found: Vec<usize> = values(event, field, topology)
-                            .into_iter()
-                            .filter(|value| ignored.is_none_or(|all| !all.contains(value)))
-                            .map(|value| numbers.of(value))
-                            .collect();
-                        found.sort_unstable();
+                        let found: Found = match column {
+                            Some(column) => {
+                                let number = is_indexed.then(|| column.number_of(index));
+                                let number = number.flatten();
+                                number.filter(|number| !excluded.contains(number)).into()
+                            }
+                            None => values(event, field, topology)
+                                .into_iter()
+                                .filter(|value| ignored.is_none_or(|all| !all.contains(value)))
+                                .map(|value| numbers.of(value))
+                                .collect(),
+                        };
                         let is_optional = matches!(relation, Relation::Shared { .. });
                         (is_optional || !found.is_empty()).then_some(found)
                     })
                     .collect();
-                let record = records.of(record(event));
+                let record = if is_indexed {
+                    events.record_of(index)
+                } else {
+                    events.len() + records.of(record(event))
+                };
                 let added = added(&summed, event, record, &mut keys);
-                let counted = match &pattern.quantity {
-                    Quantity::Many(Count {
-                        distinct: Some(field),
-                        ..
-                    }) => values(event, field, topology)
+                let counted = match (distinct, distinct_column) {
+                    (Some(_), Some(column)) => column.number_of(index).into(),
+                    (Some(field), None) => values(event, field, topology)
                         .into_iter()
                         .filter(|value| *field != Field::Tag || is_wanted_tag(pattern, value))
                         .map(|value| counted.of(value))
                         .collect(),
-                    _ => vec![record],
+                    _ => Found::One(record),
                 };
                 if let (Some(shared), Some(added), false) = (related, added, counted.is_empty()) {
                     of_pattern.push(Candidate {
                         index,
                         at: event.at(),
                         decided_at: delays.decided_at(pattern, event),
-                        entity: entities.of(event.entity()),
+                        entity: if is_indexed {
+                            events.entity_of(index)
+                        } else {
+                            events.number_of_entities() + entities.of(event.entity())
+                        },
                         record,
                         shared,
                         counted,
@@ -887,7 +965,7 @@ impl<'a> Search<'a> {
                 for (position, candidate) in self.candidates[pattern].iter().enumerate() {
                     let entity = [candidate.entity];
                     let values = if has_values {
-                        candidate.shared[number].as_slice()
+                        &*candidate.shared[number]
                     } else {
                         entity.as_slice()
                     };
@@ -1142,7 +1220,7 @@ impl<'a> Search<'a> {
             }
             let values: Vec<Vec<usize>> = alone
                 .iter()
-                .map(|&relation| candidate.shared[relation].clone())
+                .map(|&relation| candidate.shared[relation].to_vec())
                 .collect();
             for group in self.product(&values) {
                 groups.entry(group).or_default().push(candidate);
@@ -1270,7 +1348,7 @@ impl<'a> Search<'a> {
                 let is_named = names.contains(&self.rule.patterns[position].name);
                 other.filter(|_| is_named)
             });
-            properties.extend(of_relation.map(|other| other.shared[number].clone()));
+            properties.extend(of_relation.map(|other| other.shared[number].to_vec()));
         }
         properties
     }
@@ -1503,7 +1581,7 @@ impl<'a> Search<'a> {
         relation: usize,
         pattern: usize,
         bound: &Bound<'s>,
-    ) -> impl Iterator<Item = &'s Vec<usize>> {
+    ) -> impl Iterator<Item = &'s Found> {
         let others = bound.iter().enumerate().filter(move |(other, _)| {
             *other != pattern && self.shares(relation, pattern) && self.shares(relation, *other)
         });
@@ -1528,7 +1606,7 @@ impl<'a> Search<'a> {
             .enumerate()
             .filter(|(pattern, _)| self.compares(relation, *pattern))
             .filter_map(|(_, candidate)| candidate.map(|candidate| &candidate.shared[relation]));
-        let mut agreed = named.next()?.clone();
+        let mut agreed = named.next()?.to_vec();
         for values in named {
             agreed.retain(|value| values.contains(value));
         }
@@ -1695,7 +1773,7 @@ impl<'a> Search<'a> {
             if self.shares(number, pattern) {
                 let others = self.to_share(number, pattern, bound);
                 let values = others.min_by_key(|values| values.len())?;
-                return Some((Values::Shared(values.clone()), positions));
+                return Some((Values::Shared(values.to_vec()), positions));
             }
             let (other, is_to) = self.other_end(relation, pattern)?;
             let entities = if is_to { &self.reached } else { &self.reaching };
@@ -1936,7 +2014,7 @@ impl Tally {
     }
 
     fn add(&mut self, event: &Candidate) {
-        for &value in &event.counted {
+        for &value in event.counted.iter() {
             *self.counted.entry(value).or_default() += 1;
         }
         if let Some(entities) = &mut self.entities {
@@ -1952,7 +2030,7 @@ impl Tally {
     }
 
     fn remove(&mut self, event: &Candidate) {
-        for &value in &event.counted {
+        for &value in event.counted.iter() {
             is_last(&mut self.counted, value);
         }
         if let Some(entities) = &mut self.entities {
@@ -2176,7 +2254,7 @@ pub(crate) fn sums(
                 entity: 0,
                 record,
                 shared: Vec::new(),
-                counted: Vec::new(),
+                counted: Found::NONE,
                 added,
             });
         }

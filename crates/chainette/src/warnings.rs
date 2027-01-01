@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::indexed::IndexedEvents;
+use crate::indexed::{IndexedEvents, ValueType};
 use crate::select::{contains_alone, has_kind_and_tag};
 use crate::{
     Event, Field, Outcome, Pattern, Quantity, Relation, Rule, RuleSet, Topology, Value, Warning,
@@ -17,14 +17,15 @@ pub(crate) fn warnings(
     topology: &Topology,
 ) -> Vec<Warning> {
     let mut found = Vec::new();
-    let of_pattern = |pattern: &Pattern| -> Vec<&Event> {
+    let of_pattern = |pattern: &Pattern| -> Vec<usize> {
         let period = rule.period_of(pattern);
         let positions = events.positions(pattern);
-        positions
-            .iter()
-            .map(|&event| &events[event])
-            .filter(|event| period.contains(event.at()) && has_kind_and_tag(pattern, event))
-            .collect()
+        let is_exact = pattern.kinds.is_empty() || pattern.tags.is_empty();
+        let selects = |&event: &usize| {
+            let event = &events[event];
+            period.contains(event.at()) && (is_exact || has_kind_and_tag(pattern, event))
+        };
+        positions.iter().copied().filter(selects).collect()
     };
     for pattern in &rule.patterns {
         let selected = of_pattern(pattern);
@@ -37,43 +38,55 @@ pub(crate) fn warnings(
             }
         };
         for limit in &pattern.limits {
-            add(text_value(&selected, &limit.value));
-            add(missing(&selected, &Field::value(&limit.value), topology));
+            add(text_value(events, &selected, &limit.value));
+            add(missing(
+                events,
+                &selected,
+                &Field::value(&limit.value),
+                topology,
+            ));
         }
-        let selected: Vec<&Event> = selected
-            .into_iter()
-            .filter(|event| contains_alone(pattern, event))
-            .collect();
+        let selected = with_limits(pattern, selected, events);
         if requires_link(rule, pattern) {
-            add(unknown_entity(&selected, topology));
+            add(unknown_entity(events, &selected, topology));
         }
         if let Quantity::Many(count) = &pattern.quantity {
             for sum in &count.sums {
-                add(text_value(&selected, &sum.value));
-                add(missing(&selected, &Field::value(&sum.value), topology));
+                add(text_value(events, &selected, &sum.value));
+                add(missing(
+                    events,
+                    &selected,
+                    &Field::value(&sum.value),
+                    topology,
+                ));
             }
         }
         if let Some(name) = &rule.prefer_largest
             && pattern.name == *rule.base()
         {
-            add(text_value(&selected, name));
-            add(missing(&selected, &Field::value(name), topology));
+            add(text_value(events, &selected, name));
+            add(missing(events, &selected, &Field::value(name), topology));
         }
         if let Outcome::Cause(_) = rule.outcome {
-            let mut by_value: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
+            let mut by_value: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
             for &event in &selected {
-                if let Some(Weight::Value(name)) = rules.weights.get(event.kind()) {
+                if let Some(Weight::Value(name)) = rules.weights.get(events[event].kind()) {
                     by_value.entry(name).or_default().push(event);
                 }
             }
             for (name, of) in by_value {
-                add(text_value(&of, name));
-                add(missing(&of, &Field::value(name), topology));
+                add(text_value(events, &of, name));
+                add(missing(events, &of, &Field::value(name), topology));
             }
         }
         for limit in &pattern.limits {
             if let Some(peers) = &limit.peers {
-                add(missing(&selected, &Field::group(&peers.group), topology));
+                add(missing(
+                    events,
+                    &selected,
+                    &Field::group(&peers.group),
+                    topology,
+                ));
             }
         }
         for relation in &rule.relations {
@@ -87,12 +100,12 @@ pub(crate) fn warnings(
                 _ => continue,
             };
             for (value, _) in numbers.into_iter().filter(|(_, of)| **of == pattern.name) {
-                add(text_value(&selected, value));
-                add(missing(&selected, &Field::value(value), topology));
+                add(text_value(events, &selected, value));
+                add(missing(events, &selected, &Field::value(value), topology));
             }
         }
         for field in fields(rule, pattern) {
-            add(missing(&selected, field, topology));
+            add(missing(events, &selected, field, topology));
         }
     }
     for relation in &rule.relations {
@@ -100,16 +113,16 @@ pub(crate) fn warnings(
         | Relation::Different { field, of }
         | Relation::Shared { field, of } = relation
             && let Field::Value(name) = field
-            && let Some((kind, of)) = mixed_types(rule, of, of_pattern, name)
+            && let Some((kind, of)) = mixed_types(rule, of, events, of_pattern, name)
         {
             found.push(of.warning(rule, None, kind));
         }
     }
     if let Outcome::Emit { keep, .. } = &rule.outcome {
-        let created: Vec<&Event> = events[applied_to..].iter().collect();
+        let created: Vec<usize> = (applied_to..events.len()).collect();
         let missing = keep
             .iter()
-            .filter_map(|name| missing(&created, &Field::value(name), topology));
+            .filter_map(|name| missing(events, &created, &Field::value(name), topology));
         found.extend(missing.map(|(kind, of)| of.warning(rule, None, kind)));
     }
     found
@@ -177,32 +190,53 @@ impl<'a> Affected<'a> {
 
 type Found<'a> = Option<(WarningKind, Affected<'a>)>;
 
-fn unknown_entity<'a>(events: &[&'a Event], topology: &Topology) -> Found<'a> {
+/// Returns the events that satisfy the limits of the pattern.
+fn with_limits(pattern: &Pattern, mut selected: Vec<usize>, events: &[Event]) -> Vec<usize> {
+    if !pattern.limits.is_empty() {
+        selected.retain(|&event| contains_alone(pattern, &events[event]));
+    }
+    selected
+}
+
+fn unknown_entity<'a>(
+    events: &'a IndexedEvents,
+    selected: &[usize],
+    topology: &Topology,
+) -> Found<'a> {
+    let selected = selected.iter().map(|&event| &events[event]);
     let is_unknown = |event: &&Event| topology.index(event.entity()).is_none();
-    let of = Affected::of(events.iter().copied().filter(is_unknown))?;
+    let of = Affected::of(selected.filter(is_unknown))?;
     let entity = of.first.entity().to_owned();
     Some((WarningKind::UnknownEntity(entity), of))
 }
 
-fn text_value<'a>(events: &[&'a Event], name: &str) -> Found<'a> {
-    let is_text = |event: &&Event| matches!(event.value(name), Some(Value::Text(_)));
-    let of = Affected::of(events.iter().copied().filter(is_text))?;
-    Some((WarningKind::TextValue(name.to_owned()), of))
+fn text_value<'a>(events: &'a IndexedEvents, selected: &[usize], name: &str) -> Found<'a> {
+    let is_text = |event: &&usize| events.type_of(**event, name) == Some(ValueType::Text);
+    let of = selected.iter().filter(is_text).map(|&event| &events[event]);
+    Some((WarningKind::TextValue(name.to_owned()), Affected::of(of)?))
 }
 
 /// Returns a warning if none of the events has a value for the field. An entity without a
 /// group is only reported in this case, because not every entity belongs to a group.
-fn missing<'a>(events: &[&'a Event], field: &Field, topology: &Topology) -> Found<'a> {
-    let has_field = |event: &Event| match field {
+fn missing<'a>(
+    events: &'a IndexedEvents,
+    selected: &[usize],
+    field: &Field,
+    topology: &Topology,
+) -> Found<'a> {
+    let has_field = |&event: &usize| match field {
         Field::Entity | Field::Kind => true,
-        Field::Tag => !event.tags().is_empty(),
-        Field::Group(kind) => topology.groups_of(event.entity(), kind).next().is_some(),
-        Field::Value(name) => event.value(name).is_some(),
+        Field::Tag => !events[event].tags().is_empty(),
+        Field::Group(kind) => {
+            let mut groups = topology.groups_of(events[event].entity(), kind);
+            groups.next().is_some()
+        }
+        Field::Value(name) => events.type_of(event, name).is_some(),
     };
-    if events.iter().any(|event| has_field(event)) {
+    if selected.iter().any(has_field) {
         return None;
     }
-    let of = Affected::of(events.iter().copied())?;
+    let of = Affected::of(selected.iter().map(|&event| &events[event]))?;
     Some((WarningKind::MissingField(field.clone()), of))
 }
 
@@ -211,15 +245,21 @@ fn missing<'a>(events: &[&'a Event], field: &Field, topology: &Topology) -> Foun
 fn mixed_types<'a>(
     rule: &Rule,
     of: &[String],
-    of_pattern: impl Fn(&Pattern) -> Vec<&'a Event>,
+    events: &'a IndexedEvents,
+    of_pattern: impl Fn(&Pattern) -> Vec<usize>,
     name: &str,
 ) -> Found<'a> {
     let patterns = of.iter().filter_map(|name| rule.pattern(name));
-    let selected = patterns.flat_map(|pattern| {
-        let mut events = of_pattern(pattern);
-        events.retain(|event| contains_alone(pattern, event));
-        events
-    });
+    let selected = patterns.flat_map(|pattern| with_limits(pattern, of_pattern(pattern), events));
+    let selected: Vec<usize> = selected.collect();
+    let has = |of: ValueType| {
+        let mut types = selected.iter().map(|&event| events.type_of(event, name));
+        types.any(|found| found == Some(of))
+    };
+    if !has(ValueType::Text) || !has(ValueType::Number) {
+        return None;
+    }
+    let selected = selected.into_iter().map(|event| &events[event]);
     let selected: BTreeMap<&str, &Event> = selected.map(|event| (event.id(), event)).collect();
     let mut texts = BTreeSet::new();
     let mut numbers = Vec::new();
