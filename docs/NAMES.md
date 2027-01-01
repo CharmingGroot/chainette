@@ -237,5 +237,8 @@ The [documentation of the library](https://docs.rs/chainette) describes the publ
 
 ## Planned names
 
-Names that are defined in open issues are also reserved and are listed here with their place and
-the issue. There are currently no planned names.
+These names are defined in open issues and are also reserved:
+
+| Name | Place | Issue |
+|---|---|---|
+| `threads` | option, service option | [Evaluate independent rules at the same time](https://github.com/CharmingGroot/chainette/issues/137) |

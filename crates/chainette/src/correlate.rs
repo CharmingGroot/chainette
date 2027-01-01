@@ -263,8 +263,8 @@ impl Correlator {
                 skip(SkipReason::SkippedRules(sources_skipped), None);
                 continue;
             }
-            let found = matching::matches(rule, &events, settings);
-            let undecided = matching::undecided_matches(rule, &events, &found, settings);
+            let (found, undecided) =
+                matching::decided_and_undecided_matches(rule, &events, settings);
             let without_event = matching::silent_matches(rule, &events, &found, settings);
             if budget.is_exceeded() {
                 let limit = self.max_comparisons;
@@ -449,8 +449,8 @@ impl Correlator {
         }
         pending.sort_unstable();
         for group in self.rules.unique() {
-            let rule = |id: &String| self.rules.rules().iter().find(|rule| rule.id == *id);
-            let group: Vec<&Rule> = group.iter().filter_map(rule).collect();
+            let rules = group.iter().filter_map(|id| self.rules.rule(id));
+            let group: Vec<&Rule> = rules.collect();
             warnings.extend(warnings::multiple_matches(&group, |rule| {
                 let bases = results.get(&rule.id).into_iter().flat_map(BTreeMap::keys);
                 bases.map(|&base| &events[base]).collect()
@@ -574,9 +574,8 @@ impl Correlator {
     /// Returns the ids of the skipped rules that create events for the rule or precede it
     /// in a group.
     fn skipped_sources(&self, rule: &Rule, skipped: &[Skipped]) -> Vec<String> {
-        let is_skipped = |other: &&Rule| skipped.iter().any(|one| one.rule == other.id);
         let is_previous = |other: &Rule| self.rules.previous(rule).any(|one| one.id == other.id);
-        let sources = self.rules.rules().iter().filter(is_skipped);
+        let sources = skipped.iter().filter_map(|one| self.rules.rule(&one.rule));
         sources
             .filter(|other| other.creates_for(rule) || is_previous(other))
             .map(|other| other.id.clone())

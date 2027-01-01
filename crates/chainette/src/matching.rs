@@ -72,41 +72,38 @@ pub(crate) fn matches(
     events: &IndexedEvents,
     settings: Settings<'_>,
 ) -> BTreeSet<Match> {
-    let mut found = BTreeSet::new();
-    let search = Search::new(rule, events, &[], settings);
-    if search.is_possible() {
-        let _ = search.bind(&mut vec![None; rule.patterns.len()], &mut |one| {
-            found.insert(one);
-            ControlFlow::Continue(())
-        });
-    }
-    found
+    Search::new(rule, events, &[], settings).matches()
 }
 
-/// Returns the matches that are undecided at the time of the evaluation. They are
-/// found if no other events occur. `found` contains the decided matches.
-pub(crate) fn undecided_matches(
+/// Returns the result of [`matches`] and the matches that are undecided at the time of the
+/// evaluation. Undecided matches are found if no other events occur.
+pub(crate) fn decided_and_undecided_matches(
     rule: &Rule,
     events: &IndexedEvents,
-    found: &BTreeSet<Match>,
     settings: Settings<'_>,
-) -> BTreeSet<Match> {
+) -> (BTreeSet<Match>, BTreeSet<Match>) {
+    let search = Search::new(rule, events, &[], settings);
+    let decided = search.matches();
     if !can_be_undecided(rule) {
-        return BTreeSet::new();
+        return (decided, BTreeSet::new());
     }
-    let mut all = matches(rule, events, settings.at_end_of_time());
-    all.retain(|one| !found.contains(one));
-    all
+    let mut undecided = search.at_end_of_time(settings).matches();
+    undecided.retain(|one| !decided.contains(one));
+    (decided, undecided)
 }
 
 /// Returns `true` if later events can change the matches of the rule.
 fn can_be_undecided(rule: &Rule) -> bool {
     let has_sum = |relation: &Relation| matches!(relation, Relation::Sum { .. });
     rule.relations.iter().any(has_sum)
-        || rule.patterns.iter().any(|pattern| {
-            pattern.quantity == Quantity::None
-                || pattern.limits.iter().any(|limit| limit.peers.is_some())
-        })
+        || rule
+            .patterns
+            .iter()
+            .any(|pattern| pattern.quantity == Quantity::None || compares_with_peers(pattern))
+}
+
+fn compares_with_peers(pattern: &Pattern) -> bool {
+    pattern.limits.iter().any(|limit| limit.peers.is_some())
 }
 
 /// The operator, the number of the other event and the tolerance of a compared sum.
@@ -128,12 +125,12 @@ fn sums_of<'a>(
     })
 }
 
-/// Returns a minimum for the number of comparisons that [`matches`] and
-/// [`undecided_matches`] require.
+/// Returns a minimum for the number of comparisons that [`decided_and_undecided_matches`]
+/// requires.
 ///
 /// The comparisons for the last event of a match are only counted, which requires less time
-/// than an evaluation. For each of the two functions, at most `limit` other comparisons are
-/// evaluated.
+/// than an evaluation. For the decided and for the undecided matches, at most `limit` other
+/// comparisons are evaluated.
 pub(crate) fn required_comparisons(
     rule: &Rule,
     events: &IndexedEvents,
@@ -835,6 +832,33 @@ impl<'a> Search<'a> {
                 .retain(|&pattern| !rule.patterns[pattern].silent);
         }
         search
+    }
+
+    /// Returns the search for the time after all time limits. The candidates only depend on the
+    /// time of the evaluation if they are compared with the other members of a group.
+    fn at_end_of_time(self, settings: Settings<'a>) -> Self {
+        let settings = settings.at_end_of_time();
+        let (rule, events, assumed) = (self.rule, self.events, self.assumed);
+        if rule.patterns.iter().any(compares_with_peers) {
+            drop(self);
+            return Self::new(rule, events, assumed, settings);
+        }
+        Self {
+            as_of: settings.as_of,
+            counting: RefCell::default(),
+            ..self
+        }
+    }
+
+    fn matches(&self) -> BTreeSet<Match> {
+        let mut found = BTreeSet::new();
+        if self.is_possible() {
+            let _ = self.bind(&mut vec![None; self.rule.patterns.len()], &mut |one| {
+                found.insert(one);
+                ControlFlow::Continue(())
+            });
+        }
+        found
     }
 
     fn event(&self, index: usize) -> &'a Event {

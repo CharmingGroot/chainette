@@ -1058,6 +1058,8 @@ impl Rule {
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     rules: Vec<Rule>,
+    /// The position of each rule in `rules`, by id.
+    positions: BTreeMap<String, usize>,
     disabled: Vec<Rule>,
     /// The ids of the previous rules for each rule of a group.
     previous: BTreeMap<String, Vec<String>>,
@@ -1085,6 +1087,11 @@ impl RuleSet {
         &self.rules
     }
 
+    /// Returns the rule with this id. Disabled rules are not included.
+    pub(crate) fn rule(&self, id: &str) -> Option<&Rule> {
+        self.rules.get(*self.positions.get(id)?)
+    }
+
     /// Returns the disabled rules, sorted by id.
     pub fn disabled(&self) -> &[Rule] {
         &self.disabled
@@ -1099,7 +1106,7 @@ impl RuleSet {
     /// Returns the previous rules of the group that contains the rule.
     pub(crate) fn previous(&self, rule: &Rule) -> impl Iterator<Item = &Rule> {
         let ids = self.previous.get(&rule.id).into_iter().flatten();
-        ids.filter_map(|id| self.rules.iter().find(|rule| rule.id == *id))
+        ids.filter_map(|id| self.rule(id))
     }
 
     /// Returns the ids of the rules of each group in which at most one rule is expected to
@@ -1383,8 +1390,12 @@ impl RuleSetBuilder {
         let rules = ordered.unwrap_or_default().into_iter();
         let (rules, mut disabled): (Vec<Rule>, Vec<Rule>) = rules.partition(Rule::is_enabled);
         disabled.sort_by(|a, b| a.id.cmp(&b.id));
+        let rules = order::by_dependency(rules, &previous).unwrap_or_default();
+        let positions = rules.iter().enumerate();
+        let positions = positions.map(|(position, rule)| (rule.id.clone(), position));
         Ok(RuleSet {
-            rules: order::by_dependency(rules, &previous).unwrap_or_default(),
+            positions: positions.collect(),
+            rules,
             disabled,
             previous,
             unique: self.unique,

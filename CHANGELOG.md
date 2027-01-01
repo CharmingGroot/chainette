@@ -26,6 +26,9 @@ chainette is at version 0.x.
 - `chainette`: the evaluation of many rules requires less than half of the time. Equal values of
   different events have the same number, which all rules use. Previously, each rule compared the texts
   of its events again. The numbers require additional memory. All results are unchanged (#136)
+- `chainette`: rules with an absent event or with a compared sum select their events once in place of
+  twice, and the rules of a group are found without a search through all rules. All results are
+  unchanged (#138)
 
 ## 0.9.0 (2027-01-01)
 
