@@ -31,6 +31,10 @@ chainette is at version 0.x.
 
 ### Changed
 
+- `chainette`: a rule with three or more entries requires fewer comparisons, because at each step the
+  entry with the fewest events to compare is next. Previously, one order applied to all events,
+  and an entry with only a time limit could precede an entry with a common value. Rules that
+  were skipped can now be below the limit for comparisons. All other results are unchanged (#134)
 - `chainette`: `Relation::Value` has the field `tolerance` and is non-exhaustive. Code that creates it
   directly requires the methods of `EventValue`, and a pattern for it requires `..` (#128)
 
